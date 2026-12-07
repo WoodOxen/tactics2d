@@ -15,5 +15,33 @@ updates:
     labels:
       - "dependencies"
       - "area: python"
+    groups:
+      routine-minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+        exclude-patterns:
+          # Keep geospatial, numerical, simulation and model runtime updates separate.
+          - "fastparquet"
+          - "geopandas"
+          - "gymnasium"
+          - "huggingface-hub"
+          - "imageio-ffmpeg"
+          - "numpy"
+          - "pandas"
+          - "polars"
+          - "pybind11"
+          - "pygame"
+          - "pyogrio"
+          - "pyproj"
+          - "scikit-learn"
+          - "scipy"
+          - "shapely"
+          - "tfrecord"
+          - "torch*"
+          # The web runtime and XML parser directly affect exposed inputs.
+          - "defusedxml"
+          - "fastapi"
+          - "uvicorn"
     ignore:
       - dependency-name: "protobuf"

@@ -236,7 +236,7 @@ jobs:
         uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1
         with:
           openai-api-key: ${{ secrets.TACTICS2D_CODEX_REVIEW_API_KEY }}
-          allow-bots: dependabot[bot]
+          allow-bot-users: dependabot[bot]
           sandbox: read-only
           safety-strategy: drop-sudo
           prompt: |
