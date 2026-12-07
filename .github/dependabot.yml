@@ -9,6 +9,8 @@ updates:
     directory: "/" # Location of package manifests
     schedule:
       interval: "monthly"
+    # Keep previously supported versions in dependency ranges where possible.
+    versioning-strategy: widen
     commit-message:
       prefix: "⬆️"
       include: "scope"
