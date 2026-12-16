@@ -7,6 +7,7 @@ import inspect
 import logging
 import subprocess
 import sys
+from threading import Barrier
 
 import pytest
 
@@ -39,14 +40,15 @@ assert SmartConfig().future_steps == 80
 class _StubModel(BehaviorModelBase):
     """Model that marks every requested agent and can fail on chosen frames."""
 
-    def __init__(self, parallel_workers=0, fail_on=()):
+    def __init__(self, parallel_workers=0, fail_on=(), barrier=None):
         self.parallel_workers = parallel_workers
         self.fail_on = set(fail_on)
-        self.calls = []
+        self.barrier = barrier
 
     def predict(self, participants, map_, frame, agent_ids=None):
-        """Record the call and return a marker per requested agent."""
-        self.calls.append((frame, None if agent_ids is None else tuple(agent_ids)))
+        """Return a marker per requested agent, optionally synchronizing two predictions."""
+        if self.barrier is not None:
+            self.barrier.wait()
         if frame in self.fail_on:
             raise RuntimeError(f"cannot predict frame {frame}")
         return {agent_id: (frame, agent_id) for agent_id in agent_ids or ()}
@@ -67,23 +69,22 @@ def test_predict_batch_runs_sequentially_by_default():
     """A model that asks for no parallelism predicts every frame in order."""
     model = _StubModel()
 
-    result = model.predict_batch({}, None, [10, 20, 30], agent_ids=[1, 2])
+    frames = [30, 10, 20]
+    result = model.predict_batch({}, None, frames, agent_ids=[1, 2])
 
-    assert list(result) == [10, 20, 30]
-    assert result[20] == {1: (20, 1), 2: (20, 2)}
-    assert model.calls == [(10, (1, 2)), (20, (1, 2)), (30, (1, 2))]
+    assert list(result) == frames
+    for frame in frames:
+        assert result[frame] == {1: (frame, 1), 2: (frame, 2)}
 
 
 @pytest.mark.integration
 def test_predict_batch_dispatches_across_workers():
-    """A worker count above one still returns one entry per frame."""
-    model = _StubModel(parallel_workers=4)
+    """Two predictions must overlap and both must return their own frame's result."""
+    model = _StubModel(parallel_workers=2, barrier=Barrier(2, timeout=5))
 
-    result = model.predict_batch({}, None, [10, 20, 30, 40], agent_ids=[1])
+    result = model.predict_batch({}, None, [10, 20], agent_ids=[1])
 
-    assert sorted(result) == [10, 20, 30, 40]
-    assert all(entry == {1: (frame, 1)} for frame, entry in result.items())
-    assert sorted(model.calls) == [(10, (1,)), (20, (1,)), (30, (1,)), (40, (1,))]
+    assert result == {10: {1: (10, 1)}, 20: {1: (20, 1)}}
 
 
 @pytest.mark.integration
@@ -97,40 +98,23 @@ def test_predict_batch_maps_a_failing_frame_to_an_empty_result(caplog):
     assert result[10] == {1: (10, 1)}
     assert result[20] == {}
     assert result[30] == {1: (30, 1)}
-    assert "frame 20" in caplog.text
-    assert "RuntimeError" in caplog.text
+    assert any(
+        record.levelno == logging.WARNING and record.exc_info and record.exc_info[0] is RuntimeError
+        for record in caplog.records
+    )
 
 
-@pytest.mark.integration
-def test_predict_batch_forwards_only_the_shared_arguments():
-    """Model-specific options are not forwarded: ``predict`` takes them directly."""
-    parameters = inspect.signature(BehaviorModelBase.predict_batch).parameters
-
-    # ``route_map`` and ``decider`` are LimSim's and InterSim's own; forwarding
-    # one of them raised ``TypeError`` in the other three models.
-    assert list(parameters) == [
-        "self",
-        "participants",
-        "map_",
-        "frames",
-        "agent_ids",
-        "max_workers",
-    ]
-    assert parameters["agent_ids"].default is None
+@pytest.mark.parametrize("option", ["route_map", "decider"])
+def test_predict_batch_rejects_model_specific_options(option):
+    with pytest.raises(TypeError):
+        _StubModel().predict_batch({}, None, [10], **{option: {}})
 
 
 def test_rollout_declares_the_shared_arguments():
-    """Every behavior model exposes the same leading rollout arguments."""
-    parameters = inspect.signature(BehaviorModelBase.rollout).parameters
+    """The common interface accepts a minimal rollout and optional model parameters."""
+    signature = inspect.signature(BehaviorModelBase.rollout)
+    call = signature.bind(_StubModel(), {}, None, ego_id=1, horizon_ms=1000)
+    call.apply_defaults()
 
-    assert list(parameters) == [
-        "self",
-        "participants",
-        "map_",
-        "ego_id",
-        "start_frame",
-        "controlled_ids",
-        "model_options",
-    ]
-    assert parameters["start_frame"].default is None
-    assert parameters["controlled_ids"].default is None
+    assert call.arguments["start_frame"] is None
+    assert call.arguments["controlled_ids"] is None

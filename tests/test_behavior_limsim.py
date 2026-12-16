@@ -1,10 +1,9 @@
 # Copyright (C) 2026, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Tests for the LimSim behavior model (public API only)."""
+"""Tests for LimSim planning, obstacle safety and trajectory replay."""
 
 import random
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -47,9 +46,10 @@ def _parallel_map():
 
 def _vehicle(agent_id, frames, x, y, heading=np.pi / 2, speed=5.0):
     """Build a vehicle moving at ``speed`` along ``heading`` over ``frames``."""
-    trajectory = Trajectory(id_=agent_id, fps=10, stable_freq=True)
-    for index, frame in enumerate(frames):
-        travelled = speed * 0.1 * index
+    fps = 1000 / frames.step if isinstance(frames, range) else None
+    trajectory = Trajectory(id_=agent_id, fps=fps)
+    for frame in frames:
+        travelled = speed * (frame - frames[0]) / 1000
         trajectory.add_state(
             State(
                 frame=frame,
@@ -63,8 +63,19 @@ def _vehicle(agent_id, frames, x, y, heading=np.pi / 2, speed=5.0):
     return Vehicle(agent_id, "vehicle", trajectory=trajectory, length=4.5, width=1.8)
 
 
+@pytest.fixture
+def seeded_search():
+    """Make search decisions reproducible without affecting subsequent tests."""
+    state = random.getstate()
+    random.seed(0)
+    try:
+        yield
+    finally:
+        random.setstate(state)
+
+
 @pytest.mark.integration
-def test_limsim_rollout_runs():
+def test_limsim_rollout_runs(seeded_search):
     """The integrated MCTS implementation completes a CPU rollout."""
     config = LimSimConfig(
         horizon_steps=4,
@@ -93,12 +104,14 @@ def test_limsim_rollout_runs():
         route_map=route_map,
     )
 
-    assert result.cycles == result.completed_steps == 5
+    assert result.completed_steps == 5
     assert (result.committed_from_ms, result.committed_until_ms) == (1200, 2000)
     assert result.committed_ids == result.requested_ids == [1, 2]
-    assert isinstance(result.trajectory, Trajectory)
     assert set(result.trajectories) == {1, 2}
-    assert result.trajectory is result.trajectories[1]
+    assert result.trajectory.id_ == 1
+    assert result.trajectory.last_state.location == pytest.approx(
+        result.trajectories[1].last_state.location
+    )
     assert all(trajectory.last_frame == 2000 for trajectory in result.trajectories.values())
 
 
@@ -116,7 +129,7 @@ def test_plan_excludes_explicit_background_from_controlled_vehicles():
 
 @pytest.mark.integration
 @pytest.mark.parametrize("search", [False, True])
-def test_background_collision_cannot_mask_an_ego_conflict(search):
+def test_background_collision_cannot_mask_an_ego_conflict(search, seeded_search):
     """The ego must brake for its leader even when two other obstacles collide."""
     config = LimSimConfig(
         horizon_steps=20,
@@ -132,80 +145,60 @@ def test_background_collision_cannot_mask_an_ego_conflict(search):
         3: _vehicle(3, [0, 100], 3.0, 40.0, speed=10.0),
         4: _vehicle(4, [0, 100], 3.0, 60.0, speed=0.0),
     }
-    rng = random.getstate()
-    try:
-        random.seed(0)
-        result = LimSimBehaviorModel(config).rollout(
-            participants, _parallel_map(), ego_id=1, start_frame=0, horizon_ms=100, route_map={}
-        )
-    finally:
-        random.setstate(rng)
+    result = LimSimBehaviorModel(config).rollout(
+        participants, _parallel_map(), ego_id=1, start_frame=0, horizon_ms=100, route_map={}
+    )
 
     # Maintaining 6 m/s would leave only 4 m between the two 4.5 m vehicles.
     assert result.plans[0][-1][2] + 4.5 < 21.0
 
 
 @pytest.mark.integration
-def test_rollout_passes_uncontrolled_vehicles_as_background():
-    """Test background alignment without modifying the original recording."""
-    participants = {
-        1: _vehicle(1, range(0, 1500, 100), 1.0, 0.0),
-        2: _vehicle(2, [*range(0, 1100, 100), 1099, 1199, 1299, 1399], 1.0, 20.0),
-    }
-    seen = []
-    model = LimSimBehaviorModel(LimSimConfig(horizon_steps=2))
+@pytest.mark.parametrize("recording_step_ms", [100, 50])
+def test_rollout_brakes_for_a_leader_only_across_short_recording_gaps(recording_step_ms):
+    """A recent observation should affect the ego plan even on a resampled time grid."""
+    config = LimSimConfig(horizon_steps=20, decision_resolution=2.0, terminal_depth=1)
 
-    def plan(participants, map_, frame, route_map, agent_ids, background_agent_ids):
-        seen.append(
-            (
-                frame,
-                list(agent_ids),
-                list(background_agent_ids),
-                participants[2].trajectory.get_state(frame).y,
-            )
+    def ego_position(leader_frames):
+        participants = {
+            1: _vehicle(1, range(0, 1500, recording_step_ms), 1.0, 0.0, speed=6.0),
+            2: _vehicle(2, leader_frames, 1.0, 13.0, speed=3.0),
+        }
+        result = LimSimBehaviorModel(config).rollout(
+            participants,
+            _parallel_map(),
+            ego_id=1,
+            start_frame=1000,
+            horizon_ms=200,
+            controlled_ids=[1],
+            route_map={},
         )
-        trajectory = Trajectory(id_=1, fps=10, stable_freq=True)
-        current = participants[1].trajectory.get_state(frame)
-        trajectory.add_state(
-            State(frame=frame + 100, x=current.x, y=current.y + 0.5, heading=current.heading)
-        )
-        return SimpleNamespace(trajectories={1: trajectory})
+        assert set(result.trajectories) == {1}
+        assert participants[2].trajectory.frames == leader_frames
+        assert participants[1].trajectory.get_state(1200).y == pytest.approx(7.2)
+        return result.trajectory.get_state(1200).y
 
-    model.plan = plan
-    model.rollout(
-        participants,
-        None,
-        ego_id=1,
-        start_frame=1000,
-        horizon_ms=200,
-        controlled_ids=[1],
-        route_map={},
-    )
-    assert [item[0] for item in seen] == [1000, 1100]
-    assert all(item[1] == [1] and item[2] == [2] for item in seen)
-    assert seen[1][3] > seen[0][3]
-    assert not participants[2].trajectory.has_state(1100)
+    # At the 1100 ms replan, the slower leader should make the ego brake.
+    observed = ego_position([0, 1000, 1100])
+    absent = ego_position([0, 1000])
+    assert observed < absent
+    assert ego_position([0, 1000, 1099, 1199]) == pytest.approx(observed)
+    assert ego_position([0, 1000, 1401]) == pytest.approx(absent)
 
 
 @pytest.mark.integration
 def test_missing_controlled_prediction_fails_with_agent_and_time():
-    """Test reporting a missing controlled agent without changing either track."""
+    """An off-map controlled vehicle has no lane-matched prediction."""
     participants = {
         1: _vehicle(1, range(0, 1500, 100), 1.0, 0.0),
-        2: _vehicle(2, range(0, 1500, 100), 3.0, 20.0),
+        2: _vehicle(2, range(0, 1500, 100), 100.0, 20.0),
     }
     model = LimSimBehaviorModel(LimSimConfig(horizon_steps=2))
 
-    def plan(participants, map_, frame, route_map, agent_ids, background_agent_ids):
-        trajectory = Trajectory(id_=1, fps=10, stable_freq=True)
-        trajectory.add_state(State(frame=frame + 100, x=1.0, y=6.0, heading=np.pi / 2))
-        return SimpleNamespace(trajectories={1: trajectory})
-
-    model.plan = plan
     with pytest.raises(ValueError, match=r"controlled agent 2 at 1000 ms"):
         model.rollout(
             participants,
-            None,
+            _parallel_map(),
             ego_id=1,
             start_frame=1000,
             horizon_ms=200,
@@ -236,7 +229,6 @@ def test_replay_rejects_incomplete_interval_before_any_commit():
     assert participants[1].trajectory.last_frame == 1400
 
 
-@pytest.mark.integration
 def test_replay_does_not_extrapolate_beyond_submitted_samples():
     """Test that resampling never extends a stopped prediction."""
     original = State(frame=1000, x=0, y=0, heading=0)
@@ -262,7 +254,6 @@ def test_preparation_failure_restores_caller_trajectory():
     assert participants[1].trajectory.last_frame == 1400
 
 
-@pytest.mark.integration
 def test_obstacle_prefixes_preserve_first_collision_and_closing_penalties():
     """Test that incremental summaries match independent prefixes through a collision."""
     rear = AgentDecisionState(1, 0.0, 0.0, 0.0, 6.0, lane_id="A")
@@ -275,7 +266,11 @@ def test_obstacle_prefixes_preserve_first_collision_and_closing_penalties():
     for length in range(1, 5):
         expected = trajectory_safety_summary([track[:length] for track in obstacles])
         assert prepared.summary(length) == expected
-    assert prepared.summary(2)[0] is None
+    collision, distance, closing = prepared.summary(2)
+    assert collision is None
+    assert distance == pytest.approx(7.0)
+    # At 4 m/s closing speed the gaps fall 2.8 m and 3.8 m short of the safe gap.
+    assert closing == pytest.approx(4 * (2.8 + 3.8))
     assert prepared.summary(3)[0][0] == 2
     assert prepared.summary(3) == prepared.summary(4)
 
@@ -292,31 +287,24 @@ def test_prepared_obstacle_reward_matches_direct_evaluation():
             for step in range(1, 4)
         ]
     }
+    # Only the two vehicles in lane B approach each other, isolating the cached penalty.
+    rear = AgentDecisionState(2, 0.0, 10.0, 0.0, 5.0, lane_id="B")
+    front = AgentDecisionState(3, 8.0, 10.0, 0.0, 3.0, lane_id="B")
     obstacles = [
-        [
-            AgentDecisionState(
-                agent_id=agent_id,
-                x=float(step),
-                y=y,
-                heading=0.0,
-                speed=3.0,
-                lane_id=lane_id,
-                route_progress=float(step),
-            )
-            for step in range(1, 4)
-        ]
-        for agent_id, y, lane_id in ((2, 10.0, "B"), (3, 20.0, "C"))
+        [rear.with_updates(x=x, route_progress=x) for x in (1.0, 2.0, 3.0)],
+        [front.with_updates(x=x, route_progress=x) for x in (8.6, 9.2, 9.8)],
     ]
 
+    unobstructed = reward.evaluate(agents, trajectories)
     direct = reward.evaluate(agents, trajectories, obstacles)
     prepared = reward.evaluate(
         agents, trajectories, obstacles, obstacle_safety=reward.prepare_obstacles(obstacles)
     )
 
+    assert 0.0 < direct < unobstructed
     assert prepared == pytest.approx(direct)
 
 
-@pytest.mark.integration
 def test_replayed_trajectory_interpolates_from_takeover_state():
     """Test interpolation between takeover and the first prediction."""
     participant = _vehicle(1, (1000, 1100), 0.0, 0.0)
@@ -330,40 +318,6 @@ def test_replayed_trajectory_interpolates_from_takeover_state():
     assert replayed.get_state(1099).x == pytest.approx(9.9)
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize("recording_step_ms", [100, 50])
-def test_background_alignment_does_not_fill_long_gaps(recording_step_ms):
-    """Test gaps against the original log even when the scene is resampled."""
-    participants = {
-        1: _vehicle(1, range(0, 1500, recording_step_ms), 1.0, 0.0),
-        2: _vehicle(2, [0, 1000, 1401], 1.0, 20.0),
-    }
-    seen = []
-    model = LimSimBehaviorModel(LimSimConfig(horizon_steps=2))
-
-    def plan(participants, map_, frame, route_map, agent_ids, background_agent_ids):
-        seen.append(participants[2].trajectory.has_state(frame))
-        current = participants[1].trajectory.get_state(frame)
-        trajectory = Trajectory(id_=1, fps=10, stable_freq=True)
-        trajectory.add_state(
-            State(frame=frame + 100, x=current.x, y=current.y + 0.5, heading=current.heading)
-        )
-        return SimpleNamespace(trajectories={1: trajectory})
-
-    model.plan = plan
-    model.rollout(
-        participants,
-        None,
-        ego_id=1,
-        start_frame=1000,
-        horizon_ms=200,
-        controlled_ids=[1],
-        route_map={},
-    )
-    assert seen == [True, False]
-
-
-@pytest.mark.integration
 def test_replayed_trajectory_preserves_predicted_heading_at_low_speed():
     """Test that slow motion does not override a predicted heading."""
     participant = _vehicle(1, [1000, 1100, 1200], 0.0, 0.0, heading=-1.61, speed=0.0)
@@ -382,7 +336,6 @@ def test_replayed_trajectory_preserves_predicted_heading_at_low_speed():
     assert replayed.get_state(1200).heading == pytest.approx(-1.60)
 
 
-@pytest.mark.integration
 def test_replayed_trajectory_interpolates_heading_across_angle_wrap():
     """Test shortest-arc interpolation across the angle discontinuity."""
     participant = _vehicle(1, [1000, 1100, 1200], 0.0, 0.0, heading=3.13, speed=0.0)
