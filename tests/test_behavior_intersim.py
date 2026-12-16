@@ -13,6 +13,11 @@ from shapely.geometry import LineString
 from tactics2d.behavior import InterSimBehaviorModel, InterSimConfig
 from tactics2d.behavior.intersim import m2i_features, relation_decider
 from tactics2d.behavior.intersim.relation_model import RelationVectorNet
+from tactics2d.behavior.intersim.rollout import (
+    ReplayState,
+    _ego_collision_kind_at,
+    _find_relevant_agent_ids,
+)
 from tactics2d.behavior.intersim.scene import current_state
 from tactics2d.map.element import Lane, Map
 from tactics2d.participant.element import Vehicle
@@ -81,6 +86,63 @@ def test_intersim_rollout_runs(womd_behavior_scene):
     assert result.cycles > 0
     assert result.controlled_ids == result.relevant_ids
     assert set(result.trajectories) == set(result.relevant_ids)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("order, expected", [((1, 2), 0), ((2, 1), 1), ((1, 2, 3), 0)])
+def test_ego_collision_preserves_asymmetric_pair_order(order, expected):
+    """Test that later participants check earlier ones and the first contact wins."""
+    yaw = {1: -2.8, 2: 0.0, 3: 0.0}
+    participants = {i: _moving_participant(i, 2.0, 1.0, yaw[i], 0.0, 2) for i in order}
+    state = ReplayState.from_participants(InterSimConfig(), participants, 0)
+    assert _ego_collision_kind_at(state, ego_id=2, index=0) == expected
+
+
+@pytest.mark.integration
+def test_relevance_preserves_first_contact_and_transitive_order():
+    """Test time-major discovery, persistent IDs, missing poses and chained contacts."""
+    participants = {i: _moving_participant(i, i * 20.0, 0.0, 0.0, 0.0, 5) for i in range(6)}
+    state = ReplayState.from_participants(InterSimConfig(scenario_steps=5), participants, 0)
+    state.poses[1][2, 0] = 0.0
+    state.poses[2][1, 0] = 0.0
+    state.poses[3][1, 0] = 0.0
+    state.poses[4][1, 0] = -1.0
+    state.poses[4][3, 0] = 20.0
+    ids = _find_relevant_agent_ids(state, 0, 0, 3, previous_ids=[5, 5, 99])
+    assert ids == [5, 0, 2, 3, 1, 4]
+
+
+@pytest.mark.integration
+def test_intersim_distinguishes_relevant_and_committed_agents():
+    """Test that a replayed distant agent stays relevant but contributes no predictions."""
+    config = InterSimConfig(scenario_steps=16, horizon_steps=10)
+    participants = {
+        1: _moving_participant(1, 0.0, 0.0, 0.0, 3.0, 20),
+        2: _moving_participant(2, 500.0, 0.0, 0.0, 3.0, 20),
+    }
+    result = InterSimBehaviorModel(config).rollout(
+        participants, None, ego_id=1, start_frame=200, controlled_ids=iter([1, 2])
+    )
+    assert result.requested_ids == [1, 2]
+    assert result.controlled_ids == result.relevant_ids == [2]
+    assert result.committed_ids == [1]
+    assert result.completed_steps == 4
+    assert (result.committed_from_ms, result.committed_until_ms) == (1400, 1700)
+    assert result.metrics.total_agents_controlled == 2
+    assert result.termination_reason == "completed"
+
+
+@pytest.mark.integration
+def test_intersim_collision_before_first_plan_has_no_commits():
+    """Test that a warmup collision is not counted as an executed prediction."""
+    participants = {i: _moving_participant(i, 2.0, 1.0, 0.0, 3.0, 20) for i in (1, 2)}
+    result = InterSimBehaviorModel().rollout(participants, None, ego_id=1)
+    assert result.termination_reason == "ego_collision"
+    assert result.metrics.collided
+    assert result.completed_steps == result.cycles == 0
+    assert result.committed_from_ms is result.committed_until_ms is None
+    assert result.requested_ids is None
+    assert not result.committed_ids
 
 
 def test_relation_forward_many_matches_single_scores():

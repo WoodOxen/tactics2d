@@ -31,10 +31,16 @@ class AgentDecisionState:
     length: float = 4.8
     width: float = 1.9
     action: LimSimAction = LimSimAction.KS
+    is_background: bool = False
 
     @property
     def location(self) -> Tuple[float, float]:
         return (self.x, self.y)
+
+    @cached_property
+    def radius(self) -> float:
+        """Return the bounding circle radius in meters."""
+        return 0.5 * (self.length**2 + self.width**2) ** 0.5
 
     @cached_property
     def footprint(self):

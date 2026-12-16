@@ -37,8 +37,6 @@ class LaneFollower:
         """Generate future states for one agent under one high-level action."""
 
         horizon = self.config.horizon_steps if steps is None else steps
-        route_path, route_lanes, start_progress = self._select_route(agent, action, map_)
-
         return list(self._iter_states(agent, action, map_, horizon))
 
     def advance_endpoint(
@@ -46,7 +44,8 @@ class LaneFollower:
     ) -> AgentDecisionState:
         """Advance ``steps`` simulation ticks without retaining intermediate states."""
 
-        current = agent.with_updates(action=action)
+        if steps <= 0:
+            return agent.with_updates(action=action)
         for current in self._iter_states(agent, action, map_, steps):
             pass
         return current

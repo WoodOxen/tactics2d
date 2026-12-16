@@ -9,13 +9,17 @@ import numpy as np
 import pytest
 from shapely.geometry import LineString
 
-pytest.importorskip("torch", reason="SMART tests require torch.")
+torch = pytest.importorskip("torch", reason="SMART tests require torch.")
 
 from tactics2d.behavior import SmartBehaviorModel, SmartConfig
+from tactics2d.behavior.smart.batch_builder import SmartBatchBuilder
+from tactics2d.behavior.smart.map_decoder import SmartMapDecoder
+from tactics2d.behavior.smart.map_tokenizer import MapTokenizer, reuse_map_geometry
 from tactics2d.behavior.smart.prediction import SmartPrediction
 from tactics2d.behavior.smart.rollout import SmartRolloutRunner
-from tactics2d.map.element import Lane, Map
-from tactics2d.participant.element import Vehicle
+from tactics2d.behavior.smart.tokens import LightType
+from tactics2d.map.element import Lane, Map, Regulatory
+from tactics2d.participant.element import Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
 # SMART assets are downloaded separately; ``asset_root`` points at them.
@@ -65,6 +69,72 @@ def _straight_map():
     return map_
 
 
+@pytest.mark.integration
+def test_smart_replay_reuses_geometry_but_refreshes_signal(monkeypatch):
+    """Test changing signals and disposal of geometry after an interrupted replay."""
+    monkeypatch.setattr(
+        "tactics2d.behavior.smart.map_tokenizer.load_codebook",
+        lambda *args: {"sample_pt": np.zeros((1, 3, 2), dtype=np.float32)},
+    )
+    tokenizer = MapTokenizer(SmartConfig(map_token_size=1))
+    map_ = _straight_map()
+    map_.add_regulatory(
+        Regulatory(
+            id_="light",
+            subtype="traffic_light",
+            position=(0.0, 0.0),
+            custom_tags={
+                "lane_id": "A",
+                "states": [{"time_ms": 100, "state": "stop"}, {"time_ms": 300, "state": "go"}],
+            },
+        )
+    )
+    with pytest.raises(RuntimeError, match="interrupt"):
+        with reuse_map_geometry():
+            stop = tokenizer.build(map_, 100)
+            unknown = tokenizer.build(map_, 200)
+            go = tokenizer.build(map_, 300)
+            assert stop.num_tokens > 0
+            assert stop.pt_token_idx is unknown.pt_token_idx is go.pt_token_idx
+            assert (stop.light_type == LightType.STOP).all()
+            assert (unknown.light_type == LightType.UNKNOWN).all()
+            assert (go.light_type == LightType.GO).all()
+            raise RuntimeError("interrupt")
+    map_.add_lane(_lane("B", [[0.0, 6.0], [9.0, 6.0], [18.0, 6.0], [27.0, 6.0], [36.0, 6.0]]))
+    assert tokenizer.build(map_, 300).num_tokens == 2 * go.num_tokens
+
+
+@pytest.mark.integration
+def test_smart_encoder_reuses_only_unchanged_inputs(monkeypatch):
+    """Test exact reuse, signal and weight invalidation, and rollout isolation."""
+    monkeypatch.setattr(
+        "tactics2d.behavior.smart.map_tokenizer.load_codebook",
+        lambda *args: {"sample_pt": np.zeros((1, 3, 2), dtype=np.float32)},
+    )
+    config = SmartConfig(map_token_size=1, num_map_layers=1)
+    tokens = MapTokenizer(config).build(_straight_map(), 100)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(7)
+        decoder = SmartMapDecoder(config, {"traj_src": torch.zeros(1, 11, 2)}).eval()
+    calls = []
+    decoder.pt2pt_layers[0].register_forward_hook(lambda *args: calls.append(1))
+    with torch.inference_mode():
+        with reuse_map_geometry():
+            first = decoder(tokens)["x_pt"]
+            assert torch.equal(first, decoder(tokens)["x_pt"])
+            assert len(calls) == 1
+            tokens.light_type.fill_(LightType.STOP)
+            changed = decoder(tokens)["x_pt"]
+            assert len(calls) == 2
+            decoder.light_pl_emb.weight[LightType.STOP, 0].add_(1.0)
+            updated = decoder(tokens)["x_pt"]
+            assert len(calls) == 3
+        assert torch.equal(updated, decoder(tokens)["x_pt"])
+        assert not torch.equal(first, changed)
+        assert not torch.equal(changed, updated)
+        assert len(calls) == 4
+
+
 def _history_participants(count=3, spacing=8.0, frames=None):
     """Build a column of vehicles with a full history ending at 1000 ms."""
 
@@ -99,7 +169,9 @@ class _ShortHorizonSmartModel:
         )
 
 
+@pytest.mark.integration
 def test_smart_closed_loop_requests_only_committed_future():
+    """Test the shorter last interval and the window of executed predictions."""
     config = SmartConfig()
     model = _ShortHorizonSmartModel(config)
     participants = _history_participants(count=1, frames=range(0, 4100, 100))
@@ -107,9 +179,13 @@ def test_smart_closed_loop_requests_only_committed_future():
         model, config=config, warmup_steps=11, planning_interval=10, scenario_steps=31
     )
 
-    runner.run(participants, _straight_map(), ego_id=0, start_frame=0, controlled_ids=[0])
+    result = runner.run(participants, _straight_map(), ego_id=0, start_frame=0, controlled_ids=[0])
 
     assert model.requested_steps == [10, 8]
+    assert result.completed_steps == 18
+    assert (result.committed_from_ms, result.committed_until_ms) == (1200, 2900)
+    assert result.termination_reason == "completed"
+    assert result.committed_ids == result.requested_ids == [0]
 
 
 @pytest.mark.integration
@@ -144,3 +220,94 @@ def test_smart_rollout_runs(womd_behavior_scene):
     assert result.cycles > 0
     assert result.controlled_ids == result.modeled_ids
     assert set(result.trajectories) == set(result.modeled_ids)
+
+
+@pytest.mark.integration
+def test_smart_unavailable_request_before_first_commit():
+    """Test that an absent requested agent stops the interval before decoding."""
+    model = _ShortHorizonSmartModel(SmartConfig())
+    participants = _history_participants(count=1, frames=range(0, 4100, 100))
+    result = SmartRolloutRunner(model, scenario_steps=31).run(
+        participants, _straight_map(), ego_id=0, controlled_ids=iter([1, 0])
+    )
+    assert not model.requested_steps
+    assert result.requested_ids == [1, 0]
+    assert result.termination_reason == "controlled_prediction_unavailable"
+    assert result.completed_steps == 0
+    assert result.committed_from_ms is result.committed_until_ms is None
+    assert not result.committed_ids
+    assert not result.trajectories
+
+
+@pytest.mark.integration
+def test_smart_vehicle_only_rejects_a_requested_pedestrian_before_decoding():
+    """A visible pedestrian cannot center a vehicle-only prediction."""
+    config = SmartConfig(vehicle_only=True)
+    builder = SmartBatchBuilder(config, motion_tokenizer=object(), map_tokenizer=object())
+    model = SmartBehaviorModel(config=config, policy=object(), builder=builder)
+    participants = _history_participants(count=2, frames=range(0, 3100, 100))
+    participants[1] = Pedestrian(1, "pedestrian", trajectory=participants[1].trajectory)
+
+    result = model.rollout(participants, _straight_map(), ego_id=0, controlled_ids=[1, 0])
+
+    assert result.termination_reason == "controlled_prediction_unavailable"
+    assert result.requested_ids == [1, 0]
+    assert result.cycles == result.completed_steps == 0
+    assert not result.committed_ids
+
+
+@pytest.mark.integration
+def test_smart_mixed_mode_keeps_the_requested_pedestrian_first():
+    """Allow pedestrian-centered predictions when the model supports them."""
+    model = _ShortHorizonSmartModel(SmartConfig(vehicle_only=False))
+    participants = _history_participants(count=2, frames=range(0, 3100, 100))
+    participants[1] = Pedestrian(1, "pedestrian", trajectory=participants[1].trajectory)
+
+    result = SmartRolloutRunner(model, scenario_steps=31).run(
+        participants, _straight_map(), ego_id=0, controlled_ids=[1, 0]
+    )
+
+    assert result.termination_reason == "completed"
+    assert result.requested_ids == result.committed_ids == [1, 0]
+
+
+class _MissingControlledSmartModel(_ShortHorizonSmartModel):
+    def __init__(self, config, missing_availability=False):
+        super().__init__(config)
+        self.calls = 0
+        self.missing_availability = missing_availability
+
+    def predict_scene(self, participants, map_, frame, agent_ids=None, future_steps=None):
+        self.calls += 1
+        selected = list(agent_ids)
+        if self.calls == 2 and not self.missing_availability:
+            selected.remove(1)
+        prediction = super().predict_scene(participants, map_, frame, selected, future_steps)
+        if self.calls == 2 and self.missing_availability:
+            prediction.availabilities[prediction.agent_ids.index(1), 0] = False
+        return prediction
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("missing_availability", [False, True])
+def test_smart_closed_loop_stops_when_controlled_prediction_is_missing(missing_availability):
+    """Test atomic rejection of missing agents and partially available predictions."""
+    config = SmartConfig()
+    model = _MissingControlledSmartModel(config, missing_availability)
+    participants = _history_participants(count=2, frames=range(0, 5100, 100))
+    runner = SmartRolloutRunner(
+        model, config=config, warmup_steps=11, planning_interval=10, scenario_steps=41
+    )
+
+    result = runner.run(
+        participants, _straight_map(), ego_id=0, start_frame=0, controlled_ids=[0, 1]
+    )
+
+    assert result.frames[-1] == 2100
+    assert result.termination_reason == "controlled_prediction_unavailable"
+    assert result.completed_steps == 10
+    assert result.committed_until_ms == 2100
+    assert result.committed_ids == [0, 1]
+    assert result.trajectories[0].last_frame == 2100
+    assert result.trajectories[1].last_frame == 2100
+    assert not result.trajectories[1].has_state(2200)

@@ -20,6 +20,7 @@ from .batch_builder import SmartBatchBuilder, observed_frames
 from .codebook import load_codebook
 from .config import SmartConfig
 from .map_decoder import SmartMapDecoder
+from .map_tokenizer import reuse_map_geometry
 from .policy import TorchSmartPolicy
 from .prediction import SmartPrediction
 from .rollout import SmartRolloutResult, SmartRolloutRunner
@@ -414,8 +415,9 @@ class SmartBehaviorModel(BehaviorModelBase):
                 None, which uses the model's token span.
             controlled_ids (Optional[Iterable], optional): The agents to commit each
                 cycle. Defaults to None, which commits every agent the decoder
-                returns. When given, *ego_id* must be a member, and only agents the
-                decoder also modeled are committed - see ``SmartRolloutRunner.run``.
+                returns. When given, *ego_id* must be a member. If an explicitly
+                controlled agent lacks a complete next prediction, the rollout
+                stops and reports its reason - see ``SmartRolloutRunner.run``.
 
         Returns:
             The closed-loop outcome.
@@ -428,6 +430,7 @@ class SmartBehaviorModel(BehaviorModelBase):
             planning_interval=planning_interval,
             scenario_steps=scenario_steps,
         )
-        return runner.run(
-            participants, map_, ego_id, start_frame=start_frame, controlled_ids=controlled_ids
-        )
+        with reuse_map_geometry():
+            return runner.run(
+                participants, map_, ego_id, start_frame=start_frame, controlled_ids=controlled_ids
+            )

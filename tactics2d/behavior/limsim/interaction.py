@@ -3,6 +3,7 @@
 
 """Interaction grouping and conflict checks."""
 
+from itertools import combinations, product
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from tactics2d.geometry import spatial
@@ -129,66 +130,26 @@ def first_collision_info(
 
     if len(trajectories) < 2:
         return None
-    steps = min(len(trajectory) for trajectory in trajectories)
-    for step in range(steps):
-        states = [trajectory[step] for trajectory in trajectories]
-        for i, source in enumerate(states):
-            source_radius = 0.5 * (source.length**2 + source.width**2) ** 0.5
-            source_shape = None
-            for j in range(i + 1, len(states)):
-                target = states[j]
-                target_radius = 0.5 * (target.length**2 + target.width**2) ** 0.5
-                if (
-                    spatial.euclidean_distance(source.location, target.location)
-                    > source_radius + target_radius
-                ):
-                    continue
-                if source_shape is None:
-                    source_shape = source.footprint
-                if source_shape.intersects(target.footprint):
-                    return step, source, target
+    for step, states in enumerate(zip(*trajectories)):
+        for source, target in combinations(states, 2):
+            radius = source.radius + target.radius
+            if abs(source.x - target.x) > radius or abs(source.y - target.y) > radius:
+                continue
+            if spatial.euclidean_distance(source.location, target.location) > radius:
+                continue
+            if source.footprint.intersects(target.footprint):
+                return step, source, target
     return None
 
 
 def trajectory_safety_summary(
-    trajectories: Sequence[Sequence[AgentDecisionState]],
+    trajectories: Sequence[Sequence[AgentDecisionState]], *, prefixes=None
 ) -> Tuple[Optional[Tuple[int, AgentDecisionState, AgentDecisionState]], float, float]:
-    """Compute collision, minimum distance, and closing risk in one traversal."""
-
-    if len(trajectories) < 2:
+    """Compute pairwise safety once, optionally retaining the result after each step."""
+    if len(trajectories) < 2 and prefixes is None:
         return None, float("inf"), 0.0
-
-    steps = min(len(trajectory) for trajectory in trajectories)
-    min_distance = float("inf")
-    closing_factor = 0.0
-    for step in range(steps):
-        states = [trajectory[step] for trajectory in trajectories]
-        for i, source in enumerate(states):
-            source_radius = 0.5 * (source.length**2 + source.width**2) ** 0.5
-            source_shape = None
-            for target in states[i + 1 :]:
-                distance = spatial.euclidean_distance(source.location, target.location)
-                min_distance = min(min_distance, distance)
-
-                if source.lane_id == target.lane_id:
-                    rear, front = source, target
-                    if rear.route_progress > front.route_progress:
-                        rear, front = front, rear
-                    gap = front.route_progress - rear.route_progress
-                    closing_speed = rear.speed - front.speed
-                    safe_gap = rear.length + max(rear.speed, 0.0)
-                    if closing_speed > 0.0 and gap < safe_gap:
-                        closing_factor += closing_speed * (safe_gap - gap)
-
-                target_radius = 0.5 * (target.length**2 + target.width**2) ** 0.5
-                if distance > source_radius + target_radius:
-                    continue
-                if source_shape is None:
-                    source_shape = source.footprint
-                if source_shape.intersects(target.footprint):
-                    return (step, source, target), min_distance, closing_factor
-
-    return None, min_distance, closing_factor
+    steps = min(map(len, trajectories), default=0)
+    return _safety_summary(trajectories, None, steps, prefixes)
 
 
 def cross_trajectory_safety_summary(
@@ -197,46 +158,53 @@ def cross_trajectory_safety_summary(
     steps: Optional[int] = None,
 ) -> Tuple[Optional[Tuple[int, AgentDecisionState, AgentDecisionState]], float, float]:
     """Compute safety statistics between two disjoint trajectory sets."""
-
-    source_trajectories = [trajectory for trajectory in source_trajectories if trajectory]
-    target_trajectories = [trajectory for trajectory in target_trajectories if trajectory]
-    if not source_trajectories or not target_trajectories:
+    sources = [track for track in source_trajectories if track]
+    targets = [track for track in target_trajectories if track]
+    if not sources or not targets:
         return None, float("inf"), 0.0
+    available = min(map(len, sources + targets))
+    return _safety_summary(sources, targets, available if steps is None else min(steps, available))
 
-    available_steps = min(
-        len(trajectory) for trajectory in source_trajectories + target_trajectories
-    )
-    if steps is not None:
-        available_steps = min(available_steps, steps)
 
+def _safety_summary(sources, targets, steps, prefixes=None):
+    """Keep chronological pair order so that closing penalties sum identically."""
     min_distance = float("inf")
     closing_factor = 0.0
-    for step in range(available_steps):
-        for source_trajectory in source_trajectories:
-            source = source_trajectory[step]
-            source_radius = 0.5 * (source.length**2 + source.width**2) ** 0.5
-            source_shape = None
-            for target_trajectory in target_trajectories:
-                target = target_trajectory[step]
-                distance = spatial.euclidean_distance(source.location, target.location)
-                min_distance = min(min_distance, distance)
+    for step in range(steps):
+        states = [track[step] for track in sources]
+        if targets is None:
+            pairs = combinations(states, 2)
+        else:
+            pairs = product(states, (track[step] for track in targets))
+        for source, target in pairs:
+            # A collision between two background predictions would zero every candidate's reward.
+            if source.is_background and target.is_background:
+                continue
+            if source.lane_id == target.lane_id:
+                rear, front = source, target
+                if rear.route_progress > front.route_progress:
+                    rear, front = front, rear
+                gap = front.route_progress - rear.route_progress
+                closing_speed = rear.speed - front.speed
+                safe_gap = rear.length + max(rear.speed, 0.0)
+                if closing_speed > 0.0 and gap < safe_gap:
+                    closing_factor += closing_speed * (safe_gap - gap)
 
-                if source.lane_id == target.lane_id:
-                    rear, front = source, target
-                    if rear.route_progress > front.route_progress:
-                        rear, front = front, rear
-                    gap = front.route_progress - rear.route_progress
-                    closing_speed = rear.speed - front.speed
-                    safe_gap = rear.length + max(rear.speed, 0.0)
-                    if closing_speed > 0.0 and gap < safe_gap:
-                        closing_factor += closing_speed * (safe_gap - gap)
-
-                target_radius = 0.5 * (target.length**2 + target.width**2) ** 0.5
-                if distance > source_radius + target_radius:
-                    continue
-                if source_shape is None:
-                    source_shape = source.footprint
-                if source_shape.intersects(target.footprint):
-                    return (step, source, target), min_distance, closing_factor
-
+            # A distant pair cannot collide or reduce the running minimum.
+            radius = source.radius + target.radius
+            bound = max(radius, min_distance)
+            if abs(source.x - target.x) > bound or abs(source.y - target.y) > bound:
+                continue
+            distance = spatial.euclidean_distance(source.location, target.location)
+            min_distance = min(min_distance, distance)
+            if distance > radius:
+                continue
+            if source.footprint.intersects(target.footprint):
+                result = (step, source, target), min_distance, closing_factor
+                if prefixes is not None:
+                    for length in range(step + 1, steps + 1):
+                        prefixes[length] = result
+                return result
+        if prefixes is not None:
+            prefixes[step + 1] = None, min_distance, closing_factor
     return None, min_distance, closing_factor
