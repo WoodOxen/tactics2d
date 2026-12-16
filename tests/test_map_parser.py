@@ -228,7 +228,9 @@ def test_lanelet2_parser_remaps_colliding_ids(tmp_path):
     assert len(map_.regulations) == 1
     lane = next(iter(map_.lanes.values()))
     # Member references follow the remapped way ids.
-    assert all(line_id in map_.roadlines for side in ("left", "right") for line_id in lane.line_ids[side])
+    assert all(
+        line_id in map_.roadlines for side in ("left", "right") for line_id in lane.line_ids[side]
+    )
     # The regulatory element still points at the (remapped) lane relation.
     regulatory = next(iter(map_.regulations.values()))
     assert set(regulatory.relations) == {lane.id_}
@@ -279,11 +281,7 @@ def test_lanelet2_parser_skips_broken_elements(tmp_path):
             (104, 50.0001, 6.0002),
             (105, 50.0002, 6.0),
         ],
-        ways=[
-            (10, [101, 102]),
-            (20, [103, 104]),
-            (30, [105, 999999]),  # dangling node reference
-        ],
+        ways=[(10, [101, 102]), (20, [103, 104]), (30, [105, 999999])],  # dangling node reference
         relations=[
             (
                 40,
@@ -295,11 +293,7 @@ def test_lanelet2_parser_skips_broken_elements(tmp_path):
                 [("way", 10, "left"), ("way", 30, "right")],  # references the broken way
                 [("type", "lanelet"), ("subtype", "road")],
             ),
-            (
-                42,
-                [],  # no members at all
-                [("type", "lanelet"), ("subtype", "road")],
-            ),
+            (42, [], [("type", "lanelet"), ("subtype", "road")]),  # no members at all
         ],
     )
 

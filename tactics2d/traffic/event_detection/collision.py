@@ -9,9 +9,8 @@ from typing import Optional
 from shapely.geometry import Polygon
 from shapely.strtree import STRtree
 
-from tactics2d.map.element.map import HAS_STRTREE
-
 from tactics2d.geometry import spatial
+from tactics2d.map.element.map import HAS_STRTREE
 
 from .event_base import EventBase
 
