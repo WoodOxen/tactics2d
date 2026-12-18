@@ -14,18 +14,18 @@ from tactics2d.geometry import spatial
 from tactics2d.map.element import Map
 from tactics2d.participant.trajectory import State, Trajectory
 
-from . import checkpoint, rollout
+from . import checkpoint, networks, rollout
 from .batch import BitsBatch
 from .batch_builder import BitsBatchBuilder
 from .config import BitsConfig
-
-# Preserve existing imports and serialized references to the original network classes.
-from .networks import BitsAgentAwareTrajectoryModule as BitsAgentAwareTrajectoryModule
-from .networks import BitsBiLevelTorchModel
-from .networks import BitsSpatialPlannerModule as BitsSpatialPlannerModule
 from .policy import BitsPolicy, TorchBitsPolicy
 from .prediction import BitsPrediction
 from .scorer import BitsPlanScorer
+
+# Preserve existing imports and serialized references to the original network classes.
+BitsAgentAwareTrajectoryModule = networks.BitsAgentAwareTrajectoryModule
+BitsBiLevelTorchModel = networks.BitsBiLevelTorchModel
+BitsSpatialPlannerModule = networks.BitsSpatialPlannerModule
 
 LOGGER = logging.getLogger(__name__)
 _INFERENCE_BATCH_SIZE = 4

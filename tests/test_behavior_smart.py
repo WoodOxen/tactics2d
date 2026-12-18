@@ -63,18 +63,27 @@ def signal_map():
     return map_
 
 
-def test_smart_replay_tracks_signals_and_releases_map_after_interruption(tokenizer, signal_map):
-    with pytest.raises(RuntimeError, match="interrupt"), reuse_map_geometry():
+def test_smart_replay_tracks_signals_on_the_same_map(tokenizer, signal_map):
+    with reuse_map_geometry():
         stop = tokenizer.build(signal_map, 100)
         unknown = tokenizer.build(signal_map, 200)
         go = tokenizer.build(signal_map, 300)
-        raise RuntimeError("interrupt")
 
     assert stop.num_tokens > 0
     assert (stop.light_type == LightType.STOP).all()
     assert (unknown.light_type == LightType.UNKNOWN).all()
     assert (go.light_type == LightType.GO).all()
     torch.testing.assert_close(stop.pt_position, go.pt_position)
+
+
+def test_smart_replay_releases_map_after_interruption(tokenizer, signal_map):
+    def interrupted_replay():
+        with reuse_map_geometry():
+            tokenizer.build(signal_map, 100)
+            raise RuntimeError("interrupt")
+
+    with pytest.raises(RuntimeError, match="interrupt"):
+        interrupted_replay()
 
     signal_map.add_lane(_lane("B", 6.0))
     updated = tokenizer.build(signal_map, 300)
