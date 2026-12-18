@@ -109,44 +109,37 @@ class BitsPlanScorer:
         if agent_availability.size == 0 or not np.any(agent_availability):
             return violations
 
-        for index in range(plan.positions.shape[0]):
-            available = np.flatnonzero(plan.availabilities[index])
-            if available.size == 0:
+        extents = batch.all_other_agents_extents
+        ego_radius = 0.5 * float(np.hypot(batch.extent[0], batch.extent[1]))
+        radii = 0.5 * np.hypot(extents[:, 0], extents[:, 1]) + ego_radius
+        radius_sq = (radii * radii)[:, None]
+        steps = min(plan.positions.shape[1], agent_availability.shape[2])
+        for index, positions in enumerate(plan.positions):
+            available = np.asarray(plan.availabilities[index], dtype=bool)
+            count = np.count_nonzero(available)
+            if not count:
                 continue
+            mode = index if agent_positions.shape[0] > 1 else 0
+            active = agent_availability[mode, :, :steps] & available[:steps]
+            delta = agent_positions[mode, :, :steps] - positions[:steps]
+            nearby = active & (np.sum(delta * delta, axis=-1) <= radius_sq)
             collision_steps = 0
-            mode_index = index if agent_positions.shape[0] > 1 else 0
-            ego_radius = 0.5 * float(np.hypot(batch.extent[0], batch.extent[1]))
-            for step in available:
-                if step >= agent_availability.shape[2]:
-                    continue
-                active = agent_availability[mode_index, :, step]
-                if not np.any(active):
-                    continue
-                centers = agent_positions[mode_index, :, step]
-                extents = batch.all_other_agents_extents
-                radii = 0.5 * np.hypot(extents[:, 0], extents[:, 1]) + ego_radius
-                delta = centers - plan.positions[index, step]
-                nearby = active & (np.sum(delta * delta, axis=-1) <= radii * radii)
-                if not np.any(nearby):
-                    continue
+            for step in np.flatnonzero(nearby.any(axis=0)):
                 ego_box = spatial.oriented_box(
-                    plan.positions[index, step, 0],
-                    plan.positions[index, step, 1],
-                    float(plan.yaws[index, step, 0]),
-                    batch.extent[0],
-                    batch.extent[1],
+                    *positions[step], float(plan.yaws[index, step, 0]), *batch.extent[:2]
                 )
-                if self._has_collision_at_step(
-                    ego_box,
-                    agent_positions[mode_index],
-                    agent_yaws[mode_index],
-                    agent_availability[mode_index],
-                    batch.all_other_agents_extents,
-                    int(step),
-                    candidate_mask=nearby,
-                ):
-                    collision_steps += 1
-            violations[index] = collision_steps / float(available.size)
+                for agent in np.flatnonzero(nearby[:, step]):
+                    if not np.any(extents[agent]):
+                        continue
+                    other_box = spatial.oriented_box(
+                        *agent_positions[mode, agent, step],
+                        float(agent_yaws[mode, agent, step, 0]),
+                        *extents[agent, :2],
+                    )
+                    if ego_box.intersects(other_box):
+                        collision_steps += 1
+                        break
+            violations[index] = collision_steps / float(count)
         return violations
 
     @staticmethod
@@ -174,32 +167,3 @@ class BitsPlanScorer:
         if positions.shape[0] not in (1, mode_count):
             raise ValueError("agent_prediction mode count must be 1 or match plan candidates.")
         return positions, yaws, availabilities
-
-    @staticmethod
-    def _has_collision_at_step(
-        ego_box,
-        agent_positions: np.ndarray,
-        agent_yaws: np.ndarray,
-        agent_availability: np.ndarray,
-        agent_extents: np.ndarray,
-        step: int,
-        candidate_mask: Optional[np.ndarray] = None,
-    ) -> bool:
-        for agent_index in range(agent_positions.shape[0]):
-            if candidate_mask is not None and not bool(candidate_mask[agent_index]):
-                continue
-            if not bool(agent_availability[agent_index, step]):
-                continue
-            extent = agent_extents[agent_index]
-            if not np.any(extent):
-                continue
-            other_box = spatial.oriented_box(
-                agent_positions[agent_index, step, 0],
-                agent_positions[agent_index, step, 1],
-                float(agent_yaws[agent_index, step, 0]),
-                extent[0],
-                extent[1],
-            )
-            if ego_box.intersects(other_box):
-                return True
-        return False

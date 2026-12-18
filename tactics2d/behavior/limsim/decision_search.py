@@ -3,7 +3,9 @@
 
 """Decision-search adapter for LimSim-style joint behavior decisions."""
 
+import math
 import random
+from functools import cache
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from tactics2d.map.element import Map
@@ -23,7 +25,7 @@ class LimSimDecisionSearch:
         self.config = config
         self.follower = LaneFollower(config)
         self.reward = LimSimReward(config)
-        self._transition_cache = {}
+        self._decision_steps = max(1, int(round(config.decision_resolution / config.dt)))
 
     def plan(
         self,
@@ -42,40 +44,46 @@ class LimSimDecisionSearch:
         )
         decision_obstacles = self._coarsen_obstacles(obstacle_trajectories)
         obstacle_safety = self.reward.prepare_obstacles(decision_obstacles)
-        reward_cache = {}
-        self._transition_cache.clear()
+
+        # Lane permissions and transitions are stable only within this planning call.
+        @cache
+        def actions_for(agent):
+            actions = [
+                action
+                for action in self.config.candidate_actions
+                if is_action_valid(agent, action, map_)
+            ]
+            return self._prune_actions(agent, actions) or [LimSimAction.KS]
+
+        @cache
+        def advance(agent, action):
+            return self.follower.advance_endpoint(agent, action, map_, steps=self._decision_steps)
 
         def terminal_fn(state: JointDecisionState) -> bool:
             return state.depth >= self.config.terminal_depth
 
         def expand_fn(state: JointDecisionState):
-            return self._expand(state, map_)
+            choices = [
+                [advance(agent, action) for action in actions_for(agent)] for agent in state.agents
+            ]
+            return self._expand(state, choices)
 
+        @cache
         def reward_fn(state: JointDecisionState) -> float:
-            cached = reward_cache.get(state)
-            if cached is not None:
-                return cached
-            trajectories = state.trajectory_dict()
+            trajectories = dict(zip(state.agent_ids, state.trajectories))
             if not any(trajectories.values()):
-                trajectories = {
-                    agent.agent_id: [self._advance(agent, agent.action, map_)]
-                    for agent in state.agents
-                }
-            value = self.reward.evaluate(
+                trajectories = {a.agent_id: [advance(a, a.action)] for a in state.agents}
+            return self.reward.evaluate(
                 agents, trajectories, decision_obstacles, obstacle_safety=obstacle_safety
             )
-            reward_cache[state] = value
-            return value
 
         def simulate_fn(state: JointDecisionState) -> JointDecisionState:
-            """Rollout to terminal with lightweight random-step generation."""
-            current = state
-            while not terminal_fn(current):
-                next_state = self._simulate_step(current, map_)
-                if next_state is None:
-                    break
-                current = next_state
-            return current
+            while not terminal_fn(state):
+                next_agents = tuple(
+                    advance(agent, random.choice(actions_for(agent))) for agent in state.agents
+                )
+                state = self._successor(state, next_agents)
+            return state
 
         # --- chained MCTS: one search per decision step with decaying budget ---
         base_budget = max(1, self.config.mcts_iterations)
@@ -108,7 +116,14 @@ class LimSimDecisionSearch:
 
         # --- one-step fallback: did MCTS beat the greedy immediate choice? ---
         selected = best_intermediate
-        root_fallback = self._best_one_step_state(start_state, map_, agents, decision_obstacles)
+        # Keep the greedy pass's original pairwise summation order for exact tie-breaking.
+        root_fallback = max(
+            expand_fn(start_state),
+            key=lambda candidate: self.reward.evaluate(
+                agents, dict(zip(candidate.agent_ids, candidate.trajectories)), decision_obstacles
+            ),
+            default=None,
+        )
         if root_fallback is not None and reward_fn(root_fallback) > reward_fn(selected):
             selected = root_fallback
 
@@ -124,102 +139,34 @@ class LimSimDecisionSearch:
         trajectories = self._densify_trajectories(agents, coarse_trajectories, map_)
         return actions, trajectories, last_root
 
-    def _expand(self, state: JointDecisionState, map_: Optional[Map]):
-        """Yield joint successors lazily instead of materialising the action product."""
-
-        action_sets = []
-        for agent in state.agents:
-            actions = [
-                action
-                for action in self.config.candidate_actions
-                if is_action_valid(agent, action, map_)
-            ]
-            actions = self._prune_actions(agent, actions)
-            action_sets.append(actions or [LimSimAction.KS])
-
-        agent_successors = {}
-        for idx, agent in enumerate(state.agents):
-            per_action = {}
-            for action in action_sets[idx]:
-                per_action[action] = self._advance(agent, action, map_)
-            agent_successors[idx] = per_action
-
-        joint_action_count = 1
-        for actions in action_sets:
-            joint_action_count *= len(actions)
-        order = list(range(joint_action_count))
-        random.shuffle(order)
-        for flat_index in order:
-            indices = []
-            remainder = flat_index
-            for actions in reversed(action_sets):
-                remainder, index = divmod(remainder, len(actions))
-                indices.append(index)
-            joint_actions = tuple(
-                actions[index] for actions, index in zip(action_sets, reversed(indices))
-            )
-            next_agents = []
-            next_trajectories = []
-            for index, (agent, action) in enumerate(zip(state.agents, joint_actions)):
-                next_agent = agent_successors[index][action]
-                next_agents.append(next_agent)
-                history = list(state.trajectories[index]) if state.trajectories else []
-                history.append(next_agent)
-                next_trajectories.append(tuple(history))
-            yield JointDecisionState(
-                agents=tuple(next_agents),
-                depth=state.depth + 1,
-                trajectories=tuple(next_trajectories),
-            )
-
-    def _simulate_step(
-        self, state: JointDecisionState, map_: Optional[Map]
-    ) -> Optional[JointDecisionState]:
-        """Generate a single random child without the full Cartesian product.
-
-        Picks one random action per agent and rolls out only that agent-action pair.
-        """
-
-        next_agents = []
-        next_trajectories = []
-
-        for index, agent in enumerate(state.agents):
-            actions = [
-                action
-                for action in self.config.candidate_actions
-                if is_action_valid(agent, action, map_)
-            ]
-            actions = self._prune_actions(agent, actions)
-            action = random.choice(actions or [LimSimAction.KS])
-            next_agent = self._advance(agent, action, map_)
-            next_agents.append(next_agent)
-            history = list(state.trajectories[index]) if state.trajectories else []
-            history.append(next_agent)
-            next_trajectories.append(tuple(history))
-
+    @staticmethod
+    def _successor(state, next_agents):
+        """Extend immutable histories without copying them through temporary lists."""
         return JointDecisionState(
-            agents=tuple(next_agents), depth=state.depth + 1, trajectories=tuple(next_trajectories)
+            agents=next_agents,
+            depth=state.depth + 1,
+            trajectories=tuple(
+                history + (agent,) for history, agent in zip(state.trajectories, next_agents)
+            ),
         )
 
-    def _advance(
-        self, agent: AgentDecisionState, action: LimSimAction, map_: Optional[Map]
-    ) -> AgentDecisionState:
-        """Advance one coarse decision interval and retain only its endpoint."""
-
-        steps = max(1, int(round(self.config.decision_resolution / self.config.dt)))
-        key = (agent, action, id(map_))
-        if key not in self._transition_cache:
-            self._transition_cache[key] = self.follower.advance_endpoint(
-                agent, action, map_, steps=steps
-            )
-        return self._transition_cache[key]
+    def _expand(self, state, choices):
+        """Visit the Cartesian product lazily, preserving the shuffled mixed-radix order."""
+        order = list(range(math.prod(map(len, choices))))
+        random.shuffle(order)
+        for offset in order:
+            agents = []
+            for options in reversed(choices):
+                offset, index = divmod(offset, len(options))
+                agents.append(options[index])
+            yield self._successor(state, tuple(reversed(agents)))
 
     def _coarsen_obstacles(
         self, trajectories: Sequence[Sequence[AgentDecisionState]]
     ) -> list[list[AgentDecisionState]]:
         """Sample dense obstacle predictions at decision-resolution endpoints."""
 
-        steps = max(1, int(round(self.config.decision_resolution / self.config.dt)))
+        steps = self._decision_steps
         result = []
         for trajectory in trajectories:
             if not trajectory:
@@ -240,7 +187,7 @@ class LimSimDecisionSearch:
     ) -> Dict[object, List[AgentDecisionState]]:
         """Generate dense trajectories only for the selected decision branch."""
 
-        steps_per_decision = max(1, int(round(self.config.decision_resolution / self.config.dt)))
+        steps_per_decision = self._decision_steps
         dense = {}
         for initial_agent in initial_agents:
             current = initial_agent
@@ -300,18 +247,3 @@ class LimSimDecisionSearch:
             candidates = visited or node.children
             node = max(candidates, key=lambda child: child.total_reward / max(child.visits, 1))
         return node.state
-
-    def _best_one_step_state(
-        self,
-        state: JointDecisionState,
-        map_: Optional[Map],
-        initial_agents: Sequence[AgentDecisionState],
-        obstacle_trajectories: Sequence[Sequence[AgentDecisionState]] = (),
-    ) -> Optional[JointDecisionState]:
-        return max(
-            self._expand(state, map_),
-            key=lambda candidate: self.reward.evaluate(
-                initial_agents, candidate.trajectory_dict(), obstacle_trajectories
-            ),
-            default=None,
-        )

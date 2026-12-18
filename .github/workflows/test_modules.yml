@@ -197,3 +197,26 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           verbose: true
+
+  test-modules-summary:
+    # Only the pull_request check should satisfy branch protection.
+    name: Test Modules (${{ github.event_name }})
+    needs: [authorize-test-modules, test-modules]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require an authorized, successful test matrix
+        env:
+          AUTHORIZATION: ${{ needs.authorize-test-modules.result }}
+          ALLOWED: ${{ needs.authorize-test-modules.outputs.allowed }}
+          MATRIX_RESULT: ${{ needs.test-modules.result }}
+        run: |
+          if [[ "$AUTHORIZATION" != success || "$ALLOWED" != true ]]; then
+            echo "::error::The test matrix was not authorized for this run."
+            exit 1
+          fi
+          if [[ "$MATRIX_RESULT" != success ]]; then
+            echo "::error::Test Modules matrix result: $MATRIX_RESULT"
+            exit 1
+          fi

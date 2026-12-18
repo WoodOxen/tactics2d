@@ -23,7 +23,18 @@ class ClosedLoopMetrics:
 
 @dataclass
 class BehaviorRolloutResult:
-    """Common result returned by every behavior-model rollout."""
+    """Common result returned by every behavior-model rollout.
+
+    ``start_frame`` is the takeover time for trajectory replay and the grid origin
+    for joint replay. ``committed_from_ms`` and ``committed_until_ms`` bound the
+    executed predictions, excluding warmup and any unexecuted plan suffix. All
+    timestamps are in milliseconds. Both bounds are None without a commitment.
+
+    ``completed_steps`` counts distinct executed prediction steps, not replans
+    (``cycles``). ``requested_ids`` is None for automatic selection; ``committed_ids``
+    lists agents with executed predictions. ``controlled_ids`` retains each model's
+    native reporting convention, which can include replayed agents in InterSim.
+    """
 
     ego_id: object = None
     frames: List[int] = field(default_factory=list)
@@ -31,6 +42,13 @@ class BehaviorRolloutResult:
     trajectories: Dict[object, Trajectory] = field(default_factory=dict)
     cycles: int = 0
     metrics: Optional[ClosedLoopMetrics] = None
+    start_frame: Optional[int] = field(default=None, kw_only=True)
+    committed_from_ms: Optional[int] = field(default=None, kw_only=True)
+    committed_until_ms: Optional[int] = field(default=None, kw_only=True)
+    completed_steps: int = field(default=0, kw_only=True)
+    termination_reason: str = field(default="completed", kw_only=True)
+    requested_ids: Optional[List[object]] = field(default=None, kw_only=True)
+    committed_ids: List[object] = field(default_factory=list, kw_only=True)
 
 
 @dataclass

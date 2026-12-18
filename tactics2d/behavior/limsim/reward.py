@@ -46,11 +46,8 @@ class LimSimReward:
         )
         if not trajectories:
             return PreparedObstacleSafety(trajectories=(), prefix_summaries={})
-        max_steps = min(len(trajectory) for trajectory in trajectories)
-        summaries = {
-            steps: trajectory_safety_summary([trajectory[:steps] for trajectory in trajectories])
-            for steps in range(1, max_steps + 1)
-        }
+        summaries = {}
+        trajectory_safety_summary(trajectories, prefixes=summaries)
         return PreparedObstacleSafety(trajectories=trajectories, prefix_summaries=summaries)
 
     def evaluate(
@@ -67,25 +64,26 @@ class LimSimReward:
         """
 
         ordered = [trajectories[agent.agent_id] for agent in initial_agents]
-        if obstacle_safety is None:
-            obstacle_ordered = [
-                list(trajectory) for trajectory in obstacle_trajectories if trajectory
-            ]
-        else:
-            obstacle_ordered = list(obstacle_safety.trajectories)
-        collision_ordered = ordered + obstacle_ordered
+        obstacle_ordered = (
+            [track for track in obstacle_trajectories if track]
+            if obstacle_safety is None
+            else obstacle_safety.trajectories
+        )
+        collision_ordered = [*ordered, *obstacle_ordered]
+        steps = min((len(track) for track in collision_ordered if track), default=1)
 
         # --- collision → 0.0 (matches original paper's terminal-on-collision) ---
         if obstacle_safety is None or not obstacle_ordered:
             collision, min_distance, closing_factor = trajectory_safety_summary(collision_ordered)
         else:
-            steps = min(len(trajectory) for trajectory in collision_ordered if trajectory)
-            candidate_safety = trajectory_safety_summary(
-                [trajectory[:steps] for trajectory in ordered]
-            )
             obstacle_only_safety = obstacle_safety.summary(steps)
+            if obstacle_only_safety[0] is not None:
+                return 0.0
+            candidate_safety = trajectory_safety_summary([track[:steps] for track in ordered])
+            if candidate_safety[0] is not None:
+                return 0.0
             cross_safety = cross_trajectory_safety_summary(ordered, obstacle_ordered, steps=steps)
-            collision = candidate_safety[0] or obstacle_only_safety[0] or cross_safety[0]
+            collision = cross_safety[0]
             min_distance = min(candidate_safety[1], obstacle_only_safety[1], cross_safety[1])
             closing_factor = candidate_safety[2] + obstacle_only_safety[2] + cross_safety[2]
         if collision is not None:
@@ -141,8 +139,6 @@ class LimSimReward:
 
         # Normalized per rollout step and capped: only a collision may drive the
         # reward to 0.0, not a sustained approach.
-        lengths = [len(trajectory) for trajectory in collision_ordered if trajectory]
-        steps = min(lengths) if lengths else 1
         avg_reward -= min(self.config.reward_closing_penalty_cap, 0.02 * closing_factor / steps)
 
         return float(max(0.0, min(1.0, avg_reward)))

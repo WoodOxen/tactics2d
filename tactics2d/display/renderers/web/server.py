@@ -990,11 +990,7 @@ def create_app(demo: bool = False, max_fps: int = 30):
             )
         except Exception as exc:
             LOGGER.warning("Map preview failed: %s", exc)
-            app.state.preview_status = {
-                "status": "error",
-                "source": "map",
-                "message": str(exc),
-            }
+            app.state.preview_status = {"status": "error", "source": "map", "message": str(exc)}
             return JSONResponse(status_code=400, content=app.state.preview_status)
         result = await manager.publish_frame(
             {"frame": 0, "layout": "grid", "sensors": [sensor], "remove_missing_sensors": True},

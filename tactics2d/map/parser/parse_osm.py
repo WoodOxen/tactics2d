@@ -561,9 +561,7 @@ class OSMParser:
 
         point_list = {}
         for side in ["left", "right"]:
-            segments = [
-                list(map_.roadlines[line_id].geometry.coords) for line_id in line_ids[side]
-            ]
+            segments = [list(map_.roadlines[line_id].geometry.coords) for line_id in line_ids[side]]
             point_list[side] = self._stitch_polylines(segments, lane_id)
             if len(point_list[side]) < 2:
                 raise SyntaxError(f"Lane {lane_id} has no usable {side} boundary.")
@@ -760,9 +758,7 @@ class OSMParser:
                 try:
                     map_.add_roadline(self._parse_roadline_lanelet2(xml_node, map_))
                 except recoverable_errors as error:
-                    logging.warning(
-                        "Skipping way %s: %s", xml_node.attrib.get("id"), error
-                    )
+                    logging.warning("Skipping way %s: %s", xml_node.attrib.get("id"), error)
 
             for xml_node in xml_root.findall("relation"):
                 if xml_node.get("action") == "delete":
@@ -811,9 +807,7 @@ class OSMParser:
                 try:
                     road_element = self._parse_relation(xml_node, map_)
                 except recoverable_errors as error:
-                    logging.warning(
-                        "Skipping relation %s: %s", xml_node.attrib.get("id"), error
-                    )
+                    logging.warning("Skipping relation %s: %s", xml_node.attrib.get("id"), error)
                     continue
 
                 if isinstance(road_element, RoadLine):

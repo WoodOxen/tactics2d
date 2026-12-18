@@ -13,7 +13,7 @@ import matplotlib as mpl
 from matplotlib.animation import FuncAnimation
 from shapely.geometry import Point
 
-from tactics2d.behavior.trajectory_processing import resample_participants
+from tactics2d.behavior.trajectory_processing import resample_participants, trajectory_from_poses
 from tactics2d.dataset_parser.parse_nuplan import NuPlanParser
 from tactics2d.display.renderers import MatplotlibRenderer
 from tactics2d.display.sensor import BEVCamera
@@ -474,11 +474,16 @@ def report_rollout(result):
     """Print the common rollout summary and available closed-loop metrics."""
 
     frames = result.frames
-    duration = (frames[-1] - frames[0]) / 1000.0 if len(frames) > 1 else 0.0
+    span = f" ({frames[0]}-{frames[-1]} ms)" if frames else ""
     print(
-        f"  rollout: {result.cycles} cycles | {len(frames)} frames "
-        f"({frames[0]}-{frames[-1]} ms, {duration:g} s) | "
-        f"controlled: {len(result.controlled_ids)}"
+        f"  replay: {len(frames)} frames{span} | {result.cycles} cycles | {result.termination_reason}"
+    )
+    window = ""
+    if result.completed_steps:
+        window = f" ({result.committed_from_ms}-{result.committed_until_ms} ms)"
+    print(
+        f"  executed: {result.completed_steps} steps{window} | "
+        f"agents: {len(result.committed_ids)} | ego: {result.ego_id in result.committed_ids}"
     )
     if result.metrics is not None:
         metrics = result.metrics
@@ -504,17 +509,20 @@ def report_displacement_errors(
 
     shared = displacement_errors(predicted, recorded, shared_horizon_steps)
     full = displacement_errors(predicted, recorded)
-    horizon_seconds = len(predicted.frames) * step_ms / 1000.0
-    print(
-        f"  vs the recorded future:  ADE@{shared_horizon_steps * step_ms / 1000:g}s "
-        f"{shared[0]:.3f} m  FDE@{shared_horizon_steps * step_ms / 1000:g}s "
-        f"{shared[1]:.3f} m  ({shared[2]} steps)"
-    )
-    if len(predicted.frames) != shared_horizon_steps:
-        print(
-            f"                           ADE@{horizon_seconds:g}s {full[0]:.3f} m  "
-            f"FDE@{horizon_seconds:g}s {full[1]:.3f} m  ({full[2]} steps)"
+
+    def summarize(errors, steps):
+        ade, fde, matched = errors
+        horizon = steps * step_ms / 1000
+        if not matched:
+            return f"{horizon:g} s forecast | no matching observations"
+        return (
+            f"{horizon:g} s forecast | {matched}/{steps} matched | "
+            f"ADE {ade:.3f} m | FDE at last match {fde:.3f} m"
         )
+
+    print("  vs the recorded future:", summarize(shared, shared_horizon_steps))
+    if len(predicted.frames) != shared_horizon_steps:
+        print(" " * 25, summarize(full, len(predicted.frames)))
     return shared, full
 
 
@@ -563,11 +571,18 @@ def render_takeover_prediction(
 def rollout_participants(result, participants):
     """Copy participants and install the trajectories returned by a rollout."""
 
-    rendered = {}
-    for agent_id, participant in participants.items():
-        rendered[agent_id] = copy(participant)
-        if agent_id in result.trajectories:
-            rendered[agent_id].trajectory = result.trajectories[agent_id]
+    rendered = {agent_id: copy(participant) for agent_id, participant in participants.items()}
+    for agent_id, trajectory in result.trajectories.items():
+        if agent_id in rendered:
+            rendered[agent_id].trajectory = trajectory
+
+    # InterSim exports trajectories for relevant neighbors and keeps the ego in poses.
+    ego_id = result.ego_id
+    if ego_id in result.committed_ids and ego_id not in result.trajectories:
+        poses = result.poses[ego_id][: len(result.frames)]
+        rendered[ego_id].trajectory = trajectory_from_poses(
+            ego_id, poses[:, :2], poses[:, 3], result.frames, availabilities=poses[:, 0] != -1
+        )
     return rendered
 
 
