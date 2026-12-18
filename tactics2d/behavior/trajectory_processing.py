@@ -57,23 +57,17 @@ def resample_trajectory(
     xs = np.interp(grid, times, [state.x for state in states])
     ys = np.interp(grid, times, [state.y for state in states])
     headings = np.interp(grid, times, np.unwrap([state.heading for state in states]))
-    result = Trajectory(id_=trajectory.id_, fps=round(1000.0 / step_ms, 3), stable_freq=True)
-    for index, frame in enumerate(grid):
-        heading = float(spatial.normalize_angle(headings[index]))
-        ahead = min(index + 1, len(grid) - 1)
-        distance = float(np.hypot(xs[ahead] - xs[index], ys[ahead] - ys[index]))
-        speed = distance / (step_ms / 1000.0) if ahead > index else 0.0
-        result.add_state(
-            State(
-                frame=int(frame),
-                x=float(xs[index]),
-                y=float(ys[index]),
-                heading=heading,
-                vx=speed * np.cos(heading),
-                vy=speed * np.sin(heading),
-            )
-        )
-    return result
+    # Resampling uses forward differences and zero terminal speed, unlike pose playback.
+    speeds = np.zeros(len(grid))
+    speeds[:-1] = np.hypot(np.diff(xs), np.diff(ys)) / (step_ms / 1000.0)
+    return trajectory_from_poses(
+        trajectory.id_,
+        np.column_stack((xs, ys)),
+        np.asarray([spatial.normalize_angle(angle) for angle in headings]),
+        grid,
+        speeds=speeds,
+        step_ms=step_ms,
+    )
 
 
 def resample_participants(

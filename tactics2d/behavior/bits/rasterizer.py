@@ -50,13 +50,9 @@ class BitsRasterizer:
         drivable_map = np.zeros((size, size), dtype=bool)
 
         for lane in map_.lanes.values():
-            lane_mask = np.zeros_like(drivable_map)
             geometry = getattr(lane, "geometry", None)
             if self._intersects_bounds(geometry, world_bounds, margin=self.config.pixel_size):
-                self._fill_geometry(lane_mask, geometry, raster_from_world)
-            if lane_mask.any():
-                drivable_map |= lane_mask
-                image[0, lane_mask] = 1.0
+                self._fill_geometry(drivable_map, geometry, raster_from_world)
 
             centerline = lane.centerline()
             if centerline is not None and self._intersects_bounds(
@@ -70,13 +66,10 @@ class BitsRasterizer:
             if not self._intersects_bounds(geometry, world_bounds, margin=self.config.pixel_size):
                 continue
             if subtype in self.DRIVABLE_AREA_SUBTYPES:
-                area_mask = np.zeros_like(drivable_map)
-                self._fill_geometry(area_mask, geometry, raster_from_world)
-                if area_mask.any():
-                    drivable_map |= area_mask
-                    image[0, area_mask] = 1.0
+                self._fill_geometry(drivable_map, geometry, raster_from_world)
             elif subtype in self.PEDESTRIAN_AREA_SUBTYPES:
                 self._fill_geometry(image[2], geometry, raster_from_world)
+        image[0] = drivable_map
 
         for roadline in map_.roadlines.values():
             if not self._intersects_bounds(roadline.geometry, world_bounds, margin=5.0):
@@ -154,21 +147,15 @@ class BitsRasterizer:
         """Mark one rounded pixel per available agent and timestep."""
 
         positions = np.asarray(positions, dtype=float)
-        availabilities = np.asarray(availabilities).astype(bool)
+        availabilities = np.asarray(availabilities, dtype=bool)
         if positions.ndim != 3 or positions.shape[0] == 0:
             return
 
         size = image.shape[-1]
-        time_steps = positions.shape[1]
-        pixels = np.rint(self._transform_coords(positions.reshape(-1, 2), transform)).astype(int)
-        columns = np.clip(pixels[:, 0], 0, size - 1)
-        rows = np.clip(pixels[:, 1], 0, size - 1)
-
-        for agent_index in range(positions.shape[0]):
-            offset = agent_index * time_steps
-            steps = np.nonzero(availabilities[agent_index])[0]
-            if steps.size:
-                image[steps, rows[offset + steps], columns[offset + steps]] = value
+        agents, steps = np.nonzero(availabilities)
+        pixels = np.rint(self._transform_coords(positions[agents, steps], transform)).astype(int)
+        cols, rows = np.clip(pixels, 0, size - 1).T
+        image[steps, rows, cols] = value
 
     def attach_agent_history(
         self,
@@ -290,18 +277,22 @@ class BitsRasterizer:
             return
 
         radius = max(0, int(width_pixels) // 2)
-        for start, end in zip(points[:-1], points[1:]):
-            delta = end - start
-            length = float(np.hypot(delta[0], delta[1]))
-            sample_count = max(2, int(np.ceil(length * 2.0)) + 1)
-            samples = np.linspace(start, end, sample_count)
-            pixel_cols = np.rint(samples[:, 0]).astype(int)
-            pixel_rows = np.rint(samples[:, 1]).astype(int)
-            self._paint_pixels(mask, pixel_cols, pixel_rows, radius)
+        # Batch equal-length sample grids without changing the original rounding or endpoints.
+        dx, dy = np.diff(points, axis=0).T
+        counts = np.maximum(2, np.ceil(np.hypot(dx, dy) * 2).astype(int) + 1)
+        for count in np.unique(counts):
+            starts = np.flatnonzero(counts == count)
+            samples = np.linspace(points[starts], points[starts + 1], count)
+            cols, rows = np.rint(samples.reshape(-1, 2)).astype(int).T
+            self._paint_pixels(mask, cols, rows, radius)
 
     @staticmethod
     def _paint_pixels(mask: np.ndarray, cols: np.ndarray, rows: np.ndarray, radius: int) -> None:
         height, width = mask.shape[-2:]
+        if radius == 0:
+            inside = (cols >= 0) & (cols < width) & (rows >= 0) & (rows < height)
+            mask[rows[inside], cols[inside]] = 1
+            return
         for col, row in zip(cols, rows):
             col_min = max(0, col - radius)
             col_max = min(width, col + radius + 1)

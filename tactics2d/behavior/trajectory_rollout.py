@@ -3,13 +3,16 @@
 
 """Shared receding-horizon replay for trajectory-producing behavior models."""
 
+from copy import copy
 from typing import Callable, Dict, Iterable, Optional
 
 import numpy as np
 
+from tactics2d.geometry.spatial import normalize_angle
 from tactics2d.participant.trajectory import Trajectory
 
 from .results import TrajectoryRolloutResult
+from .selection import validate_controlled_ids
 from .trajectory_processing import resample_participants
 
 DEFAULT_WARMUP_MS = 1000
@@ -17,31 +20,47 @@ _MIN_HEADING_STEP = 1e-6
 
 
 def resample_replayed_trajectory(
-    agent_id, recorded_states, stable_freq, fps, history_frames, future_frames, samples
+    agent_id,
+    recorded_states,
+    stable_freq,
+    fps,
+    history_frames,
+    future_frames,
+    samples,
+    sample_headings=None,
 ) -> Trajectory:
-    """Lay a replayed future back onto the recording's frame grid."""
+    """Interpolate committed poses onto the recorded grid, never past the last sample.
 
+    ``sample_headings`` contains one predicted heading in radians per sample.
+    Only callers without predicted headings need the position-based fallback.
+    """
     replayed = Trajectory(id_=agent_id, fps=fps, stable_freq=stable_freq)
     for frame in history_frames:
         if frame in recorded_states:
             replayed.add_state(recorded_states[frame])
-    if not replayed.frames or not future_frames or not samples:
+    if not future_frames or not samples:
         return replayed
-    sample_frames = [frame for frame, _, _ in samples]
-    xs = np.interp(future_frames, sample_frames, [x for _, x, _ in samples])
-    ys = np.interp(future_frames, sample_frames, [y for _, _, y in samples])
-    state_cls = type(recorded_states[history_frames[-1]])
-    heading = recorded_states[history_frames[-1]].heading
-    for position, frame in enumerate(future_frames):
-        if position < len(future_frames) - 1:
-            dx = xs[position + 1] - xs[position]
-            dy = ys[position + 1] - ys[position]
+    start = history_frames[-1]
+    if start not in recorded_states:
+        raise ValueError(f"No takeover state for controlled agent {agent_id!r} at {start} ms.")
+    initial = recorded_states[start]
+    times, x, y = zip((start, initial.x, initial.y), *samples)
+    frames = [frame for frame in future_frames if start < frame <= times[-1]]
+    xs = np.interp(frames, times, x)
+    ys = np.interp(frames, times, y)
+    heading = initial.heading
+    if sample_headings is not None:
+        headings = np.interp(frames, times, np.unwrap([heading, *sample_headings]))
+    for index, frame in enumerate(frames):
+        if sample_headings is not None:
+            heading = normalize_angle(headings[index])
+        elif index + 1 < len(frames):
+            dx = xs[index + 1] - xs[index]
+            dy = ys[index + 1] - ys[index]
             if abs(dx) > _MIN_HEADING_STEP or abs(dy) > _MIN_HEADING_STEP:
                 heading = np.arctan2(dy, dx)
         replayed.add_state(
-            state_cls(
-                frame=frame, x=float(xs[position]), y=float(ys[position]), heading=float(heading)
-            )
+            type(initial)(frame=frame, x=float(xs[index]), y=float(ys[index]), heading=heading)
         )
     return replayed
 
@@ -73,14 +92,15 @@ class TrajectoryReplayRunner:
         controlled_ids: Optional[Iterable[object]] = None,
         prepare: Optional[Callable] = None,
     ) -> TrajectoryRolloutResult:
-        """Replay participants using ``predictor(participants, frame, ids)``."""
+        """Replay with ``predictor(scene, frame, ids, context)`` on private working tracks.
 
-        controlled = [ego_id] if controlled_ids is None else list(controlled_ids)
-        if ego_id not in controlled:
-            raise ValueError(f"controlled_ids must contain ego_id {ego_id!r}; got {controlled!r}")
-        participants = resample_participants(participants, self.step_ms)
-        ego = participants[ego_id]
-        recorded_frames = sorted(ego.trajectory.frames)
+        Raises:
+            ValueError: If a controlled agent lacks a takeover state or a required prediction.
+        """
+        requested_ids = validate_controlled_ids(ego_id, controlled_ids)
+        controlled = requested_ids or [ego_id]
+        scene = dict(resample_participants(participants, self.step_ms))
+        recorded_frames = scene[ego_id].trajectory.frames
         if not recorded_frames:
             raise ValueError(f"participant {ego_id!r} has no recorded trajectory to replay.")
         requested = recorded_frames[0] + DEFAULT_WARMUP_MS if frame_ms is None else frame_ms
@@ -90,87 +110,88 @@ class TrajectoryReplayRunner:
                 f"participant {ego_id!r} has no frame at or after {requested} ms; its track "
                 f"spans {recorded_frames[0]}-{recorded_frames[-1]} ms."
             )
-        split = recorded_frames.index(take_over)
-        history_frames = recorded_frames[: split + 1]
-        future_frames = [
-            frame for frame in recorded_frames if take_over < frame <= take_over + self.horizon_ms
-        ]
-        saved_states = {
-            agent_id: dict(participants[agent_id].trajectory.history_states)
-            for agent_id in controlled
-        }
-        saved_stable_freq = {
-            agent_id: participants[agent_id].trajectory.stable_freq for agent_id in controlled
-        }
-        for agent_id in controlled:
-            participants[agent_id].trajectory.replace_states(
-                {
-                    frame: state
-                    for frame, state in saved_states[agent_id].items()
-                    if frame <= take_over
-                }
-            )
-        context = prepare(participants, take_over, controlled) if prepare is not None else None
+        records = {agent_id: scene[agent_id].trajectory for agent_id in controlled}
+        for agent_id, track in records.items():
+            if not track.has_state(take_over):
+                raise ValueError(
+                    f"No takeover state for controlled agent {agent_id!r} at {take_over} ms."
+                )
+            participant = copy(scene[agent_id])
+            participant.trajectory = copy(track)
+            participant.trajectory.truncate(take_over)
+            scene[agent_id] = participant
 
+        context = prepare(scene, take_over, controlled) if prepare is not None else None
         total_steps = self.horizon_ms // self.step_ms
         completed = 0
         current = take_over
-        samples = {agent_id: [] for agent_id in controlled}
         plans = {}
-        try:
-            while completed < total_steps:
-                try:
-                    predicted = predictor(participants, current, controlled, context)
-                except Exception:
-                    if self.suppress_prediction_errors:
-                        break
+        reason = "completed"
+        while completed < total_steps:
+            try:
+                predicted = predictor(scene, current, controlled, context)
+            except Exception:
+                if not self.suppress_prediction_errors:
                     raise
-                if ego_id not in predicted:
-                    break
-                plan = predicted[ego_id]
-                ahead = sorted(frame for frame in plan.frames if frame > current)
-                if not ahead:
-                    break
-                plans[current] = [
-                    (frame, plan.get_state(frame).x, plan.get_state(frame).y) for frame in ahead
-                ]
-                count = min(self.commit_steps, len(ahead), total_steps - completed)
-                window_end = ahead[count - 1]
-                for agent_id in controlled:
-                    own = predicted.get(agent_id)
-                    if own is None:
-                        continue
-                    for frame in sorted(
-                        frame for frame in own.frames if current < frame <= window_end
-                    ):
-                        state = own.get_state(frame)
-                        participants[agent_id].trajectory.add_state(state)
-                        samples[agent_id].append((frame, state.x, state.y))
-                completed += count
-                current = window_end
-        finally:
+                reason = "prediction_error"
+                break
             for agent_id in controlled:
-                participants[agent_id].trajectory.replace_states(saved_states[agent_id])
-                participants[agent_id].trajectory.stable_freq = saved_stable_freq[agent_id]
+                if agent_id not in predicted:
+                    raise ValueError(
+                        f"No prediction for controlled agent {agent_id!r} at {current} ms."
+                    )
+            plan = predicted[ego_id]
+            ahead = [frame for frame in plan.frames if frame > current]
+            if not ahead:
+                raise ValueError(
+                    f"No future prediction for controlled agent {ego_id!r} at {current} ms."
+                )
+            count = min(self.commit_steps, len(ahead), total_steps - completed)
+            window = [current + i * self.step_ms for i in range(1, count + 1)]
+            # Validate the entire interval before advancing any agent.
+            for agent_id in controlled:
+                missing = [f for f in window if not predicted[agent_id].has_state(f)]
+                if missing:
+                    raise ValueError(
+                        f"Missing prediction frames for controlled agent {agent_id!r} "
+                        f"at {current} ms: {missing!r}."
+                    )
+            plans[current] = [(f, *plan.get_state(f).location) for f in ahead]
+            for agent_id in controlled:
+                for frame in window:
+                    scene[agent_id].trajectory.add_state(predicted[agent_id].get_state(frame))
+            completed += count
+            current = window[-1]
 
-        trajectories = {
-            agent_id: resample_replayed_trajectory(
+        history = [f for f in recorded_frames if f <= take_over]
+        future = [f for f in recorded_frames if take_over < f <= current]
+        trajectories = {}
+        for agent_id, track in records.items():
+            working = scene[agent_id].trajectory
+            samples = [working.get_state(f) for f in working.frames if f > take_over]
+            trajectories[agent_id] = resample_replayed_trajectory(
                 agent_id,
-                saved_states[agent_id],
-                saved_stable_freq[agent_id],
-                participants[agent_id].trajectory.fps,
-                history_frames,
-                future_frames,
-                samples[agent_id],
+                track.history_states,
+                track.stable_freq,
+                track.fps,
+                history,
+                future,
+                [(s.frame, s.x, s.y) for s in samples],
+                sample_headings=[s.heading for s in samples],
             )
-            for agent_id in controlled
-        }
         return TrajectoryRolloutResult(
             ego_id=ego_id,
-            frames=history_frames + future_frames,
+            frames=history + future,
             trajectories=trajectories,
             trajectory=trajectories[ego_id],
             plans=plans,
             cycles=len(plans),
             controlled_ids=controlled,
+            requested_ids=requested_ids,
+            committed_ids=list(controlled) if completed else [],
+            start_frame=take_over,
+            committed_from_ms=take_over + self.step_ms if completed else None,
+            committed_until_ms=current if completed else None,
+            completed_steps=completed,
+            termination_reason=reason,
         )

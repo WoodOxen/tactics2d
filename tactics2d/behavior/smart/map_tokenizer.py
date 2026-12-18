@@ -6,6 +6,9 @@
 """Map polyline tokenizer for the SMART network."""
 
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from typing import List, Optional
 
 import numpy as np
@@ -62,6 +65,30 @@ _MAP_SAMPLE_COUNT = 3
 _WINDOW_STRIDE = _POLYLINE_SIZE // (_MAP_SAMPLE_COUNT - 1)
 # Minimum run length; a leftover shorter than ``_MAP_SAMPLE_COUNT`` is dropped.
 _MIN_RUN_POINTS = 2
+
+
+@dataclass
+class _ReplayMap:
+    """Hold at most one map and one inference result for the current rollout."""
+
+    tokenizer: object = None
+    map_: object = None
+    geometry: tuple = None
+    encoding_key: tuple = None
+    encoding: Optional[torch.Tensor] = None
+
+
+replay_map = ContextVar("smart_replay_map", default=None)
+
+
+@contextmanager
+def reuse_map_geometry():
+    """Scope static geometry and signal-dependent features to a single replay."""
+    token = replay_map.set(_ReplayMap())
+    try:
+        yield
+    finally:
+        replay_map.reset(token)
 
 
 # Resolved on first use.
@@ -142,11 +169,7 @@ def _split_runs(positions: np.ndarray, headings: np.ndarray) -> List[List[int]]:
         largest = max(headings[i], headings[i - 1])
         smallest = min(headings[1], headings[i - 1])
         turn = min(abs(largest - smallest), abs(largest - smallest + math.pi))
-        if (turn > math.pi / 4 and gap > 3.0) or (turn > math.pi / 8 and gap > 3.0):
-            runs.append([i])
-        elif turn > 0.1 and gap > 3.0:
-            runs.append([i])
-        elif gap > 10.0:
+        if gap > 10.0 or (gap > 3.0 and turn > 0.1):
             runs.append([i])
         else:
             runs[-1].append(i)
@@ -302,22 +325,8 @@ class MapTokenizer:
         distance = torch.sum((sample_pt[None] - local.unsqueeze(1)) ** 2, dim=(-2, -1))
         return torch.argmin(distance, dim=1)
 
-    def _sources(self, map_, frame_ms: int) -> List[tuple]:
-        """Collect the map's tokenizable polylines in group order.
-
-        Order is lanes, road edges, road markings, then crosswalks. A lane whose
-        light has no record at exactly ``frame_ms`` reads as unknown.
-
-        Args:
-            map_ (Map): The map to read.
-            frame_ms (int): The scenario's own timestamp for frame
-                ``history_steps``, in milliseconds.
-
-        Returns:
-            A list of ``(coordinates, point_type, polygon_type, light_type)``
-            tuples, coordinates being ``(N, 2)`` float32.
-        """
-
+    def _sources(self, map_) -> List[tuple]:
+        """Collect geometry and light bindings in lane, edge, marking and crosswalk order."""
         query = SemanticMapQuery(map_)
         sources = []
 
@@ -325,16 +334,12 @@ class MapTokenizer:
             centerline = lane.centerline()
             if centerline is None:
                 continue
-            state = query.get_traffic_light_state(lane.id_, frame_ms)
-            light_type = LightType.UNKNOWN
-            if state is not None and int(state.get("time_ms", -1)) == int(frame_ms):
-                light_type = _LIGHT_TYPE_BY_STATE.get(state.get("state"), LightType.UNKNOWN)
             sources.append(
                 (
                     _coordinates(centerline),
                     PointType.CENTERLINE,
                     _LANE_POLYGON_TYPE.get(lane.subtype, PolygonType.VEHICLE),
-                    light_type,
+                    query.get_traffic_light_for_lane(lane.id_),
                 )
             )
 
@@ -350,24 +355,14 @@ class MapTokenizer:
                         (roadline.type_, roadline.subtype, roadline.color), PointType.UNKNOWN
                     )
                 sources.append(
-                    (
-                        _coordinates(roadline.geometry),
-                        point_type,
-                        PolygonType.VEHICLE,
-                        LightType.UNKNOWN,
-                    )
+                    (_coordinates(roadline.geometry), point_type, PolygonType.VEHICLE, None)
                 )
 
         for area in map_.areas.values():
             if area.subtype != "crosswalk":
                 continue
             sources.append(
-                (
-                    _coordinates(area.geometry),
-                    PointType.CROSSWALK,
-                    PolygonType.PEDESTRIAN,
-                    LightType.UNKNOWN,
-                )
+                (_coordinates(area.geometry), PointType.CROSSWALK, PolygonType.PEDESTRIAN, None)
             )
 
         return sources
@@ -391,14 +386,33 @@ class MapTokenizer:
         if frame_ms is None:
             frame_ms = self.config.history_steps * self.config.step_ms
 
+        cache = replay_map.get()
+        if cache is None:
+            tokens, lights = self._geometry(map_)
+        else:
+            if cache.tokenizer is not self or cache.map_ is not map_:
+                cache.geometry = self._geometry(map_)
+                cache.tokenizer, cache.map_ = self, map_
+                cache.encoding_key = cache.encoding = None
+            tokens, lights = cache.geometry
+        if not lights:
+            return tokens
+        light_type = tokens.light_type.clone()
+        for rows, light in lights:
+            state = light.state_at(frame_ms)
+            if state is not None and int(state.get("time_ms", -1)) == int(frame_ms):
+                light_type[rows] = _LIGHT_TYPE_BY_STATE.get(state.get("state"), LightType.UNKNOWN)
+        return replace(tokens, light_type=light_type)
+
+    def _geometry(self, map_):
+        """Tokenize static polylines and remember which windows receive each light."""
         windows = []
         point_types = []
         polygon_types = []
-        light_types = []
+        lights = []
         polyline_ids = []
-        for index, (coords, point_type, polygon_type, light_type) in enumerate(
-            self._sources(map_, frame_ms)
-        ):
+        count = 0
+        for index, (coords, point_type, polygon_type, light) in enumerate(self._sources(map_)):
             if coords.shape[0] <= 1:
                 continue
             positions = coords[:-1]
@@ -410,33 +424,35 @@ class MapTokenizer:
             windows.append(tokens)
             point_types.append(np.full(tokens.shape[0], point_type, dtype=np.int64))
             polygon_types.append(np.full(tokens.shape[0], polygon_type, dtype=np.int64))
-            light_types.append(np.full(tokens.shape[0], light_type, dtype=np.int64))
+            if light is not None:
+                lights.append((slice(count, count + len(tokens)), light))
+            count += len(tokens)
             polyline_ids.append(np.full(tokens.shape[0], index, dtype=np.int64))
 
         if not windows:
-            return self._empty_tokens()
+            return self._empty_tokens(), lights
 
         traj_pos = torch.from_numpy(np.concatenate(windows, axis=0))
-        count = traj_pos.shape[0]
         # Match on the float32 cast; ``traj_pos`` stays float64 for the harness.
         local = traj_pos.to(torch.float32)
         # ``pt_position`` is (x, y, 0), so the window heading is not carried in.
         pt_position = torch.cat([local[:, 0, :2], torch.zeros(count, 1)], dim=-1)
 
-        return SmartMapTokens(
+        geometry = SmartMapTokens(
             pt_position=pt_position,
             pt_orientation=local[:, 0, 2],
             pt_token_idx=self._nearest_token(local[:, :, :2], local[:, 0, 2]),
             pt_type=torch.from_numpy(np.concatenate(point_types)),
             pl_type=torch.from_numpy(np.concatenate(polygon_types)),
             pt_side=torch.zeros(count, dtype=torch.int64),
-            light_type=torch.from_numpy(np.concatenate(light_types)),
+            light_type=torch.full((count,), int(LightType.UNKNOWN), dtype=torch.int64),
             traj_pos=traj_pos[:, :, :2].contiguous(),
             traj_theta=traj_pos[:, 0, 2].contiguous(),
             token2pl=torch.stack(
                 [torch.arange(count), torch.from_numpy(np.concatenate(polyline_ids))]
             ),
         )
+        return geometry, lights
 
     def _empty_tokens(self) -> SmartMapTokens:
         """Return the empty token set a map with no windows produces."""
