@@ -3,13 +3,49 @@
 
 """Receding-horizon closed-loop replay for LimSim."""
 
+from copy import copy
+from itertools import pairwise
 from typing import Dict, Iterable, Optional, Tuple
 
+from tactics2d.geometry.spatial import normalize_angle
 from tactics2d.map.element import Map
+from tactics2d.participant.trajectory import State
 
 from ..results import TrajectoryRolloutResult
 from ..trajectory_rollout import TrajectoryReplayRunner
 from .config import LimSimConfig
+
+
+def _align_background(participant, origin_ms, step_ms):
+    """Fill only planning instants bracketed by nearby raw observations."""
+    trajectory = participant.trajectory
+    extra = {}
+    for start, end in pairwise(trajectory.frames):
+        gap = end - start
+        if gap > 2 * step_ms or end <= origin_ms:
+            continue
+        first = max(origin_ms, start + step_ms - (start - origin_ms) % step_ms)
+        for frame in range(first, end, step_ms):
+            a, b = trajectory.get_state(start), trajectory.get_state(end)
+            fraction = (frame - start) / gap
+            dx, dy = b.x - a.x, b.y - a.y
+            extra[frame] = State(
+                frame=frame,
+                x=a.x + fraction * dx,
+                y=a.y + fraction * dy,
+                heading=normalize_angle(
+                    a.heading + fraction * normalize_angle(b.heading - a.heading)
+                ),
+                vx=dx * 1000 / gap,
+                vy=dy * 1000 / gap,
+            )
+    if not extra:
+        return participant
+    aligned = copy(participant)
+    aligned.trajectory = copy(trajectory)
+    aligned.trajectory.replace_states({**trajectory.history_states, **extra})
+    aligned.trajectory.stable_freq = False
+    return aligned
 
 
 class LimSimRolloutRunner:
@@ -36,22 +72,31 @@ class LimSimRolloutRunner:
         *,
         route_map: Optional[Dict[object, Tuple[str, ...]]] = None,
     ) -> TrajectoryRolloutResult:
-        runner = TrajectoryReplayRunner(
-            self.config.step_ms, self.horizon_ms, commit_steps=1, suppress_prediction_errors=True
-        )
+        runner = TrajectoryReplayRunner(self.config.step_ms, self.horizon_ms)
 
-        def prepare(current_participants, take_over, controlled):
-            if route_map is not None:
-                return route_map
-            from tactics2d.dataset_parser.route_extractor import extract_all_lane_sequences
+        def prepare(scene, take_over, controlled):
+            # Global resampling can bridge gaps. Always align background from the raw log.
+            background = [agent_id for agent_id in participants if agent_id not in controlled]
+            for agent_id in background:
+                scene[agent_id] = _align_background(
+                    participants[agent_id], take_over, self.config.step_ms
+                )
+            routes = route_map
+            if routes is None:
+                from tactics2d.dataset_parser.route_extractor import extract_all_lane_sequences
 
-            return extract_all_lane_sequences(
-                current_participants, map_, take_over, agent_ids=controlled
-            )
+                routes = extract_all_lane_sequences(scene, map_, take_over, agent_ids=controlled)
+            return routes, background
 
-        def predict(current_participants, current, controlled, routes):
+        def predict(scene, current, controlled, context):
+            routes, background = context
             return self.model.predict(
-                current_participants, map_, current, agent_ids=controlled, route_map=routes
+                scene,
+                map_,
+                current,
+                agent_ids=controlled,
+                route_map=routes,
+                background_agent_ids=background,
             )
 
         return runner.run(

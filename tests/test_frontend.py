@@ -334,9 +334,7 @@ def test_record_export_transcodes_to_mp4(tmp_path):
 
     client = TestClient(server_module.create_app())
     response = client.post(
-        "/api/record/export",
-        content=source.read_bytes(),
-        headers={"Content-Type": "video/mp4"},
+        "/api/record/export", content=source.read_bytes(), headers={"Content-Type": "video/mp4"}
     )
 
     assert response.status_code == 200
@@ -398,9 +396,7 @@ def test_record_export_pads_to_aligned_dimensions(tmp_path):
 
     client = TestClient(server_module.create_app())
     response = client.post(
-        "/api/record/export",
-        content=source.read_bytes(),
-        headers={"Content-Type": "video/mp4"},
+        "/api/record/export", content=source.read_bytes(), headers={"Content-Type": "video/mp4"}
     )
     assert response.status_code == 200
 
@@ -426,9 +422,7 @@ def test_record_export_rejects_invalid_video():
 
     client = TestClient(server_module.create_app())
     response = client.post(
-        "/api/record/export",
-        content=b"not a video",
-        headers={"Content-Type": "video/mp4"},
+        "/api/record/export", content=b"not a video", headers={"Content-Type": "video/mp4"}
     )
 
     assert response.status_code == 400
@@ -875,7 +869,8 @@ def _write_nuplan_db(path, location="sg-one-north", stamps_ms=(0, 50, 99)):
 
     epoch_us = int(dataset_parser.NuPlanParser._DATETIME * 1000)
     connection = sqlite3.connect(path)
-    connection.executescript("""
+    connection.executescript(
+        """
         CREATE TABLE log (location TEXT);
         CREATE TABLE category (token BLOB, name TEXT);
         CREATE TABLE track (token BLOB, category_token BLOB, width REAL, length REAL, height REAL);
@@ -885,7 +880,8 @@ def _write_nuplan_db(path, location="sg-one-north", stamps_ms=(0, 50, 99)):
             width REAL, length REAL, height REAL, yaw REAL,
             vx REAL, vy REAL, vz REAL, confidence REAL
         );
-        """)
+        """
+    )
     connection.execute("INSERT INTO log VALUES (?)", (location,))
     connection.execute("INSERT INTO category VALUES (?, ?)", (b"cat0", "vehicle"))
     connection.execute("INSERT INTO track VALUES (?, ?, 2.0, 4.5, 1.6)", (b"trk0", b"cat0"))
@@ -1011,10 +1007,7 @@ def test_bev_camera_renders_other_participants():
 
     camera = sensor_module.BEVCamera(0, preview._blank_map("blank"), perception_range=30)
     geometry_data, _, participant_id_set = camera.update(
-        frame=0,
-        participants={1: cone, 2: marker},
-        participant_ids=[1, 2],
-        position=Point(0, 0),
+        frame=0, participants={1: cone, 2: marker}, participant_ids=[1, 2], position=Point(0, 0)
     )
 
     payloads = {p["id"]: p for p in geometry_data["participant_data"]["participants"]}
@@ -1060,9 +1053,7 @@ def test_load_nuplan_preview_scene_synthetic(monkeypatch, tmp_path):
     assert abs(sensor["position"][1]) <= 200
     road_types = {element["type"] for element in sensor["map_data"]["road_elements"]}
     assert "drivable_area" in road_types
-    participant_types = {
-        element["type"] for element in sensor["participant_data"]["participants"]
-    }
+    participant_types = {element["type"] for element in sensor["participant_data"]["participants"]}
     assert "traffic_cone" in participant_types
 
 
@@ -1373,7 +1364,8 @@ def test_load_driveinsightd_preview_scene_synthetic(tmp_path):
         f"</Vertex>"
         for step in range(10)
     )
-    (folder / "42_scenario.xosc").write_text(f"""<?xml version="1.0"?>
+    (folder / "42_scenario.xosc").write_text(
+        f"""<?xml version="1.0"?>
 <OpenSCENARIO>
   <Entities>
     <ScenarioObject name="ego">
@@ -1384,7 +1376,8 @@ def test_load_driveinsightd_preview_scene_synthetic(tmp_path):
     <ManeuverGroup><Actors><EntityRef entityRef="ego"/></Actors>{vertices}</ManeuverGroup>
   </Storyboard>
 </OpenSCENARIO>
-""")
+"""
+    )
 
     scene = preview.load_driveinsightd_preview_scene(folder=folder, file="42", frames=7)
 

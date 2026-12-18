@@ -21,6 +21,7 @@ from .layers import (
     weight_init,
     wrap_angle,
 )
+from .map_tokenizer import replay_map
 from .primitives import radius_graph
 from .tokens import LightType, PointType, PolygonType, SmartMapTokens
 
@@ -39,9 +40,6 @@ class SmartMapDecoder(nn.Module):
         Args:
             config (SmartConfig): Model configuration; dimensions must match the checkpoint.
             map_token (Dict[str, torch.Tensor]): Map codebook; only ``traj_src`` is read.
-
-        Raises:
-            ValueError: If the configured input dimension is unsupported.
         """
 
         super().__init__()
@@ -53,11 +51,6 @@ class SmartMapDecoder(nn.Module):
         self.head_dim = config.head_dim
         self.max_num_neighbors = config.max_pt2pt_neighbors
 
-        if self.input_dim == 2:
-            input_dim_r_pt2pt = 3
-        else:
-            raise ValueError("{} is not a valid dimension".format(self.input_dim))
-
         input_dim_token = map_token["traj_src"].shape[1] * 2
 
         self.type_pt_emb = nn.Embedding(len(PointType), config.hidden_dim)
@@ -66,9 +59,7 @@ class SmartMapDecoder(nn.Module):
         self.light_pl_emb = nn.Embedding(len(LightType), config.hidden_dim)
 
         self.r_pt2pt_emb = FourierEmbedding(
-            input_dim=input_dim_r_pt2pt,
-            hidden_dim=config.hidden_dim,
-            num_freq_bands=config.num_freq_bands,
+            input_dim=3, hidden_dim=config.hidden_dim, num_freq_bands=config.num_freq_bands
         )
         self.pt2pt_layers = nn.ModuleList(
             [
@@ -114,7 +105,29 @@ class SmartMapDecoder(nn.Module):
         device = next(self.parameters()).device
         pos_pt = tokens.pt_position[:, : self.input_dim].to(device).contiguous()
         orient_pt = tokens.pt_orientation.to(device).contiguous()
-        orient_vector_pt = torch.stack([orient_pt.cos(), orient_pt.sin()], dim=-1)
+        token_light_type = tokens.light_type.to(device)[tokens.token2pl[1].to(device)]
+        use_cache = not self.training and not torch.is_grad_enabled()
+        digest = hashlib.blake2b(digest_size=16)
+        digest.update(tokens.pt_position.detach().cpu().numpy().tobytes())
+        digest.update(tokens.pt_orientation.detach().cpu().numpy().tobytes())
+        geometry_key = (digest.digest(), pos_pt.device, pos_pt.dtype)
+        cache = replay_map.get() if use_cache and predict_mask is None else None
+        if cache is not None and torch.is_autocast_enabled(device.type):
+            cache = None
+        if cache is not None:
+            # Reuse only when every input to map attention is unchanged. The same
+            # geometry can have a different signal state at the next replan.
+            for feature in (tokens.pt_token_idx, tokens.pt_type, tokens.pl_type, token_light_type):
+                digest.update(feature.detach().cpu().numpy().tobytes())
+            encoding_key = (
+                self,
+                geometry_key,
+                digest.digest(),
+                tuple((id(t), t._version, t.dtype) for t in self.parameters()),
+                self.map_token_traj_src._version,
+            )
+            if cache.encoding_key == encoding_key:
+                return {"x_pt": cache.encoding.clone()}
 
         token_sample_pt = self.map_token_traj_src
         embedding_key = (
@@ -122,7 +135,6 @@ class SmartMapDecoder(nn.Module):
             token_sample_pt.dtype,
             tuple(parameter._version for parameter in self.token_emb.parameters()),
         )
-        use_cache = not self.training and not torch.is_grad_enabled()
         pt_token_emb_src = self._token_embedding_cache.get(embedding_key) if use_cache else None
         if pt_token_emb_src is None:
             pt_token_emb_src = self.token_emb(token_sample_pt.view(token_sample_pt.shape[0], -1))
@@ -130,8 +142,6 @@ class SmartMapDecoder(nn.Module):
                 self._token_embedding_cache = {embedding_key: pt_token_emb_src}
         x_pt = pt_token_emb_src[tokens.pt_token_idx.to(device)]
 
-        token2pl = tokens.token2pl.to(device)
-        token_light_type = tokens.light_type.to(device)[token2pl[1]]
         x_pt = x_pt + torch.stack(
             [
                 self.type_pt_emb(tokens.pt_type.to(device).long()),
@@ -140,11 +150,8 @@ class SmartMapDecoder(nn.Module):
             ]
         ).sum(dim=0)
 
-        digest = hashlib.blake2b(digest_size=16)
-        digest.update(tokens.pt_position.detach().cpu().numpy().tobytes())
-        digest.update(tokens.pt_orientation.detach().cpu().numpy().tobytes())
-        geometry_key = (digest.digest(), pos_pt.device, pos_pt.dtype)
         if not use_cache or self._geometry_cache is None or self._geometry_cache[0] != geometry_key:
+            orient_vector_pt = torch.stack([orient_pt.cos(), orient_pt.sin()], dim=-1)
             edge_index_pt2pt = radius_graph(
                 x=pos_pt[:, :2],
                 r=self.pl2pl_radius,
@@ -176,6 +183,9 @@ class SmartMapDecoder(nn.Module):
         for i in range(self.num_layers):
             x_pt = self.pt2pt_layers[i](x_pt, r_pt2pt, edge_index_pt2pt)
 
+        if cache is not None:
+            cache.encoding = x_pt.clone()
+            cache.encoding_key = encoding_key
         result: Dict[str, torch.Tensor] = {"x_pt": x_pt}
         if predict_mask is not None:
             next_token_prob = self.token_predict_head(x_pt[predict_mask])

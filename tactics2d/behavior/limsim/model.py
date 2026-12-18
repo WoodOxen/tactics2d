@@ -3,6 +3,7 @@
 
 """Public LimSim-style behavior model entry point."""
 
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -123,6 +124,9 @@ class LimSimBehaviorModel(BehaviorModelBase):
 
         selected_ids = self._filter_controlled_vehicle_ids(participants, selected_ids)
         background_ids = self._filter_controlled_vehicle_ids(participants, background_ids)
+        if background_ids:
+            background = set(background_ids)
+            selected_ids = [agent_id for agent_id in selected_ids if agent_id not in background]
 
         scene_states = self._filter_lane_matched_states(
             self.scene_builder.build(participants, map_, frame, selected_ids, route_map=route_map),
@@ -135,108 +139,71 @@ class LimSimBehaviorModel(BehaviorModelBase):
             map_,
         )
         background_ids = [agent_id for agent_id in background_ids if agent_id in background_states]
+        groups = self.interaction_graph.build_groups(scene_states, map_)
+        # The first group never needs predictions of itself. Later groups see its decisions.
+        first_group = set(groups[0]) if groups else set()
+        pending = {key: value for key, value in scene_states.items() if key not in first_group}
         background_trajectories = self._predict_obstacle_trajectories(
-            participants,
-            map_,
-            frame,
-            background_states,
-            last_planned_trajectories=last_planned_trajectories,
+            map_, frame, background_states, last_planned_trajectories, background=True
         )
         scene_predictions = self._predict_obstacle_trajectories(
-            participants,
-            map_,
-            frame,
-            scene_states,
-            last_planned_trajectories=last_planned_trajectories,
+            map_, frame, pending, last_planned_trajectories
         )
-        groups = self.interaction_graph.build_groups(scene_states, map_)
         result = LimSimPlanResult(
             groups=groups,
             roi_agent_ids=list(scene_states.keys()),
             background_agent_ids=background_ids,
         )
         rough_trajectories = {}
-        decided_trajectories = {}
-        decided_ids: set = set()
 
         for group in groups:
             agents = [scene_states[agent_id] for agent_id in group]
-            group_obstacles = list(background_trajectories.values())
-            # previously decided groups: use actual MCTS decisions
-            group_obstacles.extend(decided_trajectories.values())
-            # not-yet-decided groups: use constant-speed predictions as placeholders
-            group_obstacles.extend(
-                scene_predictions[other_id]
-                for other_id in scene_states
-                if other_id not in group
-                and other_id in scene_predictions
-                and other_id not in decided_ids
-            )
-            if len(agents) <= 1 and not self.config.search_single_agent_groups:
+            for agent_id in group:
+                scene_predictions.pop(agent_id, None)
+            group_obstacles = [
+                *background_trajectories.values(),
+                *rough_trajectories.values(),
+                *scene_predictions.values(),
+            ]
+            if len(agents) == 1 and not self.config.search_single_agent_groups:
                 agent = agents[0]
-                action = self._choose_single_agent_action(
-                    agent, map_, group_obstacles, time_ms=frame
-                )
+                action, rough = self._plan_single_agent(agent, map_, group_obstacles, time_ms=frame)
                 result.actions[agent.agent_id] = action
-                rough_trajectories[agent.agent_id] = self.follower.rollout(agent, action, map_)
-                decided_trajectories[agent.agent_id] = rough_trajectories[agent.agent_id]
-                decided_ids.add(agent.agent_id)
+                rough_trajectories[agent.agent_id] = rough
                 continue
 
             actions, trajectories, root = self.decision_search.plan(
                 agents, map_, obstacle_trajectories=group_obstacles
             )
             result.root_nodes[tuple(group)] = root
-            for agent in agents:
-                result.actions[agent.agent_id] = actions[agent.agent_id]
-                rough_trajectories[agent.agent_id] = trajectories[agent.agent_id]
-                decided_trajectories[agent.agent_id] = trajectories[agent.agent_id]
-                decided_ids.add(agent.agent_id)
+            for agent_id in group:
+                result.actions[agent_id] = actions[agent_id]
+                rough_trajectories[agent_id] = trajectories[agent_id]
 
         final_state_trajectories = {}
         for agent in scene_states.values():
             action = result.actions[agent.agent_id]
-            rough = rough_trajectories.get(agent.agent_id, [])
-
-            if not self.config.use_frenet_refinement:
-                # --- pure LimSim mode: use MCTS rough trajectories directly ---
-                # Rough trajectories are kinematic lane-following rollouts of MCTS actions.
-                final_state_trajectories[agent.agent_id] = rough
-                result.trajectories[agent.agent_id] = states_to_trajectory(
-                    agent.agent_id, rough, frame, self.config.dt
+            planned_states = rough_trajectories[agent.agent_id]
+            if self.config.use_frenet_refinement:
+                obstacles = [*background_trajectories.values(), *final_state_trajectories.values()]
+                obstacles.extend(
+                    trajectory
+                    for key, trajectory in rough_trajectories.items()
+                    if key != agent.agent_id and key not in final_state_trajectories
                 )
-                continue
-
-            planning_obstacles = list(background_trajectories.values())
-            planning_obstacles.extend(
-                trajectory
-                for other_id, trajectory in final_state_trajectories.items()
-                if other_id != agent.agent_id
-            )
-            planning_obstacles.extend(
-                trajectory
-                for other_id, trajectory in rough_trajectories.items()
-                if other_id != agent.agent_id and other_id not in final_state_trajectories
-            )
-
-            # --- skip expensive Frenet refinement when the MCTS rough trajectory
-            #     is already collision-free and not a lane change ---
-            obstacles = [obs for obs in planning_obstacles if obs]
-            if (
-                action not in {LimSimAction.LCL, LimSimAction.LCR}
-                and rough
-                and not any(first_collision_info([rough, obs]) is not None for obs in obstacles)
-            ):
-                final_state_trajectories[agent.agent_id] = rough
-                result.trajectories[agent.agent_id] = states_to_trajectory(
-                    agent.agent_id, rough, frame, self.config.dt
-                )
-                continue
-
-            planned_states = self.trajectory_planner.plan(
-                agent, action, map_, planning_obstacles, time_ms=frame
-            )
-            final_state_trajectories[agent.agent_id] = planned_states
+                if (
+                    action.is_lane_change
+                    or not planned_states
+                    or any(
+                        first_collision_info([planned_states, obstacle]) is not None
+                        for obstacle in obstacles
+                        if obstacle
+                    )
+                ):
+                    planned_states = self.trajectory_planner.plan(
+                        agent, action, map_, obstacles, time_ms=frame
+                    )
+                final_state_trajectories[agent.agent_id] = planned_states
             result.trajectories[agent.agent_id] = states_to_trajectory(
                 agent.agent_id, planned_states, frame, self.config.dt
             )
@@ -250,11 +217,20 @@ class LimSimBehaviorModel(BehaviorModelBase):
         frame: int,
         agent_ids: Optional[Iterable[object]] = None,
         route_map: Optional[Dict[object, Tuple[str, ...]]] = None,
+        background_agent_ids: Optional[Iterable[object]] = None,
     ) -> Dict[object, Trajectory]:
         """Plan future trajectories for selected agents.
 
         Shared behavior-model interface; use :meth:`plan` for LimSim-specific
         diagnostics.
+
+        Args:
+            participants: Traffic participants keyed by agent ID.
+            map_: Semantic map for lane matching, or None for map-free planning.
+            frame: Current timestamp in milliseconds.
+            agent_ids: Vehicles to control. Defaults to all eligible vehicles.
+            route_map: Lane sequences by vehicle ID. Defaults to None.
+            background_agent_ids: Vehicles to predict as obstacles, not control. Defaults to None.
 
         .. note::
 
@@ -268,6 +244,7 @@ class LimSimBehaviorModel(BehaviorModelBase):
             frame,
             route_map=route_map if route_map is not None else {},
             agent_ids=agent_ids,
+            background_agent_ids=background_agent_ids,
         ).trajectories
 
     def rollout(
@@ -284,7 +261,9 @@ class LimSimBehaviorModel(BehaviorModelBase):
         """Replay one vehicle's future in a receding-horizon loop.
 
         ``controlled_ids`` names every vehicle to re-simulate; the ego must be a
-        member. Defaulting to None replays the ego alone.
+        member. Defaulting to None replays the ego alone. Uncontrolled vehicles
+        follow the recording as background obstacles. Missing predictions for
+        controlled vehicles raise ValueError rather than extending the last pose.
         """
 
         return rollout.LimSimRolloutRunner(self, self.config, horizon_ms=horizon_ms).run(
@@ -317,57 +296,31 @@ class LimSimBehaviorModel(BehaviorModelBase):
         return {agent_id: state for agent_id, state in states.items() if state.lane_id is not None}
 
     def _predict_obstacle_trajectories(
-        self,
-        participants: Dict[object, object],
-        map_: Optional[Map],
-        frame: int,
-        background_states: Dict[object, AgentDecisionState],
-        last_planned_trajectories: Optional[Dict[object, Trajectory]] = None,
+        self, map_, frame, states, last_planned, *, background=False
     ):
-        """Predict obstacle trajectories reusing pre-built states.
-
-        Avoids redundant scene building by using *background_states* directly
-        and only consulting the predictor for trajectory-reuse lookups.
-        """
-        last_planned = last_planned_trajectories or {}
+        """Reuse future states from the previous plan or fall back to lane following."""
+        last_planned = last_planned or {}
         trajectories = {}
-        for agent_id, background_state in background_states.items():
-            # try to reuse a previously planned trajectory segment
-            remaining = None
-            cached_traj = last_planned.get(agent_id)
-            if cached_traj is not None:
-                remaining_frames = [f for f in cached_traj.frames if f > frame]
-                if remaining_frames:
-                    remaining = Trajectory(
-                        id_=agent_id, fps=cached_traj.fps, stable_freq=cached_traj.stable_freq
-                    )
-                    for sf in remaining_frames:
-                        remaining.add_state(cached_traj.get_state(sf))
-
-            if remaining is not None:
-                predicted_states = self._trajectory_to_decision_states(remaining, background_state)
-                if predicted_states:
-                    trajectories[agent_id] = predicted_states
-                    continue
-
-            # fallback: lane-following rollout from pre-built state
-            trajectories[agent_id] = self.follower.rollout(background_state, LimSimAction.KS, map_)
+        for agent_id, state in states.items():
+            if background:
+                state = state.with_updates(is_background=True)
+            cached = last_planned.get(agent_id)
+            predicted = self._trajectory_to_decision_states(cached, state, frame) if cached else []
+            trajectories[agent_id] = predicted or self.follower.rollout(
+                state, LimSimAction.KS, map_
+            )
         return trajectories
 
-    def _trajectory_to_decision_states(
-        self, trajectory: Trajectory, reference_state: AgentDecisionState
-    ):
+    def _trajectory_to_decision_states(self, trajectory, reference_state, frame):
         states = []
         previous_progress = reference_state.route_progress
-        for frame in trajectory.frames[: self.config.horizon_steps]:
-            raw_state = trajectory.get_state(frame)
+        start = bisect_right(trajectory.frames, frame)
+        cos, sin = np.cos(reference_state.heading), np.sin(reference_state.heading)
+        for timestamp in trajectory.frames[start : start + self.config.horizon_steps]:
+            raw_state = trajectory.get_state(timestamp)
             dx = raw_state.x - reference_state.x
             dy = raw_state.y - reference_state.y
-            projected_progress = (
-                reference_state.route_progress
-                + dx * np.cos(reference_state.heading)
-                + dy * np.sin(reference_state.heading)
-            )
+            projected_progress = reference_state.route_progress + dx * cos + dy * sin
             previous_progress = max(previous_progress, projected_progress)
             states.append(
                 reference_state.with_updates(
@@ -380,18 +333,18 @@ class LimSimBehaviorModel(BehaviorModelBase):
             )
         return states
 
-    def _choose_single_agent_action(
-        self, agent, map_: Optional[Map], background_trajectories, time_ms: Optional[int] = None
-    ) -> LimSimAction:
+    def _plan_single_agent(self, agent, map_, background_trajectories, time_ms):
+        """Reuse the winning lane-following rollout, keeping Frenet refinement separate."""
         candidates = [
             action
             for action in self.config.candidate_actions
             if action in {LimSimAction.KS, LimSimAction.AC, LimSimAction.DC}
         ]
         if not background_trajectories:
-            return LimSimAction.KS
+            return LimSimAction.KS, self.follower.rollout(agent, LimSimAction.KS, map_)
 
         best_action = LimSimAction.KS
+        best_rough = None
         best_reward = float("-inf")
         for action in candidates:
             if self.config.use_frenet_refinement:
@@ -406,4 +359,8 @@ class LimSimBehaviorModel(BehaviorModelBase):
             if reward > best_reward:
                 best_reward = reward
                 best_action = action
-        return best_action
+                if not self.config.use_frenet_refinement:
+                    best_rough = trajectory
+        if best_rough is None:
+            best_rough = self.follower.rollout(agent, best_action, map_)
+        return best_action, best_rough

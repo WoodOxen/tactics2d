@@ -89,25 +89,25 @@ def batch_to_tensor(
         A ``TensorBatch`` where all fields are ``torch.Tensor``.
     """
 
-    resolved_dtype = dtype or torch.float32
-    tensors = {}
-
-    for key in _FLOAT_BATCH_KEYS:
-        tensors[key] = torch.as_tensor(getattr(batch, key), dtype=resolved_dtype, device=device)
-    for key in _BOOL_BATCH_KEYS:
-        tensors[key] = torch.as_tensor(getattr(batch, key), dtype=torch.bool, device=device)
-    for key in _INT_BATCH_KEYS:
-        tensors[key] = torch.as_tensor(getattr(batch, key), dtype=torch.long, device=device)
-
+    dtype = dtype or torch.float32
+    fields = [
+        (_FLOAT_BATCH_KEYS, dtype, False),
+        (_BOOL_BATCH_KEYS, torch.bool, False),
+        (_INT_BATCH_KEYS, torch.long, False),
+    ]
     if include_optional:
-        for key in _OPTIONAL_FLOAT_BATCH_KEYS:
+        fields.extend(
+            [
+                (_OPTIONAL_FLOAT_BATCH_KEYS, dtype, True),
+                (_OPTIONAL_BOOL_BATCH_KEYS, torch.bool, True),
+            ]
+        )
+    tensors = {}
+    for keys, field_dtype, optional in fields:
+        for key in keys:
             value = getattr(batch, key)
-            if value is not None:
-                tensors[key] = torch.as_tensor(value, dtype=resolved_dtype, device=device)
-        for key in _OPTIONAL_BOOL_BATCH_KEYS:
-            value = getattr(batch, key)
-            if value is not None:
-                tensors[key] = torch.as_tensor(value, dtype=torch.bool, device=device)
+            if value is not None or not optional:
+                tensors[key] = torch.as_tensor(value, dtype=field_dtype, device=device)
 
     return TensorBatch(
         tensors=tensors,
@@ -145,28 +145,29 @@ def collate_batches(
             tensors={}, metadata={"ego_id": [], "frame": [], "agent_ids": [], "lane_id": []}
         )
 
-    keys = set(samples[0].tensors.keys())
-    for sample in samples[1:]:
-        if set(sample.tensors.keys()) != keys:
-            raise ValueError("Cannot collate BITS samples with different tensor fields.")
+    keys = samples[0].tensors.keys()
+    if any(sample.tensors.keys() != keys for sample in samples[1:]):
+        raise ValueError("Cannot collate BITS samples with different tensor fields.")
 
     return TensorBatch(
         tensors={
             key: torch.stack([sample.tensors[key] for sample in samples], dim=0)
             for key in sorted(keys)
         },
-        metadata={
-            "ego_id": [sample.metadata["ego_id"] for sample in samples],
-            "frame": [sample.metadata["frame"] for sample in samples],
-            "agent_ids": [sample.metadata["agent_ids"] for sample in samples],
-            "lane_id": [sample.metadata["lane_id"] for sample in samples],
-        },
+        metadata={key: [sample.metadata[key] for sample in samples] for key in samples[0].metadata},
     )
 
 
 # ---------------------------------------------------------------------------
 # Output adapters: torch predictions → numpy data classes
 # ---------------------------------------------------------------------------
+
+
+def _numpy(value, dtype=float):
+    """Detach a tensor or normalize a NumPy input without an extra copy."""
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().numpy()
+    return np.asarray(value, dtype=dtype)
 
 
 def prediction_from_tensor(positions, yaws, availabilities=None, scores=None) -> BitsPrediction:
@@ -182,29 +183,16 @@ def prediction_from_tensor(positions, yaws, availabilities=None, scores=None) ->
         A ``BitsPrediction`` with detached numpy arrays.
     """
 
-    positions_np = (
-        positions.detach().cpu().numpy() if hasattr(positions, "detach") else np.asarray(positions)
-    ).astype(float, copy=False)
-    yaws_np = (yaws.detach().cpu().numpy() if hasattr(yaws, "detach") else np.asarray(yaws)).astype(
-        float, copy=False
-    )
-    if availabilities is None:
-        availabilities_np = np.ones(positions_np.shape[:2], dtype=bool)
-    else:
-        availabilities_np = (
-            availabilities.detach().cpu().numpy()
-            if hasattr(availabilities, "detach")
-            else np.asarray(availabilities)
-        ).astype(bool, copy=False)
-    if scores is None:
-        scores_np = np.ones(positions_np.shape[0], dtype=float)
-    else:
-        scores_np = (
-            scores.detach().cpu().numpy() if hasattr(scores, "detach") else np.asarray(scores)
-        ).astype(float, copy=False)
-
+    positions = _numpy(positions)
     return BitsPrediction(
-        positions=positions_np, yaws=yaws_np, availabilities=availabilities_np, scores=scores_np
+        positions=positions,
+        yaws=_numpy(yaws),
+        availabilities=(
+            np.ones(positions.shape[:2], dtype=bool)
+            if availabilities is None
+            else _numpy(availabilities, bool)
+        ),
+        scores=np.ones(positions.shape[0]) if scores is None else _numpy(scores),
     )
 
 
@@ -222,21 +210,14 @@ def prediction_from_module_output(output) -> BitsPrediction:
         return output
 
     if isinstance(output, dict):
-        positions = output["positions"]
-        yaws = output["yaws"]
-        availabilities = output.get("availabilities")
-        scores = output.get("scores")
-    elif isinstance(output, (tuple, list)):
-        if len(output) < 2 or len(output) > 4:
+        return prediction_from_tensor(
+            output["positions"], output["yaws"], output.get("availabilities"), output.get("scores")
+        )
+    if isinstance(output, (tuple, list)):
+        if not 2 <= len(output) <= 4:
             raise ValueError("Torch BITS module output must contain 2 to 4 values.")
-        positions = output[0]
-        yaws = output[1]
-        availabilities = output[2] if len(output) >= 3 else None
-        scores = output[3] if len(output) >= 4 else None
-    else:
-        raise TypeError("Torch BITS module output must be a dict, tuple, or BitsPrediction.")
-
-    return prediction_from_tensor(positions, yaws, availabilities, scores)
+        return prediction_from_tensor(*output)
+    raise TypeError("Torch BITS module output must be a dict, tuple, or BitsPrediction.")
 
 
 def squeeze_batch_prediction(prediction: BitsPrediction) -> BitsPrediction:
@@ -283,14 +264,7 @@ def plan_from_tensor(plan_output, fallback_prediction: BitsPrediction) -> BitsPl
 
     scores = plan_output.get("log_likelihood", plan_output.get("scores"))
 
-    if scores is None:
-        plan_scores = np.asarray(fallback_prediction.scores, dtype=float).reshape(-1)
-    else:
-        scores_np = (
-            scores.detach().cpu().numpy() if hasattr(scores, "detach") else np.asarray(scores)
-        ).astype(float, copy=False)
-        plan_scores = scores_np.reshape(-1)
-
+    plan_scores = _numpy(fallback_prediction.scores if scores is None else scores).reshape(-1)
     return BitsPlan(
         positions=fallback_prediction.positions,
         yaws=fallback_prediction.yaws,
@@ -310,45 +284,26 @@ def agent_prediction_from_tensor(prediction_output) -> Optional[BitsAgentPredict
         A ``BitsAgentPrediction`` or ``None`` if the dict has no agent fields.
     """
 
-    if not isinstance(prediction_output, dict):
+    if (
+        not isinstance(prediction_output, dict)
+        or not {"agent_positions", "agent_yaws"} <= prediction_output.keys()
+    ):
         return None
-    if "agent_positions" in prediction_output and "agent_yaws" in prediction_output:
-        positions = (
-            prediction_output["agent_positions"].detach().cpu().numpy()
-            if hasattr(prediction_output["agent_positions"], "detach")
-            else np.asarray(prediction_output["agent_positions"])
-        )
-        yaws = (
-            prediction_output["agent_yaws"].detach().cpu().numpy()
-            if hasattr(prediction_output["agent_yaws"], "detach")
-            else np.asarray(prediction_output["agent_yaws"])
-        )
-        availabilities = prediction_output.get("agent_availabilities")
-        if availabilities is None:
-            availabilities = prediction_output.get("scene_availabilities")
-            if availabilities is not None:
-                availabilities = (
-                    availabilities.detach().cpu().numpy()
-                    if hasattr(availabilities, "detach")
-                    else np.asarray(availabilities)
-                )[..., 1:, :]
-        if availabilities is None:
-            availabilities = np.ones(positions.shape[:-1], dtype=bool)
-        else:
-            availabilities = (
-                availabilities.detach().cpu().numpy()
-                if hasattr(availabilities, "detach")
-                else np.asarray(availabilities)
-            ).astype(bool, copy=False)
-        if positions.ndim == 5 and positions.shape[0] == 1:
-            positions = positions[0]
-        if yaws.ndim == 5 and yaws.shape[0] == 1:
-            yaws = yaws[0]
-        if availabilities.ndim == 4 and availabilities.shape[0] == 1:
-            availabilities = availabilities[0]
-        return BitsAgentPrediction(
-            positions=np.asarray(positions, dtype=float),
-            yaws=np.asarray(yaws, dtype=float),
-            availabilities=availabilities,
-        )
-    return None
+    positions = _numpy(prediction_output["agent_positions"])
+    yaws = _numpy(prediction_output["agent_yaws"])
+    availability = prediction_output.get("agent_availabilities")
+    if availability is not None:
+        availability = _numpy(availability, bool)
+    elif prediction_output.get("scene_availabilities") is not None:
+        availability = _numpy(prediction_output["scene_availabilities"], bool)[..., 1:, :]
+    else:
+        availability = np.ones(positions.shape[:-1], dtype=bool)
+    return BitsAgentPrediction(
+        positions=positions[0] if positions.ndim == 5 and positions.shape[0] == 1 else positions,
+        yaws=yaws[0] if yaws.ndim == 5 and yaws.shape[0] == 1 else yaws,
+        availabilities=(
+            availability[0]
+            if availability.ndim == 4 and availability.shape[0] == 1
+            else availability
+        ),
+    )

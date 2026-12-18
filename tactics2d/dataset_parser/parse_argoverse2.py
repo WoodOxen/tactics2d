@@ -105,9 +105,7 @@ class Argoverse2Parser:
                 object_type = state_info["object_type"]
                 # Unseen categories degrade to Other instead of crashing the parse.
                 size = self._DEFAULT_SIZE.get(object_type, (None, None))
-                participants[state_info["track_id"]] = self._CLASS_MAPPING.get(
-                    object_type, Other
-                )(
+                participants[state_info["track_id"]] = self._CLASS_MAPPING.get(object_type, Other)(
                     id_=state_info["track_id"],
                     type_=self._TYPE_MAPPING.get(object_type, object_type),
                     trajectory=Trajectory(id_=state_info["track_id"], fps=10.0),
