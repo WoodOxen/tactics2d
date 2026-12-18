@@ -3,13 +3,26 @@
 
 ## [Unreleased]
 
+### Added
+
+- Report the rollout time window, completed simulation steps and termination reason across behavior models.
+
 ### Changed
 
+- Share pose indexing, prediction writes and trajectory export between SMART and InterSim.
+- Reuse SMART map geometry and encoder features within a rollout when the encoder inputs are unchanged.
+- Filter InterSim relevance candidates in batches and check ego collisions in linear time.
+- Reuse LimSim obstacle safety prefixes and decision transitions while preserving search order.
+- Batch BITS raster line sampling and prepare inputs one inference micro-batch at a time.
 - Unified the BITS, InterSim, LimSim, and SMART rollout APIs, streamlined their model-specific data preparation, and updated the behavior tutorials to share common helpers.
 - Improved behavior-model fidelity and rollout efficiency while keeping CPU smoke coverage for checkpoint-backed integrations.
 
 ### Fixed
 
+- Stop SMART when an explicitly controlled agent lacks a complete prediction for the next interval.
+- Preserve predicted headings and caller trajectories during BITS and LimSim replay. Report missing controlled predictions instead of extrapolating them.
+- Include recorded background vehicles in LimSim planning without interpolating across long gaps. Ignore conflicts between background vehicles when scoring candidate plans.
+- Render the executed InterSim ego path in the behavior tutorial, including when no other vehicle is relevant.
 - Rejected degenerate B-spline knot domains before interpolation.
 
 ## [0.1.9] - 2026-09-24

@@ -88,9 +88,7 @@ class FrontendRenderer:
         headers = {"Content-Type": "application/json"} if body is not None else {}
         for attempt in (0, 1):
             if self._http is None:
-                self._http = http.client.HTTPConnection(
-                    self.host, self.port, timeout=self.timeout
-                )
+                self._http = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
             try:
                 self._http.request(method, path, body=body, headers=headers)
                 response = self._http.getresponse()

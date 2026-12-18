@@ -9,6 +9,17 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from tactics2d.geometry import spatial
 
 
+def validate_controlled_ids(ego_id, controlled_ids):
+    """Materialize explicit control requests once, preserving automatic selection."""
+
+    if controlled_ids is None:
+        return None
+    ids = list(dict.fromkeys(controlled_ids))
+    if ego_id not in ids:
+        raise ValueError(f"controlled_ids must contain ego_id {ego_id!r}; got {ids!r}")
+    return ids
+
+
 @dataclass(frozen=True)
 class RegionSelection:
     """Vehicles selected for local interaction and background prediction."""
