@@ -1,0 +1,18 @@
+name: Request Codex review
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+
+permissions: {}
+
+jobs:
+  request:
+    if: >-
+      github.repository == 'WoodOxen/tactics2d' &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      # The default branch handles the review. Never check out code or pass artifacts here.
+      - run: echo "Requested a read-only Codex review."

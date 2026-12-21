@@ -6,7 +6,7 @@
 
 import logging
 from abc import ABC, abstractmethod
-from typing import Any, List, Tuple, Union
+from typing import Any, List, Optional, Tuple, Union
 
 from tactics2d.participant.trajectory import State, Trajectory
 
@@ -163,22 +163,15 @@ class ParticipantBase(ABC):
             frame_range (Tuple[int, int], optional): The requested frame range. The first element is the start frame, and the second element is the end frame. The unit is millisecond (ms).
         """
 
-    def is_active(self, frame: int) -> bool:
-        """This function checks if the participant has state information at the requested frame.
+    def is_active(self, frame: Optional[int]) -> bool:
+        """Check for a state at the exact timestamp in milliseconds.
 
-        A participant is active only when a state exists at that precise frame;
-        trajectories with gaps report False for the missing frames.
-
-        Args:
-            frame (int): The requested frame. The unit is millisecond (ms).
-
-        Returns:
-            bool: True if the participant has state information at the requested
-                frame, False otherwise.
+        Pass `None` to check for a current state, as in `get_state(None)`.
+        Missing timestamps within a trajectory always return False.
         """
-        if self.trajectory is None:
+        if not self.trajectory:
             return False
-        return self.trajectory.has_state(frame)
+        return frame is None or self.trajectory.has_state(frame)
 
     def add_state(self, state: State):
         """This function wraps the `add_state` method of the trajectory. It does some class-specific checks before adding the state to the trajectory.

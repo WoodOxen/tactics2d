@@ -136,11 +136,17 @@ by their top-level folder. WOMD shards up to 32 MB are listed per scenario as
 official-size shards appear as one entry and preview their first scenario —
 pass `--file "<shard>/<scenario_id>"` on the CLI to pick another.
 
-Notes: datasets without a regular frame grid (NuPlan's ~20 Hz lidar sweeps,
-DriveInsightD's scenario vertices) are previewed on their observed timestamps;
-the camera follows the longest-lived vehicle unless `--follow-id` is given;
-global UTM/state-plane coordinates (NuPlan, NGSIM) are shifted to a local
-origin before rendering to stay within float32 resolution; cones, barriers,
+Use `--follow-id` to follow a participant. Before its first observation, the
+camera uses its first recorded position and heading. During gaps and after
+its last observation, the camera holds the last recorded pose without
+interpolation. The participant appears only at timestamps with a recorded state.
+
+Without `--follow-id`, LevelX follows the first active participant in each
+frame. Other datasets use observed timestamps and select the vehicle with
+the most observations in the preview window.
+
+Global UTM/state-plane coordinates (NuPlan, NGSIM) are shifted to a local
+origin before rendering to stay within float32 resolution. Cones, barriers,
 and other static objects render as small color-coded markers (rectangles when
 the dataset provides dimensions, dots otherwise). Standalone NuPlan map
 previews (`.gpkg` in the map form) show a capped window around the city center

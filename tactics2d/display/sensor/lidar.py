@@ -5,7 +5,7 @@
 
 
 import time
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from shapely.affinity import affine_transform
@@ -125,7 +125,9 @@ class SingleLineLidar(SensorBase):
 
         return rotated_obstacles
 
-    def _scan_obstacles(self, frame: int, participants: Dict, participant_ids: List[int]) -> None:
+    def _scan_obstacles(
+        self, frame: Optional[int], participants: Dict, participant_ids: List[int]
+    ) -> None:
         """Perform lidar scanning to detect obstacles and compute distances.
 
         Args:
@@ -146,7 +148,10 @@ class SingleLineLidar(SensorBase):
         for participant_id in participant_ids:
             if participant_id == self.bind_id:
                 continue
-            shape = participants[participant_id].get_pose(frame)
+            participant = participants[participant_id]
+            if not participant.is_active(frame):
+                continue
+            shape = participant.get_pose(frame)
             if isinstance(shape, Polygon):
                 potential_obstacles.append(shape.exterior)
             elif isinstance(shape, LinearRing):
@@ -245,7 +250,7 @@ class SingleLineLidar(SensorBase):
 
     def update(
         self,
-        frame: int,
+        frame: Optional[int],
         participants: Dict,
         participant_ids: List,
         prev_road_id_set: Set = None,
@@ -256,7 +261,8 @@ class SingleLineLidar(SensorBase):
         """This function is used to update the lidar's position and obtain the geometry data under specific rendering paradigm.
 
         Args:
-            frame (int): The frame of the observation.
+            frame (int, optional): Timestamp in milliseconds, or None for each participant's
+                current state. Participants without a state at that time are skipped.
             participants (Dict): The participants in the scenario.
             participant_ids (List): The list of participant IDs to be rendered.
             prev_road_id_set (Set, optional): The set of road IDs that were rendered in the previous frame. Defaults to None.

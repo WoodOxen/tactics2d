@@ -30,6 +30,8 @@ from tactics2d.dataset_parser import (
 from tactics2d.dataset_parser.parse_driveinsightd import DriveInsightDParser
 from tactics2d.map.map_config import NUPLAN_MAP_CONFIG
 
+pytestmark = pytest.mark.private_data
+
 
 @pytest.mark.dataset_parser
 @pytest.mark.parametrize(

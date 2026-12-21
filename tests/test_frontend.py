@@ -1311,8 +1311,9 @@ def test_load_argoverse2_preview_scene_synthetic(tmp_path):
     scenario_dir = tmp_path / "Argoverse2" / "val" / "uuid-1"
     scenario_dir.mkdir(parents=True)
     rows = []
-    for track_id in ("AV", "1234"):
-        for step in range(10):
+    # The longer track starts after the six-frame preview ends.
+    for track_id, steps in (("AV", range(6)), ("1234", range(6, 16))):
+        for step in steps:
             rows.append(
                 {
                     "track_id": track_id,
@@ -1350,6 +1351,7 @@ def test_load_argoverse2_preview_scene_synthetic(tmp_path):
     # String track ids (including "AV") are renumbered; the original is kept.
     assert all(isinstance(key, int) for key in scene.participants)
     assert {p.source_id for p in scene.participants.values()} == {"AV", "1234"}
+    assert scene.participants[scene.follow_id].source_id == "AV"
     orjson.dumps(scene.sensor_for_frame(scene.frame_ids[0]))
 
 
@@ -1541,77 +1543,79 @@ def test_levelx_preview_option_and_path_helpers(monkeypatch, tmp_path):
         preview.resolve_levelx_osm_path("highD", folder, {"osm_file": "missing.osm"})
 
 
-def test_levelx_preview_scene_uses_follow_vehicle_pose():
+@pytest.fixture
+def levelx_follow_scene():
+    from tactics2d.map.element import Map
+    from tactics2d.participant.element import Vehicle
+    from tactics2d.participant.trajectory import State
 
-    class FakeTrajectory:
-        def __init__(self, states):
-            self.states = states
-
-        def has_state(self, frame):
-            return frame in self.states
-
-        def get_state(self, frame):
-            return self.states[frame]
-
-    class FakeCamera:
-        max_perception_distance = 88
-
-        def update(
-            self,
-            frame,
-            participants,
-            active_ids,
-            prev_road_id_set,
-            prev_participant_id_set,
-            point,
-            heading,
-        ):
-            assert frame == 40
-            assert active_ids == [1, 2]
-            assert point.x == 8
-            assert point.y == 9
-            assert heading == 1.2
-            return (
-                {
-                    "map_data": {"road_id_to_remove": [], "road_elements": []},
-                    "participant_data": {
-                        "participant_id_to_create": [],
-                        "participant_id_to_remove": [],
-                        "participants": [],
-                    },
-                },
-                {"road"},
-                {"participant"},
-            )
-
-    participants = {
-        1: SimpleNamespace(
-            trajectory=FakeTrajectory({40: SimpleNamespace(location=(1, 2), heading=0.5)})
-        ),
-        2: SimpleNamespace(
-            trajectory=FakeTrajectory({40: SimpleNamespace(location=(8, 9), heading=1.2)})
-        ),
-    }
-    scene = preview.LevelXPreviewScene(
+    map_ = Map("levelx")
+    first = Vehicle(1, length=4.0, width=2.0)
+    for frame in range(0, 200, 40):
+        first.add_state(State(frame, x=1, y=2, heading=0.5))
+    target = Vehicle(0, length=4.0, width=2.0)
+    target.add_state(State(40, x=8, y=9, heading=1.2))
+    target.add_state(State(160, x=12, y=10, heading=1.4))
+    return preview.LevelXPreviewScene(
         dataset_name="highD",
         file_id=11,
         sensor_id="sensor",
-        actual_time_range=(0, 80),
-        map_=SimpleNamespace(),
-        camera=FakeCamera(),
-        participants=participants,
+        actual_time_range=(0, 200),
+        map_=map_,
+        camera=sensor_module.BEVCamera(0, map_, perception_range=88),
+        participants={1: first, 0: target},
         fallback_position=(3, 4),
-        follow_id=2,
+        follow_id=0,
     )
 
-    assert list(scene.iter_frames()) == [0, 40, 80]
+
+def test_levelx_preview_holds_camera_pose_during_follow_gap(levelx_follow_scene):
+    scene = levelx_follow_scene
     sensor = scene.sensor_for_frame(40)
     assert sensor["position"] == [8, 9]
     assert sensor["yaw"] == 1.2
     assert sensor["perception_range"] == 88
-    assert scene.prev_road_id_set == {"road"}
-    assert scene.prev_participant_id_set == {"participant"}
-    assert preview._choose_camera_pose(participants, [], 40, (3, 4)) == ((3, 4), 0)
+
+    # The next observation is closer, but the camera must hold the last known pose.
+    gap = scene.sensor_for_frame(120)
+    assert gap["frame"] == 120
+    assert gap["position"] == [8, 9]
+    assert gap["yaw"] == 1.2
+    assert set(gap["participant_data"]["participant_id_to_remove"]) == {0, 0.5}
+    assert {p["id"] for p in gap["participant_data"]["participants"]} == {1, 1.5}
+
+    resumed = scene.sensor_for_frame(160)
+    assert resumed["position"] == [12, 10]
+    assert resumed["yaw"] == 1.4
+    assert set(resumed["participant_data"]["participant_id_to_create"]) == {0, 0.5}
+
+
+def test_levelx_preview_seeks_across_follow_track_boundaries(levelx_follow_scene):
+    scene = levelx_follow_scene
+    assert list(scene.iter_frames()) == [0, 40, 80, 120, 160, 200]
+    after = scene.sensor_for_frame(200)
+    assert after["position"] == [12, 10]
+    assert after["yaw"] == 1.4
+    assert after["participant_data"]["participants"] == []
+
+    before = scene.sensor_for_frame(0)
+    assert before["position"] == [8, 9]
+    assert before["yaw"] == 1.2
+    assert {p["id"] for p in before["participant_data"]["participants"]} == {1, 1.5}
+
+
+def test_levelx_preview_without_follow_target(levelx_follow_scene):
+    scene = levelx_follow_scene
+    scene.follow_id = None
+    sensor = scene.sensor_for_frame(0)
+    assert sensor["position"] == [1, 2]
+    assert sensor["yaw"] == 0.5
+
+    sensor = scene.sensor_for_frame(200)
+    assert sensor["position"] == [3, 4]
+    assert sensor["yaw"] == 0
+    assert sensor["participant_data"]["participants"] == []
+    assert set(sensor["participant_data"]["participant_id_to_remove"]) == {1, 1.5}
 
 
 def test_load_levelx_preview_scene_uses_parser_outputs(monkeypatch, tmp_path):
