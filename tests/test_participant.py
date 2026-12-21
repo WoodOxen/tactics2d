@@ -203,6 +203,7 @@ def test_is_active_is_exact_not_a_range():
     trajectory.add_state(State(300, 3, 0, 0))  # frame 200 is missing
     participant = Vehicle(0, "vehicle", trajectory=trajectory, length=4.5, width=1.8)
 
+    assert participant.is_active(None) is True
     assert participant.is_active(0) is True
     assert participant.is_active(100) is True
     assert participant.is_active(300) is True
@@ -214,6 +215,7 @@ def test_is_active_is_exact_not_a_range():
 def test_is_active_on_empty_participant_is_false():
     """An empty or trajectory-less participant is never active."""
     empty = Vehicle(0, "vehicle", trajectory=Trajectory(id_=0))
+    assert empty.is_active(None) is False
     assert empty.is_active(0) is False
 
     disconnected = Vehicle(1, "vehicle", trajectory=None)

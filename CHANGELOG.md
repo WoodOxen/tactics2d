@@ -19,6 +19,10 @@
 
 ### Fixed
 
+- Skip participants missing a state at the requested frame in BEV camera and LiDAR updates (#216).
+  Both sensors use `is_active(None)` to check for a current state when no timestamp is supplied.
+- Hold the web preview camera at the followed participant's last recorded pose during gaps.
+  Automatic vehicle selection counts only observations in the preview window.
 - Stop SMART when an explicitly controlled agent lacks a complete prediction for the next interval.
 - Preserve predicted headings and caller trajectories during BITS and LimSim replay. Report missing controlled predictions instead of extrapolating them.
 - Include recorded background vehicles in LimSim planning without interpolating across long gaps. Ignore conflicts between background vehicles when scoring candidate plans.

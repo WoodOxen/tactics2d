@@ -267,7 +267,7 @@ class BEVCamera(SensorBase):
 
     def _get_participants(
         self,
-        frame: int,
+        frame: Optional[int],
         participants: Dict,
         participant_ids: List[int],
         prev_participant_id_set: Set[int],
@@ -275,7 +275,7 @@ class BEVCamera(SensorBase):
         """Get participant elements within perception range for rendering.
 
         Args:
-            frame: Current frame number.
+            frame: Timestamp in milliseconds, or None for each participant's current state.
             participants: Dictionary of all participants.
             participant_ids: List of participant IDs to consider.
             prev_participant_id_set: Set of participant IDs from previous frame.
@@ -289,6 +289,9 @@ class BEVCamera(SensorBase):
 
         for participant_id in participant_ids:
             participant = participants[participant_id]
+            if not participant.is_active(frame):
+                continue
+
             participant_geometry = participant.get_pose(frame)
 
             if isinstance(participant, Pedestrian):
@@ -405,7 +408,7 @@ class BEVCamera(SensorBase):
 
     def update(
         self,
-        frame: int,
+        frame: Optional[int],
         participants: Dict,
         participant_ids: List,
         prev_road_id_set: Set = None,
@@ -413,7 +416,12 @@ class BEVCamera(SensorBase):
         position: Point = None,
         heading: float = None,
     ) -> Tuple[Dict, Set, Set]:
-        """Update the camera and return geometry data."""
+        """Update the camera and return geometry data.
+
+        Only participants with a state at the exact timestamp (ms) are visible.
+        Pass `None` to use each participant's current state. Empty trajectories
+        are skipped in both modes.
+        """
         self._set_position_heading(position, heading)
 
         participant_ids, prev_road_id_set, prev_participant_id_set = self._setup_update_parameters(

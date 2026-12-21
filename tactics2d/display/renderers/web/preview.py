@@ -10,6 +10,7 @@ import os
 import re
 import time
 import webbrowser
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -163,14 +164,11 @@ def _build_scene_sensor(scene, frame: int) -> dict[str, Any]:
 
     from shapely.geometry import Point
 
-    active_ids = _active_participant_ids(scene.participants, frame)
-    position, heading = _choose_camera_pose(
-        scene.participants, active_ids, frame, scene.fallback_position, follow_id=scene.follow_id
-    )
+    position, heading = _choose_camera_pose(scene, frame)
     geometry_data, scene.prev_road_id_set, scene.prev_participant_id_set = scene.camera.update(
         frame,
         scene.participants,
-        active_ids,
+        list(scene.participants),
         scene.prev_road_id_set,
         scene.prev_participant_id_set,
         Point(*position),
@@ -961,10 +959,13 @@ def _finalize_stamped_scene(
         raise RuntimeError(f"No frames found in {dataset_name} recording {file}.")
 
     if follow_id is None:
-        # Cones and barriers are participants too; follow the longest-lived vehicle.
-        vehicles = [p for p in participants.values() if isinstance(p, Vehicle)]
-        if vehicles:
-            follow_id = max(vehicles, key=lambda p: len(p.trajectory.frames)).id_
+        # Some parsers return tracks that extend beyond the preview window.
+        vehicles = (p for p in participants.values() if isinstance(p, Vehicle))
+        most_observations = 0
+        for vehicle in vehicles:
+            count = bisect_right(vehicle.trajectory.frames, frame_ids[-1])
+            if count > most_observations:
+                follow_id, most_observations = vehicle.id_, count
 
     camera = BEVCamera(id_=0, map_=map_, perception_range=perception_range)
 
@@ -1509,30 +1510,22 @@ def build_map_preview_sensor(
     }
 
 
-def _active_participant_ids(participants: dict[int, Any], frame: int) -> list[int]:
-    return [
-        participant_id
-        for participant_id, participant in participants.items()
-        if participant.trajectory.has_state(frame)
-    ]
-
-
 def _choose_camera_pose(
-    participants: dict[int, Any],
-    active_ids: list[int],
-    frame: int,
-    fallback_position: tuple[float, float],
-    follow_id: int | None = None,
+    scene: LevelXPreviewScene | StampedPreviewScene, frame: int
 ) -> tuple[tuple[float, float], float]:
-    if follow_id in active_ids:
-        state = participants[follow_id].trajectory.get_state(frame)
-        return state.location, state.heading
+    """Hold the last observed pose across gaps, using the first pose before entry."""
+    target = scene.participants.get(scene.follow_id)
+    if target is not None and target.trajectory:
+        frames = target.trajectory.frames
+        pose_frame = frames[max(0, bisect_right(frames, frame) - 1)]
+    else:
+        target = next((p for p in scene.participants.values() if p.is_active(frame)), None)
+        if target is None:
+            return scene.fallback_position, 0
+        pose_frame = frame
 
-    if active_ids:
-        state = participants[active_ids[0]].trajectory.get_state(frame)
-        return state.location, state.heading
-
-    return fallback_position, 0
+    state = target.trajectory.get_state(pose_frame)
+    return state.location, state.heading
 
 
 def _sensor_payload(

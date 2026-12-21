@@ -1,11 +1,12 @@
 # Copyright (C) 2026, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Integration tests for BEVCamera and SingleLineLidar sensors with Argoverse dataset."""
+"""Tests for BEVCamera and SingleLineLidar sensors."""
 
-import logging
+import math
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from shapely.geometry import Point
@@ -18,6 +19,9 @@ from tactics2d.dataset_parser.parse_argoverse2 import Argoverse2Parser
 from tactics2d.display.renderers import MatplotlibRenderer
 from tactics2d.display.sensor.camera import BEVCamera
 from tactics2d.display.sensor.lidar import SingleLineLidar
+from tactics2d.map.element import Map
+from tactics2d.participant.element import Pedestrian, Vehicle
+from tactics2d.participant.trajectory import State
 
 # ------------------------------------------------------------------------------
 # Shared Fixtures
@@ -25,200 +29,60 @@ from tactics2d.display.sensor.lidar import SingleLineLidar
 
 
 @pytest.fixture(scope="session")
-def argoverse_sample_path():
-    """Return Argoverse sample data path."""
-    path = (
-        Path(__file__).parent.parent
-        / "tactics2d"
-        / "data"
-        / "trajectory_sample"
-        / "Argoverse"
-        / "train"
-        / "0a0a2bb7-c4f4-44cd-958a-9ee15cb34aca"
+def sensor_test_data():
+    """Load all Argoverse tracks, including participants that enter later."""
+    scenario = "0a0a2bb7-c4f4-44cd-958a-9ee15cb34aca"
+    folder = (
+        Path(__file__).parents[1] / "tactics2d/data/trajectory_sample/Argoverse/train" / scenario
     )
-    assert path.exists(), f"Argoverse sample data not found at {path}"
+    if not folder.is_dir():
+        pytest.skip(f"Argoverse sample is not installed under {folder}.")
 
-    # Verify required files exist
-    map_file = path / "log_map_archive_0a0a2bb7-c4f4-44cd-958a-9ee15cb34aca.json"
-    traj_file = path / "scenario_0a0a2bb7-c4f4-44cd-958a-9ee15cb34aca.parquet"
-    assert map_file.exists(), f"map.json not found at {map_file}"
-    assert traj_file.exists(), f"trajectory.parquet not found at {traj_file}"
-
-    return path
-
-
-@pytest.fixture(scope="session")
-def argoverse_data(argoverse_sample_path):
-    """Load Argoverse data (map, participants, timestamps)."""
     parser = Argoverse2Parser()
+    map_ = parser.parse_map(f"log_map_archive_{scenario}.json", str(folder))
+    tracks, (start, _) = parser.parse_trajectory(f"scenario_{scenario}.parquet", str(folder))
 
-    # Parse map
-    map_filename = "log_map_archive_0a0a2bb7-c4f4-44cd-958a-9ee15cb34aca.json"
-    map_obj = parser.parse_map(map_filename, str(argoverse_sample_path))
-    assert map_obj is not None, "Failed to parse map"
+    # Assign numeric rendering IDs to every track, including the string ID "AV".
+    participants = dict(enumerate(tracks.values()))
+    for pid, participant in participants.items():
+        participant.id_ = pid
 
-    # Parse trajectory
-    traj_filename = "scenario_0a0a2bb7-c4f4-44cd-958a-9ee15cb34aca.parquet"
-    participants, stamp_range = parser.parse_trajectory(traj_filename, str(argoverse_sample_path))
-    assert len(participants) > 0, "No participants loaded"
-
-    # Participant filtering (vehicle types)
-    participant_ids = [
-        pid
-        for pid, p in participants.items()
-        if hasattr(p, "type_")
-        and p.type_ in ["car", "bus", "motorcycle", "vehicle", "bicycle", "cyclist", "pedestrian"]
-    ]
-    if len(participant_ids) == 0:
-        participant_ids = list(participants.keys())
-
-    # Timestamp lookup logic (simplified from original setup_class)
-    test_participant_id = participant_ids[0]
-    test_participant = participants[test_participant_id]
-    test_timestamp = None
-
-    # Find a timestamp that exists for the test participant
-    if hasattr(test_participant, "trajectory"):
-        traj = test_participant.trajectory
-        # Get available timestamps from this participant
-        if hasattr(traj, "_history_states") and traj._history_states:
-            available_stamps = list(traj._history_states.keys())
-        elif hasattr(traj, "states") and traj.states:
-            # Convert states list to timestamps (assuming 10Hz, starting at 0)
-            available_stamps = [i * 100 for i in range(len(traj.states))]
-        else:
-            available_stamps = []
-
-        if available_stamps:
-            # Use first available timestamp
-            test_timestamp = available_stamps[0]
-
-    # Fallback if still no timestamp
-    if test_timestamp is None:
-        test_timestamp = 0
-
-    # Filter participant_ids to only include participants with state at this timestamp
-    filtered_participant_ids = []
-    for pid in participant_ids:
-        participant = participants[pid]
-        if hasattr(participant, "trajectory"):
-            traj = participant.trajectory
-            try:
-                if hasattr(traj, "_history_states"):
-                    if test_timestamp in traj._history_states:
-                        filtered_participant_ids.append(pid)
-                elif hasattr(traj, "states"):
-                    idx = test_timestamp // 100
-                    if idx < len(traj.states):
-                        filtered_participant_ids.append(pid)
-            except:
-                pass  # Skip this participant
-
-    if filtered_participant_ids:
-        participant_ids = filtered_participant_ids
-        # Debug: print participant ids and types
-        for pid in participant_ids[:5]:  # first few
-            p = participants[pid]
-            type_str = getattr(p, "type_", "NO_TYPE")
-            id_str = getattr(p, "id_", "NO_ID")
-            logging.info(f"  Participant id={id_str}, type={type_str}")
-    else:
-        logging.warning(
-            f"Warning: No participants have state at timestamp {test_timestamp}, using all participants"
-        )
-
-    # Additional filter: ensure participant ids can be converted to int (avoid 'AV' etc.)
-    numeric_participant_ids = []
-    for pid in participant_ids:
-        try:
-            # Check if pid can be converted to int (or float)
-            if isinstance(pid, (int, float)):
-                numeric_participant_ids.append(pid)
-            else:
-                # Try converting string to int
-                int(pid)
-                numeric_participant_ids.append(pid)
-        except:
-            logging.warning(f"Warning: Skipping participant with non-numeric id: {pid}")
-    if numeric_participant_ids:
-        participant_ids = numeric_participant_ids
-        logging.info(f"Filtered to {len(participant_ids)} participants with numeric ids")
-    else:
-        logging.warning("Warning: No participants with numeric ids, using original list")
-
-    return {
-        "map_obj": map_obj,
-        "participants": participants,
-        "participant_ids": participant_ids,
-        "test_timestamp": test_timestamp,
-        "test_participant_id": test_participant_id,
-        "test_participant": test_participant,
-    }
-
-
-@pytest.fixture(scope="class")
-def sensor_test_data(argoverse_data):
-    """Prepare data for sensor tests."""
-
-    class SensorTestData:
-        def __init__(self, data):
-            self.map_obj = data["map_obj"]
-            self.participants = data["participants"]
-            self.participant_ids = data["participant_ids"]
-            self.test_timestamp = data["test_timestamp"]
-            self.test_participant_id = data["test_participant_id"]
-            self.test_participant = data["test_participant"]
-
-            # Simplified position calculation
-            # Use participant position if available, otherwise default
-            self.fixed_position = Point(
-                (self.map_obj.boundary[0] + self.map_obj.boundary[1]) / 2,
-                (self.map_obj.boundary[2] + self.map_obj.boundary[3]) / 2,
-            )
-            self.fixed_heading = 0.0
-
-    return SensorTestData(argoverse_data)
-
-
-def render_sensor_output(map_, geometry_data, output_path, title="Sensor Output"):
-    """Render sensor output and save image.
-
-    Simplified version of the original _render_and_save_sensor_output method.
-    """
-    map_boundary = map_.boundary
-    logging.info(map_.boundary)
-    # Initialize renderer with auto-scaling enabled
-    renderer = MatplotlibRenderer(
-        xlim=(map_boundary[0], map_boundary[1]),
-        ylim=(map_boundary[2], map_boundary[3]),
-        resolution=(1600, 1600),
-        dpi=200,
-        auto_scale=True,
+    return SimpleNamespace(
+        map_=map_,
+        participants=participants,
+        ids=list(participants),
+        frame=start,
+        ego_id=tracks["AV"].id_,
     )
 
-    # Set background color for better visibility
-    renderer.ax.set_facecolor("lightgray")
 
-    # Update renderer
-    renderer.update(geometry_data=geometry_data)
+def _update_sensor(sensor, scene, mode="fixed"):
+    """Pass the full candidate list for both fixed and vehicle-mounted sensors."""
+    position = heading = None
+    if mode == "bound":
+        sensor.bind_with(scene.ego_id)
+        state = scene.participants[scene.ego_id].get_state(scene.frame)
+        position, heading = Point(state.location), state.heading
 
-    # Save image
-    output_path = Path(output_path)
-    renderer.save_single_frame(save_to=str(output_path))
-
-    # Verify file was created
-    if not output_path.exists():
-        raise RuntimeError(f"Failed to save image to {output_path}")
-
-    # Cleanup
-    renderer.destroy()
-
-    return str(output_path)
+    data, _, _ = sensor.update(
+        scene.frame, scene.participants, scene.ids, position=position, heading=heading
+    )
+    return data
 
 
-# ------------------------------------------------------------------------------
-# Base Sensor Tests
-# ------------------------------------------------------------------------------
+def _render_sensor_output(map_, geometry_data, output_path):
+    """Render a sensor frame and check that the image was written."""
+    x_min, x_max, y_min, y_max = map_.boundary
+    renderer = MatplotlibRenderer(
+        xlim=(x_min, x_max), ylim=(y_min, y_max), resolution=(1600, 1600), dpi=200, auto_scale=True
+    )
+    try:
+        renderer.ax.set_facecolor("lightgray")
+        renderer.update(geometry_data=geometry_data)
+        renderer.save_single_frame(save_to=str(output_path))
+        assert output_path.stat().st_size > 0
+    finally:
+        renderer.destroy()
 
 
 @pytest.mark.sensor
@@ -226,89 +90,94 @@ def render_sensor_output(map_, geometry_data, output_path, title="Sensor Output"
 @pytest.mark.render
 @pytest.mark.slow
 class TestSensorBase:
-    """Base sensor functionality tests (binding mechanism, data integrity)."""
+    """Test the same scene with both sensors."""
 
-    def test_sensor_data_integrity(self, sensor_test_data):
-        """Test data integrity for both camera and lidar sensors."""
-        # Test camera data integrity
-        camera = BEVCamera(id_=0, map_=sensor_test_data.map_obj, perception_range=30.0)
+    @pytest.mark.parametrize("offset_ms", [0, 100])
+    def test_sensor_data_integrity(self, sensor_test_data, offset_ms):
+        scene = sensor_test_data
+        frame = scene.frame + offset_ms
+        camera = BEVCamera(0, scene.map_)
+        lidar = SingleLineLidar(1, scene.map_, perception_range=50.0)
+        camera_data, _, _ = camera.update(frame, scene.participants, scene.ids)
+        lidar_data, _, _ = lidar.update(frame, scene.participants, scene.ids)
 
-        logging.info(f"sensor position: {sensor_test_data.fixed_position}")
-        camera_data, _, _ = camera.update(
-            frame=sensor_test_data.test_timestamp,
-            participants=sensor_test_data.participants,
-            participant_ids=sensor_test_data.participant_ids,
-            position=sensor_test_data.fixed_position,
-            heading=sensor_test_data.fixed_heading,
-        )
-
-        # Camera should have map and participant data
-        assert "map_data" in camera_data
-        assert "road_elements" in camera_data["map_data"]
-        assert "participant_data" in camera_data
-        assert "participants" in camera_data["participant_data"]
-
-        # Test lidar data integrity
-        lidar = SingleLineLidar(id_=1, map_=sensor_test_data.map_obj, perception_range=50.0)
-
-        lidar_data, _, _ = lidar.update(
-            frame=sensor_test_data.test_timestamp,
-            participants=sensor_test_data.participants,
-            participant_ids=sensor_test_data.participant_ids,
-            position=sensor_test_data.fixed_position,
-            heading=sensor_test_data.fixed_heading,
-        )
-
-        # Lidar should have point cloud data
-        assert "participant_data" in lidar_data
-        assert "point_clouds" in lidar_data["participant_data"]
-        assert len(lidar_data["participant_data"]["point_clouds"]) > 0
-
-        # Compare structures
-        assert "frame" in camera_data and "frame" in lidar_data
-        assert camera_data["frame"] == lidar_data["frame"] == sensor_test_data.test_timestamp
+        assert camera_data["frame"] == lidar_data["frame"] == frame
+        assert camera_data["map_data"]["road_elements"]
+        assert lidar_data["participant_data"]["point_clouds"][0]["points"]
+        expected = {pid for pid, p in scene.participants.items() if frame in p.trajectory.frames}
+        assert 0 < len(expected) < len(scene.ids)
+        assert {
+            item["id"]
+            for item in camera_data["participant_data"]["participants"]
+            if item["type"] != "heading_arrow"
+        } == expected
 
     def test_sensor_binding_mechanism(self, sensor_test_data):
-        """Test sensor binding mechanism."""
-        # Create sensor
-        sensor = BEVCamera(id_=2, map_=sensor_test_data.map_obj, perception_range=30.0)
+        scene = sensor_test_data
+        camera = BEVCamera(2, scene.map_, perception_range=30.0)
+        assert not camera.is_bound
+        assert camera.bind_id is None
 
-        # Initially not bound
-        assert not sensor.is_bound
-        assert sensor.bind_id is None
+        data = _update_sensor(camera, scene, "bound")
+        assert camera.is_bound
+        assert camera.bind_id == scene.ego_id
+        ego = scene.participants[scene.ego_id].get_state(scene.frame)
+        assert data["metadata"]["sensor_position"] == Point(ego.location)
+        assert data["metadata"]["sensor_yaw"] == ego.heading
 
-        # Bind to participant
-        sensor.bind_with(sensor_test_data.test_participant_id)
-        assert sensor.is_bound
-        assert sensor.bind_id == sensor_test_data.test_participant_id
-
-        state = sensor_test_data.participants[sensor_test_data.test_participant_id].get_state(
-            sensor_test_data.test_timestamp
-        )
-        position = Point(state.location)
-        heading = state.heading
-
-        # Update without explicit position/heading
-        geometry_data, _, _ = sensor.update(
-            frame=sensor_test_data.test_timestamp,
-            position=position,
-            heading=heading,
-            participants=sensor_test_data.participants,
-            participant_ids=sensor_test_data.participant_ids,
-        )
-
-        # Sensor should have derived position from bound participant
-        # Note: The actual position derivation happens in sensor._set_position_heading()
-
-        # Unbind (by binding to None)
-        sensor.bind_with(None)
-        assert not sensor.is_bound
-        assert sensor.bind_id is None
+        camera.bind_with(None)
+        assert not camera.is_bound
+        assert camera.bind_id is None
 
 
 # ------------------------------------------------------------------------------
 # BEVCamera Tests
 # ------------------------------------------------------------------------------
+
+
+@pytest.mark.sensor
+def test_camera_tracks_participants_across_missing_frames():
+    """Remove and restore a vehicle and its arrow around a gap."""
+    map_ = Map()
+    map_.set_boundary((-20, 20, -20, 20))
+    camera = BEVCamera(0, map_)
+    vehicle = Vehicle(1, length=4.0, width=2.0)
+    vehicle.add_state(State(frame=0, x=1.0))
+    vehicle.add_state(State(frame=200, x=3.0))
+    pedestrian = Pedestrian(2)
+    pedestrian.add_state(State(frame=100, y=5.0))
+    participants = {1: vehicle, 2: pedestrian}
+
+    _, _, visible = camera.update(0, participants, [1, 2])
+    assert visible == {1, 1.5}
+
+    data, _, visible = camera.update(100, participants, [1, 2], prev_participant_id_set=visible)
+    changes = data["participant_data"]
+    assert visible == {2}
+    assert [item["id"] for item in changes["participants"]] == [2]
+    assert set(changes["participant_id_to_remove"]) == {1, 1.5}
+    assert changes["participant_id_to_create"] == [2]
+
+    data, _, visible = camera.update(200, participants, [1, 2], prev_participant_id_set=visible)
+    changes = data["participant_data"]
+    assert visible == {1, 1.5}
+    assert changes["participant_id_to_remove"] == [2]
+    assert set(changes["participant_id_to_create"]) == {1, 1.5}
+    assert [item["position"] for item in changes["participants"]] == [[3.0, 0.0], [3.0, 0.0]]
+
+
+@pytest.mark.sensor
+def test_camera_uses_current_state_when_frame_is_none():
+    """Keep current states visible and skip empty trajectories."""
+    map_ = Map()
+    map_.set_boundary((-20, 20, -20, 20))
+    camera = BEVCamera(0, map_)
+    pedestrian = Pedestrian(1)
+    pedestrian.add_state(State(frame=100, x=1.0))
+    participants = {1: pedestrian, 2: Vehicle(2)}
+
+    _, _, visible = camera.update(None, participants, [1, 2])
+    assert visible == {1}
 
 
 @pytest.mark.sensor
@@ -318,102 +187,57 @@ class TestSensorBase:
 class TestBEVCamera:
     """BEVCamera-specific tests."""
 
-    @pytest.mark.parametrize("mode", ["fixed", "bound"])
-    def test_camera_modes(self, runtime_dir, mode, sensor_test_data):
-        """Test camera in different modes (fixed position vs bound to participant)."""
-        # Create camera
-        if mode == "fixed":
-            camera = BEVCamera(id_=3, map_=sensor_test_data.map_obj)
+    @pytest.mark.parametrize(
+        "mode, perception_range, filename",
+        [
+            ("fixed", None, "camera_fixed_position.png"),
+            ("bound", 30.0, "camera_bound_to_participant.png"),
+        ],
+    )
+    def test_camera_modes(self, runtime_dir, mode, perception_range, filename, sensor_test_data):
+        scene = sensor_test_data
+        camera = BEVCamera(3, scene.map_, perception_range=perception_range)
+        data = _update_sensor(camera, scene, mode)
 
-            # Update camera at fixed position
-            geometry_data, _, _ = camera.update(
-                frame=sensor_test_data.test_timestamp,
-                participants=sensor_test_data.participants,
-                participant_ids=sensor_test_data.participant_ids,
-                position=sensor_test_data.fixed_position,
-                heading=sensor_test_data.fixed_heading,
-            )
-
-            sensor_position = geometry_data["metadata"]["sensor_position"]
-            sensor_heading = sensor_test_data.fixed_heading
-            output_filename = "camera_fixed_position.png"
-            title = "BEVCamera - Fixed Position"
-
-        else:  # bound mode
-            camera = BEVCamera(id_=4, map_=sensor_test_data.map_obj, perception_range=30.0)
-
-            # Bind camera to participant
-            camera.bind_with(sensor_test_data.test_participant_id)
-            assert camera.is_bound
-            assert camera.bind_id == sensor_test_data.test_participant_id
-
-            state = sensor_test_data.participants[sensor_test_data.test_participant_id].get_state(
-                sensor_test_data.test_timestamp
-            )
-            position = Point(state.location)
-            heading = state.heading
-
-            # Update camera (position and heading will be derived from bound participant)
-            geometry_data, _, _ = camera.update(
-                frame=sensor_test_data.test_timestamp,
-                position=position,
-                heading=heading,
-                participants=sensor_test_data.participants,
-                participant_ids=sensor_test_data.participant_ids,
-            )
-
-            sensor_position = geometry_data["metadata"]["sensor_position"]
-            sensor_heading = sensor_test_data.fixed_heading
-            output_filename = "camera_bound_to_participant.png"
-            title = "BEVCamera - Bound to Participant"
-
-        # Check map data
-        map_data = geometry_data["map_data"]
-        assert "road_id_to_remove" in map_data
-        assert "road_elements" in map_data
-
-        # Check participant data
-        participant_data = geometry_data["participant_data"]
-        assert "participant_id_to_create" in participant_data
-        assert "participant_id_to_remove" in participant_data
-        assert "participants" in participant_data
-
-        # Render and save
-        output_path = runtime_dir / output_filename
-        saved_path = render_sensor_output(
-            map_=sensor_test_data.map_obj,
-            geometry_data=geometry_data,
-            output_path=output_path,
-            title=title,
-        )
-
-        # Verify sensor attributes
-        if mode == "fixed":
-            assert not camera.is_bound  # Should not be bound in fixed position mode
+        assert camera.is_bound == (mode == "bound")
+        assert data["map_data"]["road_elements"]
+        assert data["map_data"]["road_id_to_remove"] == []
+        changes = data["participant_data"]
+        assert changes["participants"]
+        assert set(changes["participant_id_to_create"]) == {
+            item["id"] for item in changes["participants"]
+        }
+        assert changes["participant_id_to_remove"] == []
+        _render_sensor_output(scene.map_, data, runtime_dir / filename)
 
     @pytest.mark.parametrize("range_val", [30.0, 50.0, 100.0])
     def test_camera_perception_range(self, range_val, sensor_test_data):
-        """Test camera with different perception ranges."""
-        camera = BEVCamera(id_=5, map_=sensor_test_data.map_obj, perception_range=range_val)
-
-        geometry_data, _, _ = camera.update(
-            frame=sensor_test_data.test_timestamp,
-            participants=sensor_test_data.participants,
-            participant_ids=sensor_test_data.participant_ids,
-            position=sensor_test_data.fixed_position,
-            heading=sensor_test_data.fixed_heading,
-        )
-
-        # Basic validation
-
-        # perception_range is stored as a tuple (left, right, front, back)
-        expected_range = (range_val, range_val, range_val, range_val)
-        assert camera._perception_range == expected_range
+        camera = BEVCamera(5, sensor_test_data.map_, perception_range=range_val)
+        data = _update_sensor(camera, sensor_test_data)
+        assert data["metadata"]["perception_range"] == (range_val,) * 4
 
 
 # ------------------------------------------------------------------------------
 # SingleLineLidar Tests
 # ------------------------------------------------------------------------------
+
+
+@pytest.mark.sensor
+def test_lidar_skips_participants_without_a_state():
+    """Scan only obstacles present at the requested timestamp."""
+    map_ = Map()
+    map_.set_boundary((-20, 20, -20, 20))
+    lidar = SingleLineLidar(0, map_, perception_range=15.0, freq_detect=80.0)
+    near = Vehicle(1, length=4.0, width=2.0)
+    far = Vehicle(2, length=4.0, width=2.0)
+    near.add_state(State(frame=0, x=5.0))
+    far.add_state(State(frame=100, x=10.0))
+    participants = {1: near, 2: far}
+
+    lidar.update(0, participants, [1, 2])
+    assert lidar.get_observation()[0] == pytest.approx(3.0)
+    lidar.update(100, participants, [1, 2])
+    assert lidar.get_observation()[0] == pytest.approx(8.0)
 
 
 @pytest.mark.sensor
@@ -423,151 +247,37 @@ class TestBEVCamera:
 class TestSingleLineLidar:
     """SingleLineLidar-specific tests."""
 
-    @pytest.mark.parametrize("mode", ["fixed", "bound"])
-    def test_lidar_modes(self, runtime_dir, mode, sensor_test_data):
-        """Test lidar in different modes (fixed position vs bound to participant)."""
-        if mode == "fixed":
-            lidar = SingleLineLidar(
-                id_=6,
-                map_=sensor_test_data.map_obj,
-                perception_range=50.0,
-                freq_scan=10.0,
-                freq_detect=5000.0,
-            )
+    @pytest.mark.parametrize(
+        "mode, filename",
+        [("fixed", "lidar_fixed_position.png"), ("bound", "lidar_bound_to_participant.png")],
+    )
+    def test_lidar_modes(self, runtime_dir, mode, filename, sensor_test_data):
+        scene = sensor_test_data
+        lidar = SingleLineLidar(6, scene.map_, perception_range=50.0)
+        data = _update_sensor(lidar, scene, mode)
 
-            geometry_data, _, _ = lidar.update(
-                frame=sensor_test_data.test_timestamp,
-                participants=sensor_test_data.participants,
-                participant_ids=sensor_test_data.participant_ids,
-                position=sensor_test_data.fixed_position,
-                heading=sensor_test_data.fixed_heading,
-            )
-
-            sensor_position = geometry_data["metadata"]["sensor_position"]
-            sensor_heading = sensor_test_data.fixed_heading
-            output_filename = "lidar_fixed_position.png"
-            title = "SingleLineLidar - Fixed Position"
-
-        else:  # bound mode
-            lidar = SingleLineLidar(
-                id_=7,
-                map_=sensor_test_data.map_obj,
-                perception_range=50.0,
-                freq_scan=10.0,
-                freq_detect=5000.0,
-            )
-
-            lidar.bind_with(sensor_test_data.test_participant_id)
-            assert lidar.is_bound
-            assert lidar.bind_id == sensor_test_data.test_participant_id
-
-            geometry_data, _, _ = lidar.update(
-                frame=sensor_test_data.test_timestamp,
-                participants=sensor_test_data.participants,
-                participant_ids=sensor_test_data.participant_ids,
-            )
-
-            sensor_position = geometry_data["metadata"]["sensor_position"]
-            sensor_heading = sensor_test_data.fixed_heading
-            output_filename = "lidar_bound_to_participant.png"
-            title = "SingleLineLidar - Bound to Participant"
-
-        # Validate data structure
-        # Check point cloud data
-        participant_data = geometry_data["participant_data"]
-        assert "point_clouds" in participant_data
-        point_clouds = participant_data["point_clouds"]
-
-        # Render and save
-        output_path = runtime_dir / output_filename
-        saved_path = render_sensor_output(
-            map_=sensor_test_data.map_obj,
-            geometry_data=geometry_data,
-            output_path=output_path,
-            title=title,
-        )
+        assert lidar.is_bound == (mode == "bound")
+        assert data["participant_data"]["point_clouds"]
+        _render_sensor_output(scene.map_, data, runtime_dir / filename)
 
     def test_lidar_point_cloud_generation(self, sensor_test_data):
-        """Test lidar point cloud generation."""
-        lidar = SingleLineLidar(
-            id_=8,
-            map_=sensor_test_data.map_obj,
-            perception_range=50.0,
-            freq_scan=10.0,
-            freq_detect=5000.0,
-        )
+        lidar = SingleLineLidar(8, sensor_test_data.map_, perception_range=50.0)
+        data = _update_sensor(lidar, sensor_test_data)
+        points = data["participant_data"]["point_clouds"][0]["points"]
+        position = data["metadata"]["sensor_position"]
 
-        # Get point cloud data
-        geometry_data, _, _ = lidar.update(
-            frame=sensor_test_data.test_timestamp,
-            participants=sensor_test_data.participants,
-            participant_ids=sensor_test_data.participant_ids,
-            position=sensor_test_data.fixed_position,
-            heading=sensor_test_data.fixed_heading,
-        )
-
-        # Extract point cloud
-        point_clouds = geometry_data["participant_data"]["point_clouds"]
-
-        # Handle new standardized point cloud format (list of dictionaries)
-        if point_clouds and isinstance(point_clouds, list) and isinstance(point_clouds[0], dict):
-            # New format: list of dicts with "points" key
-            points = point_clouds[0].get("points", [])
-        else:
-            # Old format: direct list of coordinates
-            points = point_clouds
-
-        assert len(points) > 0, "Lidar should detect at least one point"
-
-        # Check point cloud properties
-        assert all(
-            isinstance(p, (list, tuple)) for p in points
-        ), "Points should be coordinate pairs"
-        assert all(len(p) == 2 for p in points), "Points should be 2D coordinates"
-
-        # Check metadata
-        sensor_pos = geometry_data["metadata"]["sensor_position"]
-        # Handle both Point objects and list/tuple formats
-        if hasattr(sensor_pos, "x") and hasattr(sensor_pos, "y"):
-            # Shapely Point object
-            sensor_pos = (sensor_pos.x, sensor_pos.y)
-        assert isinstance(sensor_pos, (list, tuple)) and len(sensor_pos) == 2
-
-        # Check that points are within perception range
-        import math
-
-        # Use max_perception_distance if available, otherwise use perception_range
-        max_range = getattr(lidar, "max_perception_distance", lidar._perception_range)
-        if isinstance(max_range, (list, tuple)):
-            # If it's a tuple (left, right, front, back), use maximum
-            max_range = max(max_range)
-
-        for point in points:
-            dx = point[0] - sensor_pos[0]
-            dy = point[1] - sensor_pos[1]
-            distance = math.sqrt(dx * dx + dy * dy)
+        assert points
+        for x, y in points:
+            assert math.hypot(x - position.x, y - position.y) <= lidar.max_perception_distance
 
     @pytest.mark.parametrize("freq_scan", [5.0, 10.0, 20.0])
     def test_lidar_scan_frequency(self, freq_scan, sensor_test_data):
-        """Test lidar with different scan frequencies."""
         lidar = SingleLineLidar(
-            id_=9,
-            map_=sensor_test_data.map_obj,
-            perception_range=50.0,
-            freq_scan=freq_scan,
-            freq_detect=5000.0,
+            9, sensor_test_data.map_, perception_range=50.0, freq_scan=freq_scan
         )
-
-        geometry_data, _, _ = lidar.update(
-            frame=sensor_test_data.test_timestamp,
-            participants=sensor_test_data.participants,
-            participant_ids=sensor_test_data.participant_ids,
-            position=sensor_test_data.fixed_position,
-            heading=sensor_test_data.fixed_heading,
-        )
-
-        # Basic validation
-        assert lidar._freq_scan == freq_scan
+        _update_sensor(lidar, sensor_test_data)
+        assert lidar.freq_scan == freq_scan
+        assert len(lidar.get_observation()) == int(lidar.freq_detect / freq_scan)
 
 
 # ------------------------------------------------------------------------------
