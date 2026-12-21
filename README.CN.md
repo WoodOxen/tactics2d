@@ -132,6 +132,8 @@ pip install pytest
 pytest tests/[test_file_name]::[test_function_name]
 ```
 
+没有私有样本仓库时，安装测试依赖后可运行 `python -m pytest tests -m "not private_data"`。Dependabot 在与完整测试相同的操作系统和 Python 版本组合上运行这条命令。
+
 ## Demo
 
 `tactics2d` 支持解析多种真实世界轨迹数据集，包括 Argoverse、Dragon Lake Parking (DLP)、INTERACTION、LevelX 系列（highD、inD、rounD、ExiD）、NuPlan 以及 Waymo Open Motion Dataset (WOMD)。更多演示请参考[文档](https://tactics2d.readthedocs.io/en/latest/dataset-support/)。

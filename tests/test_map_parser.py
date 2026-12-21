@@ -40,6 +40,7 @@ def _make_resolution(boundary, default_scale=100.0):
 
 
 @pytest.mark.map_parser
+@pytest.mark.private_data
 def test_osm_parser(runtime_dir):
     map_path = get_absolute_path("./tactics2d/data/map/SJTU/raw.osm")
     map_parser = OSMParser()
@@ -61,6 +62,7 @@ def test_osm_parser(runtime_dir):
 
 
 @pytest.mark.map_parser
+@pytest.mark.private_data
 @pytest.mark.parametrize(
     "map_folder, map_configs",
     [

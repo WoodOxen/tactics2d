@@ -133,6 +133,8 @@ pip install pytest
 pytest tests/[test_file_name]::[test_function_name]
 ```
 
+Without the private sample repository, run `python -m pytest tests -m "not private_data"` after installing the test dependencies. Dependabot uses this command on the same platforms and Python versions as the full suite.
+
 ## Demo
 
 `tactics2d` supports the parsing of various real-world trajectory datasets, including Argoverse, Dragon Lake Parking (DLP), INTERACTION, LevelX Series (highD, inD, rounD, ExiD), NuPlan, and Waymo Open Motion Dataset (WOMD). For more demos, please refer to the [documentation](https://tactics2d.readthedocs.io/en/latest/dataset-support/).

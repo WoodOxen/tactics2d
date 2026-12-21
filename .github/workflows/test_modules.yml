@@ -3,113 +3,56 @@ name: Test Modules
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-  pull_request_target:
-    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
   contents: read
   pull-requests: read
-  issues: read
 
 jobs:
   authorize-test-modules:
     runs-on: ubuntu-latest
     outputs:
-      allowed: ${{ steps.check.outputs.allowed }}
-      reason: ${{ steps.check.outputs.reason }}
+      suite: ${{ steps.check.outputs.suite }}
     steps:
-      - name: Check whether test run is allowed
+      - name: Select the authorized test suite
         id: check
         uses: actions/github-script@v8
         with:
           script: |
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const allowedPermissions = new Set(['admin', 'maintain', 'write']);
-
             if (context.eventName === 'workflow_dispatch') {
-              core.setOutput('allowed', 'true');
-              core.setOutput('reason', 'workflow_dispatch');
+              core.setOutput('suite', 'full');
               return;
             }
 
-            const pullRequest = context.payload.pull_request;
-            const prAuthor = pullRequest.user?.login;
-            const isDependabotPr = prAuthor === 'dependabot[bot]';
-            const isSameRepoPr = pullRequest.head?.repo?.full_name === `${owner}/${repo}`;
-
-            async function getPermission(username) {
-              if (!username) return 'none';
-              try {
-                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
-                  owner,
-                  repo,
-                  username,
-                });
-                return data.permission || 'none';
-              } catch (error) {
-                core.info(`Cannot get permission for ${username}: ${error.message}`);
-                return 'none';
-              }
-            }
-
-            if (context.eventName === 'pull_request') {
-              const authorPermission = await getPermission(prAuthor);
-              const allowed = isSameRepoPr && !isDependabotPr && allowedPermissions.has(authorPermission);
-
-              core.setOutput('allowed', allowed ? 'true' : 'false');
-              core.setOutput('reason', allowed ? `internal-pr-${prAuthor}-${authorPermission}` : `pull-request-not-allowed-${prAuthor}-${authorPermission}`);
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            if (pr.head.repo?.full_name !== `${owner}/${repo}`) {
+              core.setFailed('Tests require a branch in this repository.');
               return;
             }
 
-            if (isDependabotPr) {
-              core.setOutput('allowed', 'true');
-              core.setOutput('reason', 'dependabot-pr');
+            // Use the PR author so a maintainer rerun keeps the same data boundary.
+            const username = pr.user.login;
+            if (username === 'dependabot[bot]') {
+              core.setOutput('suite', 'public');
               return;
             }
 
-            const authorPermission = await getPermission(prAuthor);
-            if (allowedPermissions.has(authorPermission)) {
-              core.setOutput('allowed', 'true');
-              core.setOutput('reason', `internal-author-${prAuthor}-${authorPermission}`);
-              return;
-            }
-
-            const hasSafeLabel = (pullRequest.labels || []).some(label => label.name === 'safe to test');
-            if (!hasSafeLabel) {
-              core.setOutput('allowed', 'false');
-              core.setOutput('reason', 'no-safe-label');
-              return;
-            }
-
-            const { data: events } = await github.rest.issues.listEvents({
-              owner,
-              repo,
-              issue_number: pullRequest.number,
-              per_page: 100,
+            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+              owner, repo, username,
             });
-
-            const latestSafeLabelEvent = [...events]
-              .reverse()
-              .find(event => event.event === 'labeled' && event.label?.name === 'safe to test');
-
-            if (!latestSafeLabelEvent?.actor?.login) {
-              core.setOutput('allowed', 'false');
-              core.setOutput('reason', 'no-safe-label-actor');
+            if (!['admin', 'maintain', 'write'].includes(data.permission)) {
+              core.setFailed('Full tests require write access to the repository.');
               return;
             }
-
-            const labeler = latestSafeLabelEvent.actor.login;
-            const labelerPermission = await getPermission(labeler);
-            const allowed = allowedPermissions.has(labelerPermission);
-
-            core.setOutput('allowed', allowed ? 'true' : 'false');
-            core.setOutput('reason', allowed ? `safe-label-by-${labeler}-${labelerPermission}` : `unsafe-label-by-${labeler}-${labelerPermission}`);
+            core.setOutput('suite', 'full');
 
   test-modules:
-    needs: [authorize-test-modules]
-    if: needs.authorize-test-modules.outputs.allowed == 'true'
+    needs: authorize-test-modules
+    if: >-
+      needs.authorize-test-modules.outputs.suite == 'full' ||
+      needs.authorize-test-modules.outputs.suite == 'public'
     strategy:
       fail-fast: false
       matrix:
@@ -124,14 +67,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          submodules: recursive
-          allow-unsafe-pr-checkout: true
-          repository: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
 
       - name: Check out private repository WoodOxen/trajectory_data_analysis
+        if: needs.authorize-test-modules.outputs.suite == 'full'
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           repository: WoodOxen/trajectory_data_analysis
           token: ${{ secrets.TRAJ_DATA_SCP }}
           path: tactics2d/data
@@ -148,6 +90,7 @@ jobs:
           pip install -e .[test]
 
       - name: Cache behavior-model assets
+        if: needs.authorize-test-modules.outputs.suite == 'full'
         id: behavior-assets
         uses: actions/cache@v4
         with:
@@ -155,7 +98,7 @@ jobs:
           key: behavior-assets-${{ hashFiles('.github/workflows/test_modules.yml') }}
 
       - name: Fetch behavior-model assets
-        if: steps.behavior-assets.outputs.cache-hit != 'true'
+        if: needs.authorize-test-modules.outputs.suite == 'full' && steps.behavior-assets.outputs.cache-hit != 'true'
         shell: bash
         run: |
           D=tactics2d/data/checkpoints
@@ -176,7 +119,7 @@ jobs:
           ls -lR "$D"
 
       - name: Check the behavior-model assets are in place
-        # Unconditional: a missing asset makes the behavior tests skip, not fail.
+        if: needs.authorize-test-modules.outputs.suite == 'full'
         shell: bash
         run: |
           D=tactics2d/data/checkpoints
@@ -187,12 +130,19 @@ jobs:
           done
 
       - name: Run Pytest
+        env:
+          TEST_SUITE: ${{ needs.authorize-test-modules.outputs.suite }}
+        shell: bash
         run: |
           mkdir -p ./tests/runtime
-          pytest tests --cov=tactics2d --cov-report=xml
+          if [[ "$TEST_SUITE" == public ]]; then
+            python -m pytest tests -m "not private_data"
+          else
+            python -m pytest tests --cov=tactics2d --cov-report=xml
+          fi
 
       - name: Upload coverage to Codecov (Ubuntu only)
-        if: runner.os == 'Linux'
+        if: needs.authorize-test-modules.outputs.suite == 'full' && runner.os == 'Linux'
         uses: codecov/codecov-action@v4
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -209,10 +159,9 @@ jobs:
       - name: Require an authorized, successful test matrix
         env:
           AUTHORIZATION: ${{ needs.authorize-test-modules.result }}
-          ALLOWED: ${{ needs.authorize-test-modules.outputs.allowed }}
           MATRIX_RESULT: ${{ needs.test-modules.result }}
         run: |
-          if [[ "$AUTHORIZATION" != success || "$ALLOWED" != true ]]; then
+          if [[ "$AUTHORIZATION" != success ]]; then
             echo "::error::The test matrix was not authorized for this run."
             exit 1
           fi
