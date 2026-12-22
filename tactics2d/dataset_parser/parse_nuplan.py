@@ -5,16 +5,19 @@
 
 import datetime
 import sqlite3
+from contextlib import closing
+from itertools import pairwise
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
-import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pyogrio
-from shapely.geometry import LinearRing, LineString, Point, Polygon
+import shapely
+from shapely.geometry import LineString, Polygon
 
 from tactics2d.map.element import Area, Junction, Lane, LaneRelationship, Map, Regulatory, RoadLine
+from tactics2d.map.element.lane import link_lanes
 from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
@@ -222,6 +225,10 @@ class NuPlanParser:
     def parse_map(self, file: str, folder: Optional[str] = None) -> Map:
         """Parse a NuPlan geopackage map into a Tactics2D ``Map``.
 
+        Coordinates use the projected CRS specified by the map. Lanes and connectors
+        reuse their boundary lines when both are available. Only polygons needed
+        to supply missing boundaries are read and projected.
+
         Args:
             file: The path or name of a NuPlan ``map.gpkg`` file.
             folder: Optional folder containing ``file``.
@@ -231,35 +238,31 @@ class NuPlanParser:
         """
 
         file_path = self._resolve_path(file, folder)
-        projection_system = self._load_projection_system(file_path)
+        projection_system, lanes, connectors, polygons = self._load_lane_attributes(file_path)
         map_ = Map(name="nuplan_" + Path(file_path).parent.parent.name)
 
-        boundaries = self._load_layer(file_path, "boundaries", projection_system, fid_as_index=True)
-        baseline_paths = self._load_layer(
-            file_path, "baseline_paths", projection_system, fid_as_index=True
-        )
-        lanes = self._load_layer(file_path, "lanes_polygons", projection_system, fid_as_index=True)
-        lane_connectors = self._load_layer(
-            file_path, "lane_connectors", projection_system, fid_as_index=True
-        )
-        connector_polygons = self._load_layer(
-            file_path,
-            "gen_lane_connectors_scaled_width_polygons",
-            projection_system,
-            fid_as_index=True,
-        )
-
-        boundary_geometries = self._load_roadlines(map_, boundaries)
-        self._load_lanes(map_, lanes, baseline_paths, boundary_geometries)
-        self._load_lane_connectors(
-            map_, lane_connectors, connector_polygons, baseline_paths, boundary_geometries
-        )
-        self._load_successor_relationships(map_, lane_connectors)
-        self._load_neighbor_relationships(map_)
-        self._load_areas(file_path, projection_system, map_)
-        self._load_junctions(file_path, projection_system, map_)
-        self._load_stop_polygons(file_path, projection_system, map_)
-        self._load_traffic_lights(file_path, projection_system, map_)
+        with map_.batch_load():
+            boundary_ids = self._load_roadlines(file_path, projection_system, map_)
+            baselines = self._load_layer(
+                file_path, "baseline_paths", projection_system, ["lane_fid", "lane_connector_fid"]
+            )
+            self._load_lane_outlines(
+                file_path, "lanes_polygons", projection_system, lanes, boundary_ids
+            )
+            self._load_lanes(map_, baselines, lanes)
+            self._load_lane_outlines(
+                file_path,
+                "gen_lane_connectors_scaled_width_polygons",
+                projection_system,
+                polygons,
+                boundary_ids,
+                connector_ids=connectors.index,
+            )
+            self._load_lane_connectors(map_, baselines, connectors, polygons)
+            self._load_areas(file_path, projection_system, map_)
+            self._load_junctions(file_path, projection_system, map_)
+            self._load_stop_polygons(file_path, projection_system, map_)
+            self._load_traffic_lights(file_path, projection_system, map_)
 
         return map_
 
@@ -281,200 +284,253 @@ class NuPlanParser:
         return str(int(value))
 
     @staticmethod
-    def _load_projection_system(file_path: str) -> str:
-        map_meta = gpd.read_file(file_path, layer="meta", engine="pyogrio")
-        return map_meta[map_meta["key"] == "projectedCoordSystem"]["value"].iloc[0]
+    def _load_lane_attributes(file_path: str):
+        """Read metadata and lane attributes in one read-only GeoPackage connection."""
+
+        def attributes(layer, columns):
+            # GeoPackage FIDs are integer primary keys. Their names can vary across layers.
+            schema = db.execute(f'PRAGMA table_info("{layer}")').fetchall()
+            available = {row[1] for row in schema}
+            primary_key = next((row[1] for row in schema if row[5] == 1), None)
+            if primary_key is None:
+                raise ValueError(f"Missing GeoPackage table or primary key for {layer}.")
+            key = primary_key.replace('"', '""')
+            fields = [f'"{key}" AS fid', *(column for column in columns if column in available)]
+            return pd.read_sql_query(
+                f'SELECT {", ".join(fields)} FROM "{layer}" ORDER BY 1', db, index_col="fid"
+            )
+
+        uri = Path(file_path).absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            metadata = db.execute(
+                "SELECT value FROM meta WHERE key = 'projectedCoordSystem'"
+            ).fetchone()
+            if metadata is None:
+                raise ValueError("NuPlan map metadata is missing projectedCoordSystem.")
+            edges = ["left_boundary_fid", "right_boundary_fid", "from_edge_fid", "to_edge_fid"]
+            lanes = attributes(
+                "lanes_polygons",
+                [
+                    "lane_fid",
+                    "lane_group_fid",
+                    "lane_index",
+                    "lane_type_fid",
+                    "speed_limit_mps",
+                    *edges,
+                ],
+            )
+            connectors = attributes(
+                "lane_connectors",
+                [
+                    "entry_lane_fid",
+                    "exit_lane_fid",
+                    "intersection_fid",
+                    "turn_type_fid",
+                    "traffic_light_stop_line_fids",
+                    "speed_limit_mps",
+                ],
+            )
+            polygons = attributes(
+                "gen_lane_connectors_scaled_width_polygons", ["lane_connector_fid", *edges]
+            )
+        return metadata[0], lanes, connectors, polygons
 
     @staticmethod
-    def _load_layer(file_path: str, layer_name: str, projection_system: str, fid_as_index=False):
-        gdf = pyogrio.read_dataframe(file_path, layer=layer_name, fid_as_index=fid_as_index)
-        return gdf if gdf.empty else gdf.to_crs(projection_system)
+    def _load_layer(file_path, layer_name, projection_system, columns, *, fids=None):
+        """Read and project a layer or a subset selected by original feature IDs."""
+        layer = pyogrio.read_dataframe(
+            file_path, layer=layer_name, columns=columns, fid_as_index=True, fids=fids
+        )
+        return layer if layer.empty else layer.to_crs(projection_system)
 
-    def _load_roadlines(self, map_: Map, boundaries) -> Dict[str, LineString]:
-        boundary_geometries = {}
-        for fid, row in boundaries.iterrows():
-            boundary_id = self._as_int_str(fid)
+    def _load_roadlines(self, file_path: str, projection_system: str, map_: Map) -> pd.Index:
+        boundaries = self._load_layer(
+            file_path,
+            "boundaries",
+            projection_system,
+            ["boundary_type_fid", "boundary_segment_fids", "has_reflectors"],
+        )
+        for row in boundaries.itertuples():
             type_, subtype = self._ROADLINE_MAPPING.get(
-                int(row["boundary_type_fid"]), ("virtual", None)
+                int(row.boundary_type_fid), ("virtual", None)
             )
-            geometry = LineString(row["geometry"])
-            boundary_geometries[boundary_id] = geometry
             map_.add_roadline(
                 RoadLine(
-                    id_=boundary_id,
+                    id_=self._as_int_str(row.Index),
                     type_=type_,
                     subtype=subtype,
-                    geometry=geometry,
+                    geometry=LineString(row.geometry),
                     custom_tags={
                         "nuplan_layer": "boundaries",
-                        "boundary_segment_fids": self._split_ids(row.get("boundary_segment_fids")),
-                        "has_reflectors": bool(row.get("has_reflectors", False)),
+                        "boundary_segment_fids": self._split_ids(
+                            getattr(row, "boundary_segment_fids", None)
+                        ),
+                        "has_reflectors": bool(getattr(row, "has_reflectors", False)),
                     },
                 )
             )
-        return boundary_geometries
+        return boundaries.index
 
-    def _centerline_by_lane_id(self, baseline_paths, lane_id: str) -> Optional[np.ndarray]:
-        if baseline_paths.empty:
-            return None
-        lane_fids = baseline_paths["lane_fid"].dropna().astype(int).astype(str)
-        matches = baseline_paths.loc[lane_fids[lane_fids == lane_id].index]
-        if matches.empty:
-            return None
-        return np.asarray(matches.iloc[0]["geometry"].coords, dtype=float)
-
-    def _centerline_by_connector_id(
-        self, baseline_paths, connector_id: str
-    ) -> Optional[np.ndarray]:
-        if baseline_paths.empty:
-            return None
-        connector_fids = baseline_paths["lane_connector_fid"].dropna().astype(int).astype(str)
-        matches = baseline_paths.loc[connector_fids[connector_fids == connector_id].index]
-        if matches.empty:
-            return None
-        return np.asarray(matches.iloc[0]["geometry"].coords, dtype=float)
-
-    def _load_lanes(self, map_: Map, lanes, baseline_paths, boundary_geometries) -> None:
-        for fid, row in lanes.iterrows():
-            lane_id = self._as_int_str(row.get("lane_fid", fid))
-            left_id = self._as_int_str(row["left_boundary_fid"])
-            right_id = self._as_int_str(row["right_boundary_fid"])
-            centerline = self._centerline_by_lane_id(baseline_paths, lane_id)
-
-            custom_tags = {
-                "nuplan_layer": "lanes_polygons",
-                "lane_group_fid": self._as_int_str(row["lane_group_fid"]),
-                "lane_index": int(row["lane_index"]),
-                "from_edge_fid": self._as_int_str(row["from_edge_fid"]),
-                "to_edge_fid": self._as_int_str(row["to_edge_fid"]),
-            }
-            if centerline is not None:
-                custom_tags["centerline"] = centerline
-
-            lane = Lane(
-                id_=lane_id,
-                left_side=boundary_geometries.get(left_id),
-                right_side=boundary_geometries.get(right_id),
-                geometry=LinearRing(row["geometry"].exterior.coords),
-                line_ids={"left": [left_id], "right": [right_id]},
-                subtype=self._LANE_TYPE_MAPPING.get(int(row.get("lane_type_fid", 0)), "road"),
-                location="urban",
-                speed_limit=row.get("speed_limit_mps"),
-                speed_limit_unit="m/s",
-                custom_tags=custom_tags,
-            )
-            map_.add_lane(lane)
-
-    def _load_lane_connectors(
-        self, map_: Map, lane_connectors, connector_polygons, baseline_paths, boundary_geometries
+    def _load_lane_outlines(
+        self, file_path, layer_name, projection_system, polygons, boundary_ids, connector_ids=None
     ) -> None:
-        connector_polygon_by_id = {
-            self._as_int_str(row["lane_connector_fid"]): row
-            for _, row in connector_polygons.iterrows()
-        }
-        for fid, row in lane_connectors.iterrows():
-            connector_id = self._as_int_str(fid)
-            polygon_row = connector_polygon_by_id.get(connector_id)
-            if polygon_row is None:
-                continue
+        """Attach projected outlines only to lane records with missing boundaries."""
+        if polygons.empty:
+            return
+        rows = polygons
+        if connector_ids is not None:
+            # The connector lookup uses the last polygon for each referenced connector.
+            keys = polygons["lane_connector_fid"].astype(np.int64)
+            rows = polygons.loc[keys.isin(connector_ids) & ~keys.duplicated(keep="last")]
 
-            left_id = self._as_int_str(polygon_row["left_boundary_fid"])
-            right_id = self._as_int_str(polygon_row["right_boundary_fid"])
-            centerline = self._centerline_by_connector_id(baseline_paths, connector_id)
-            custom_tags = {
-                "nuplan_layer": "lane_connectors",
-                "entry_lane_fid": self._as_int_str(row["entry_lane_fid"]),
-                "exit_lane_fid": self._as_int_str(row["exit_lane_fid"]),
-                "intersection_fid": self._as_int_str(row["intersection_fid"]),
-                "turn_type_fid": int(row["turn_type_fid"]),
-                "from_edge_fid": self._as_int_str(polygon_row["from_edge_fid"]),
-                "to_edge_fid": self._as_int_str(polygon_row["to_edge_fid"]),
-                "traffic_light_stop_line_fids": self._split_ids(
-                    row.get("traffic_light_stop_line_fids")
-                ),
-            }
-            if centerline is not None:
-                custom_tags["centerline"] = centerline
+        left = rows["left_boundary_fid"].astype(np.int64)
+        right = rows["right_boundary_fid"].astype(np.int64)
+        missing = rows.index[~(left.isin(boundary_ids) & right.isin(boundary_ids))]
+        if missing.empty:
+            return
+        # Use a sequential scan when every polygon is needed. GDAL can return a
+        # subset in any order, so align by polygon FID, not lane or connector ID.
+        fids = None if len(missing) == len(polygons) else missing.to_numpy()
+        shapes = self._load_layer(file_path, layer_name, projection_system, [], fids=fids)
+        rings = shapely.get_exterior_ring(shapes["geometry"].to_numpy())
+        outlines = pd.Series(rings, index=shapes.index).reindex(missing)
+        invalid = missing[outlines.isna()]
+        if not invalid.empty:
+            raise ValueError(f"Missing polygon exterior in {layer_name} for FID {invalid[0]}.")
+        polygons["outline"] = outlines
 
-            connector_lane = Lane(
-                id_=connector_id,
-                left_side=boundary_geometries.get(left_id),
-                right_side=boundary_geometries.get(right_id),
-                geometry=LinearRing(polygon_row["geometry"].exterior.coords),
-                line_ids={"left": [left_id], "right": [right_id]},
-                subtype="lane_connector",
-                location="urban",
-                speed_limit=row.get("speed_limit_mps"),
-                speed_limit_unit="m/s",
-                custom_tags=custom_tags,
-            )
-            map_.add_lane(connector_lane)
+    @staticmethod
+    def _centerlines_by_id(baseline_paths, id_column: str) -> Dict[str, LineString]:
+        """Index the first projected XY baseline for each lane or connector."""
+        if baseline_paths.empty:
+            return {}
+        paths = baseline_paths.dropna(subset=[id_column]).drop_duplicates(id_column)
+        lines = paths["geometry"].to_numpy()
+        if shapely.has_z(lines).any():
+            lines = shapely.force_2d(lines)
+        return dict(zip(paths[id_column].astype(int).astype(str), lines))
 
-    def _load_successor_relationships(self, map_: Map, lane_connectors) -> None:
-        """Wire each connector to the lanes it joins.
+    def _add_lane(
+        self, map_: Map, polygon, lane_id: str, subtype: str, centerline, speed_limit, tags: dict
+    ) -> Lane:
+        """Reuse the boundary lines, falling back to the projected exterior if either is absent."""
+        left_id = self._as_int_str(polygon.left_boundary_fid)
+        right_id = self._as_int_str(polygon.right_boundary_fid)
+        left = map_.roadlines.get(left_id)
+        right = map_.roadlines.get(right_id)
+        tags["from_edge_fid"] = self._as_int_str(polygon.from_edge_fid)
+        tags["to_edge_fid"] = self._as_int_str(polygon.to_edge_fid)
+        lane = Lane(
+            id_=lane_id,
+            centerline=centerline,
+            left_side=left.geometry if left is not None else None,
+            right_side=right.geometry if right is not None else None,
+            geometry=polygon.outline if left is None or right is None else None,
+            line_ids={"left": [left_id], "right": [right_id]},
+            subtype=subtype,
+            location="urban",
+            speed_limit=speed_limit,
+            speed_limit_unit="m/s",
+            custom_tags=tags,
+        )
+        map_.add_lane(lane)
+        return lane
 
-        nuPlan names a connector's ends after the lane it *enters*: its
-        ``entry_lane_fid`` is the lane the connector leads into, and its
-        ``exit_lane_fid`` the one it leaves. The upstream lane is therefore the
-        exit lane.
-        """
-
-        for fid, row in lane_connectors.iterrows():
-            connector_id = self._as_int_str(fid)
-            upstream_id = self._as_int_str(row["exit_lane_fid"])
-            downstream_id = self._as_int_str(row["entry_lane_fid"])
-            if upstream_id in map_.lanes and connector_id in map_.lanes:
-                map_.lanes[upstream_id].add_related_lane(connector_id, LaneRelationship.SUCCESSOR)
-                map_.lanes[connector_id].add_related_lane(upstream_id, LaneRelationship.PREDECESSOR)
-            if connector_id in map_.lanes and downstream_id in map_.lanes:
-                map_.lanes[connector_id].add_related_lane(downstream_id, LaneRelationship.SUCCESSOR)
-                map_.lanes[downstream_id].add_related_lane(
-                    connector_id, LaneRelationship.PREDECESSOR
-                )
-
-    def _load_neighbor_relationships(self, map_: Map) -> None:
+    def _load_lanes(self, map_: Map, baselines, lanes) -> None:
+        centerlines = self._centerlines_by_id(baselines, "lane_fid")
         lanes_by_group = {}
-        for lane in map_.lanes.values():
-            if (lane.custom_tags or {}).get("nuplan_layer") != "lanes_polygons":
-                continue
-            lanes_by_group.setdefault(lane.custom_tags["lane_group_fid"], []).append(lane)
+        for row in lanes.itertuples():
+            lane_id = self._as_int_str(getattr(row, "lane_fid", row.Index))
+            group_id = self._as_int_str(row.lane_group_fid)
+            lane = self._add_lane(
+                map_,
+                row,
+                lane_id,
+                subtype=self._LANE_TYPE_MAPPING.get(int(getattr(row, "lane_type_fid", 0)), "road"),
+                centerline=centerlines.get(lane_id),
+                speed_limit=getattr(row, "speed_limit_mps", None),
+                tags={
+                    "nuplan_layer": "lanes_polygons",
+                    "lane_group_fid": group_id,
+                    "lane_index": int(row.lane_index),
+                },
+            )
+            lanes_by_group.setdefault(group_id, []).append(lane)
 
-        for group_lanes in lanes_by_group.values():
-            group_lanes.sort(key=lambda lane: int(lane.custom_tags["lane_index"]))
-            for index, lane in enumerate(group_lanes):
-                if index > 0:
-                    lane.add_related_lane(
-                        group_lanes[index - 1].id_, LaneRelationship.LEFT_NEIGHBOR
-                    )
-                if index < len(group_lanes) - 1:
-                    lane.add_related_lane(
-                        group_lanes[index + 1].id_, LaneRelationship.RIGHT_NEIGHBOR
-                    )
+        for group in lanes_by_group.values():
+            group.sort(key=lambda lane: lane.custom_tags["lane_index"])
+            for left, right in pairwise(group):
+                left.add_related_lane(right.id_, LaneRelationship.RIGHT_NEIGHBOR)
+                right.add_related_lane(left.id_, LaneRelationship.LEFT_NEIGHBOR)
+
+    def _load_lane_connectors(self, map_: Map, baselines, connectors, polygons) -> None:
+        centerlines = self._centerlines_by_id(baselines, "lane_connector_fid")
+        polygons_by_id = {
+            self._as_int_str(row.lane_connector_fid): row for row in polygons.itertuples()
+        }
+        connector_lanes = []
+        for row in connectors.itertuples():
+            connector_id = self._as_int_str(row.Index)
+            polygon = polygons_by_id.get(connector_id)
+            if polygon is None:
+                continue
+            lane = self._add_lane(
+                map_,
+                polygon,
+                connector_id,
+                subtype="lane_connector",
+                centerline=centerlines.get(connector_id),
+                speed_limit=getattr(row, "speed_limit_mps", None),
+                tags={
+                    "nuplan_layer": "lane_connectors",
+                    "entry_lane_fid": self._as_int_str(row.entry_lane_fid),
+                    "exit_lane_fid": self._as_int_str(row.exit_lane_fid),
+                    "intersection_fid": self._as_int_str(row.intersection_fid),
+                    "turn_type_fid": int(row.turn_type_fid),
+                    "traffic_light_stop_line_fids": self._split_ids(
+                        getattr(row, "traffic_light_stop_line_fids", None)
+                    ),
+                },
+            )
+            connector_lanes.append(lane)
+
+        # NuPlan names the upstream lane for the exit and the downstream lane for the entry.
+        for lane in connector_lanes:
+            upstream = map_.lanes.get(lane.custom_tags["exit_lane_fid"])
+            downstream = map_.lanes.get(lane.custom_tags["entry_lane_fid"])
+            if upstream is not None:
+                link_lanes(upstream, lane)
+            if downstream is not None:
+                link_lanes(lane, downstream)
 
     def _load_areas(self, file_path: str, projection_system: str, map_: Map) -> None:
         layer_specs = {
-            "generic_drivable_areas": "drivable_area",
-            "carpark_areas": "parking",
-            "crosswalks": "crosswalk",
-            "walkways": "walkway",
-            "road_segments": "road_segment",
+            "generic_drivable_areas": ("drivable_area", []),
+            "carpark_areas": ("parking", ["heading"]),
+            "crosswalks": ("crosswalk", ["lane_fids", "intersection_fids", "is_marked"]),
+            "walkways": ("walkway", []),
+            "road_segments": ("road_segment", ["lane_group_fids"]),
         }
-        for layer_name, subtype in layer_specs.items():
-            areas = self._load_layer(file_path, layer_name, projection_system, fid_as_index=True)
-            for fid, row in areas.iterrows():
+        for layer_name, (subtype, columns) in layer_specs.items():
+            areas = self._load_layer(file_path, layer_name, projection_system, columns)
+            for row in areas.itertuples():
                 custom_tags = {"nuplan_layer": layer_name}
                 if layer_name == "carpark_areas":
-                    custom_tags["heading"] = row.get("heading")
-                if layer_name == "crosswalks":
-                    custom_tags["lane_ids"] = self._split_ids(row.get("lane_fids"))
-                    custom_tags["intersection_ids"] = self._split_ids(row.get("intersection_fids"))
-                    custom_tags["is_marked"] = bool(row.get("is_marked", False))
-                if layer_name == "road_segments":
-                    custom_tags["lane_group_fids"] = self._split_ids(row.get("lane_group_fids"))
+                    custom_tags["heading"] = getattr(row, "heading", None)
+                elif layer_name == "crosswalks":
+                    custom_tags["lane_ids"] = self._split_ids(getattr(row, "lane_fids", None))
+                    custom_tags["intersection_ids"] = self._split_ids(
+                        getattr(row, "intersection_fids", None)
+                    )
+                    custom_tags["is_marked"] = bool(getattr(row, "is_marked", False))
+                elif layer_name == "road_segments":
+                    custom_tags["lane_group_fids"] = self._split_ids(
+                        getattr(row, "lane_group_fids", None)
+                    )
                 map_.add_area(
                     Area(
-                        id_=self._as_int_str(fid),
-                        geometry=Polygon(row["geometry"].exterior),
+                        id_=self._as_int_str(row.Index),
+                        geometry=Polygon(row.geometry.exterior),
                         subtype=subtype,
                         custom_tags=custom_tags,
                     )
@@ -482,66 +538,81 @@ class NuPlanParser:
 
     def _load_junctions(self, file_path: str, projection_system: str, map_: Map) -> None:
         intersections = self._load_layer(
-            file_path, "intersections", projection_system, fid_as_index=True
+            file_path, "intersections", projection_system, ["intersection_type_fid", "is_mini"]
         )
-        for fid, row in intersections.iterrows():
-            geometry = Polygon(row["geometry"].exterior)
+        for row in intersections.itertuples():
             map_.add_junction(
                 Junction(
-                    id_=self._as_int_str(fid),
+                    id_=self._as_int_str(row.Index),
                     custom_tags={
                         "nuplan_layer": "intersections",
-                        "shape": list(geometry.exterior.coords),
-                        "intersection_type_fid": int(row.get("intersection_type_fid", -1)),
-                        "is_mini": bool(row.get("is_mini", False)),
+                        "shape": list(row.geometry.exterior.coords),
+                        "intersection_type_fid": int(getattr(row, "intersection_type_fid", -1)),
+                        "is_mini": bool(getattr(row, "is_mini", False)),
                     },
                 )
             )
 
     def _load_stop_polygons(self, file_path: str, projection_system: str, map_: Map) -> None:
         stop_polygons = self._load_layer(
-            file_path, "stop_polygons", projection_system, fid_as_index=True
+            file_path,
+            "stop_polygons",
+            projection_system,
+            [
+                "stop_polygon_type_fid",
+                "lane_fids",
+                "lane_connector_fids",
+                "traffic_light_fids",
+                "crosswalk_fids",
+            ],
         )
-        for fid, row in stop_polygons.iterrows():
+        if stop_polygons.empty:
+            return
+        centers = shapely.centroid(stop_polygons.geometry.to_numpy())
+        for row, centroid in zip(stop_polygons.itertuples(), centers):
             subtype = self._STOP_POLYGON_MAPPING.get(
-                int(row.get("stop_polygon_type_fid", -1)), "stop_line"
+                int(getattr(row, "stop_polygon_type_fid", -1)), "stop_line"
             )
-            lane_ids = self._split_ids(row.get("lane_fids"))
-            lane_connector_ids = self._split_ids(row.get("lane_connector_fids"))
+            lane_ids = self._split_ids(getattr(row, "lane_fids", None))
+            lane_connector_ids = self._split_ids(getattr(row, "lane_connector_fids", None))
             applies_to = {lane_id: "refers" for lane_id in lane_ids + lane_connector_ids}
-            centroid = row["geometry"].centroid
             map_.add_regulatory(
                 Regulatory(
-                    id_=self._as_int_str(fid),
+                    id_=self._as_int_str(row.Index),
                     ways=applies_to,
                     subtype=subtype,
-                    position=Point(centroid.x, centroid.y),
+                    position=centroid,
                     custom_tags={
                         "nuplan_layer": "stop_polygons",
                         "lane_ids": lane_ids,
                         "lane_connector_ids": lane_connector_ids,
-                        "traffic_light_ids": self._split_ids(row.get("traffic_light_fids")),
-                        "crosswalk_ids": self._split_ids(row.get("crosswalk_fids")),
-                        "geometry": row["geometry"],
+                        "traffic_light_ids": self._split_ids(
+                            getattr(row, "traffic_light_fids", None)
+                        ),
+                        "crosswalk_ids": self._split_ids(getattr(row, "crosswalk_fids", None)),
+                        "geometry": row.geometry,
                     },
                 )
             )
 
     def _load_traffic_lights(self, file_path: str, projection_system: str, map_: Map) -> None:
         traffic_lights = self._load_layer(
-            file_path, "traffic_lights", projection_system, fid_as_index=True
+            file_path, "traffic_lights", projection_system, ["ori_mean_yaw", "light_face_type_fid"]
         )
-        for fid, row in traffic_lights.iterrows():
+        if traffic_lights.empty:
+            return
+        positions = shapely.force_2d(traffic_lights.geometry.to_numpy())
+        for row, position in zip(traffic_lights.itertuples(), positions):
             map_.add_regulatory(
                 Regulatory(
-                    id_=self._as_int_str(fid),
+                    id_=self._as_int_str(row.Index),
                     subtype="traffic_light",
                     dynamic=True,
-                    position=Point(row["geometry"].x, row["geometry"].y),
+                    position=position,
                     custom_tags={
                         "nuplan_layer": "traffic_lights",
-                        "heading": row.get("ori_mean_yaw"),
-                        "light_face_type_fid": int(row.get("light_face_type_fid", -1)),
+                        "heading": getattr(row, "ori_mean_yaw", None),
+                        "light_face_type_fid": int(getattr(row, "light_face_type_fid", -1)),
                     },
                 )
             )

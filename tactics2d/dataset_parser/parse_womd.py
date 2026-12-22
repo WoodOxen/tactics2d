@@ -7,22 +7,74 @@
 import os
 import pickle
 import struct
+from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import List, Tuple, Union
 
 import numpy as np
-import tfrecord
+import shapely
 from shapely.geometry import LineString, Point, Polygon
 
 from tactics2d.dataset_parser.womd_proto import scenario_pb
+from tactics2d.geometry import polyline
 from tactics2d.map.element import Area, Lane, LaneRelationship, Map, Regulatory, RoadLine
 from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
-# Per-shard byte-offset index cached to disk once, so the framing scan (which
-# reads every record header) runs once per shard globally instead of once per
-# parser instance / worker.
+# Workers share framing offsets, but decode scenarios independently.
 _OFFSET_CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "tactics2d", "waymo_offsets")
+
+
+@dataclass
+class _ShardIndex:
+    """Track the decoded prefix separately from the framing-only index."""
+
+    size: int
+    cache_key: str
+    offsets: list[int] | None = None
+    by_id: dict[str, int] = field(default_factory=dict)
+    next_offset: int = 0
+
+
+class _BoundaryIndex:
+    """Reuse exact point-to-line distance indexes within one WOMD map."""
+
+    def __init__(self, roadlines: dict[str, RoadLine]):
+        self._roadlines = roadlines
+        self._trees: dict[str, shapely.STRtree | None] = {}
+
+    @staticmethod
+    def _build_tree(line: LineString) -> shapely.STRtree | None:
+        # On short boundaries a direct scan costs less than building and querying a tree.
+        if shapely.get_num_points(line) < 128:
+            return None
+        xy = np.asarray(line.coords)
+        if not np.isfinite(xy).all():
+            return None
+        # Adjacent blocks share an endpoint. Shift the last block back to cover
+        # the tail without padding or dropping any of the original segments.
+        block_size = 8
+        starts = np.arange(0, len(xy) - 1, block_size)
+        starts[-1] = len(xy) - 1 - block_size
+        blocks = shapely.linestrings(xy[starts[:, None] + np.arange(block_size + 1)])
+        return shapely.STRtree(blocks, node_capacity=2)
+
+    def distances(self, id_: str, points: np.ndarray) -> np.ndarray | None:
+        roadline = self._roadlines.get(id_)
+        if roadline is None or roadline.geometry is None:
+            return None
+        if id_ not in self._trees:
+            self._trees[id_] = self._build_tree(roadline.geometry)
+        tree = self._trees[id_]
+        if tree is None:
+            return shapely.distance(roadline.geometry, points)
+
+        indices, distances = tree.query_nearest(points, all_matches=False, return_distance=True)
+        # Empty query points are omitted by STRtree. Preserve their sample positions.
+        result = np.full(len(points), np.nan)
+        result[indices[0]] = distances
+        return result
 
 
 class WOMDParser:
@@ -31,17 +83,32 @@ class WOMDParser:
     !!! quote "Reference"
         Ettinger, Scott, et al. "Large scale interactive motion forecasting for autonomous driving: The waymo open motion dataset." Proceedings of the IEEE/CVF International Conference on Computer Vision. 2021.
 
-    Because loading the tfrecord file is time consuming, the trajectory and the map parsers provide two ways to load the file. The first way is to load the file directly from the given file path. The second way is to load the file from a tfrecord.tfrecord_iterator object. If the tfrecord.tfrecord_iterator object is given, the parser will ignore the file path.
+    File lookups share the last decoded scenario between trajectory and map
+    parsing. String IDs are indexed as records are visited. A supplied dataset
+    iterator is read up to the requested record and is never cached. If both
+    sources are supplied, only integer lookups use the indexed file.
     """
 
     def __init__(self) -> None:
-        """Initialize the WOMD parser with an in-memory tfrecord offset index.
+        self._shards: dict[str, _ShardIndex] = {}
+        self._last_record = None
 
-        The byte-offset index of every tfrecord is built once per process
-        (a framing-only scan, no protobuf parsing) and reused, so per-scenario
-        reads are O(1) instead of O(number of scenarios in the file).
-        """
-        self._offsets = {}  # per-process in-memory: tfrecord path -> offsets
+    def __getstate__(self):
+        """Keep the generated protobuf object local to this worker."""
+        return {**vars(self), "_last_record": None}
+
+    def _index_for(self, file_path: str) -> _ShardIndex:
+        stat = os.stat(file_path)
+        # A replacement or another same-named shard can preserve both size and mtime.
+        key = (
+            f"{os.path.basename(file_path)}-{stat.st_dev}-{stat.st_ino}-"
+            f"{stat.st_size}-{stat.st_mtime_ns}.pkl"
+        )
+        index = self._shards.get(file_path)
+        if index is None or index.cache_key != key:
+            index = _ShardIndex(stat.st_size, key)
+            self._shards[file_path] = index
+        return index
 
     def _scan_offsets(self, file_path: str) -> List[int]:
         """Byte offset of every record, from the tfrecord framing only.
@@ -62,28 +129,26 @@ class WOMDParser:
         return offsets
 
     def _offsets_for(self, file_path: str) -> List[int]:
-        """Record offsets of a tfrecord, memoized and persisted to disk.
+        """Reuse the shard's record offsets in memory and across workers."""
+        index = self._index_for(file_path)
+        if index.offsets is not None:
+            return index.offsets
 
-        The framing scan is run once per shard globally (first process saves it,
-        later processes load it) instead of once per parser instance, which
-        matters when many workers load scenes from the same shards. The on-disk
-        key carries the shard's size and modification time, so a re-downloaded
-        shard is rescanned instead of reusing stale offsets.
-        """
-        if file_path not in self._offsets:
-            stat = os.stat(file_path)
-            cache_key = f"{os.path.basename(file_path)}-{stat.st_size}-{int(stat.st_mtime)}.pkl"
-            cache_path = os.path.join(_OFFSET_CACHE_DIR, cache_key)
-            if os.path.exists(cache_path):
-                with open(cache_path, "rb") as handle:
-                    self._offsets[file_path] = pickle.load(handle)
-            else:
-                offsets = self._scan_offsets(file_path)
-                os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-                with open(cache_path, "wb") as handle:
+        cache_path = Path(_OFFSET_CACHE_DIR) / index.cache_key
+        try:
+            with cache_path.open("rb") as handle:
+                index.offsets = pickle.load(handle)
+        except FileNotFoundError:
+            offsets = self._scan_offsets(file_path)
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            # Publish only a closed, complete file, even if workers scan concurrently.
+            with TemporaryDirectory(dir=cache_path.parent) as directory:
+                pending = Path(directory) / "offsets"
+                with pending.open("wb") as handle:
                     pickle.dump(offsets, handle)
-                self._offsets[file_path] = offsets
-        return self._offsets[file_path]
+                pending.replace(cache_path)
+            index.offsets = offsets
+        return index.offsets
 
     def scenario_count(self, file: str, folder: str) -> int:
         """Return the number of scenarios recorded in one tfrecord file.
@@ -100,25 +165,61 @@ class WOMDParser:
         return len(self._offsets_for(str(Path(folder) / file)))
 
     @staticmethod
-    def _read_record_at(file, offset: int) -> bytes:
-        """Raw bytes of one tfrecord record at a byte offset."""
-        file.seek(offset)
-        header = file.read(12)
-        (length,) = struct.unpack("<Q", header[:8])
-        return file.read(length)
+    def _read_record_at(handle, index: _ShardIndex, offset: int) -> scenario_pb.Scenario:
+        """Skip both CRC fields and index only the contiguous prefix, in file order."""
+        handle.seek(offset)
+        header = handle.read(12)
+        if len(header) != 12:
+            raise RuntimeError(f"Incomplete TFRecord header at byte {offset}.")
+        (length,) = struct.unpack_from("<Q", header)
+        if length > index.size - offset - 16:
+            raise RuntimeError(f"Incomplete TFRecord at byte {offset}.")
+        data = handle.read(length)
+        if len(handle.read(4)) != 4:
+            raise RuntimeError(f"Incomplete TFRecord at byte {offset}.")
+        scenario = scenario_pb.Scenario.FromString(data)
+        if offset == index.next_offset:
+            index.by_id.setdefault(scenario.scenario_id, offset)
+            index.next_offset = handle.tell()
+        return scenario
+
+    def _scenario_at(self, file_path: str, index: _ShardIndex, offset: int):
+        if self._last_record is not None:
+            shard, position, scenario = self._last_record
+            if shard is index and position == offset:
+                return scenario
+        with open(file_path, "rb") as handle:
+            scenario = self._read_record_at(handle, index, offset)
+        self._last_record = index, offset, scenario
+        return scenario
 
     def _scenario_by_index(self, scenario_id: int, file: str, folder: str):
-        """Parse one scenario by record index via the in-memory offset index (O(1))."""
-        file_path = Path(folder) / file
-        offsets = self._offsets_for(str(file_path))
+        """Read a wrapped record index without decoding earlier scenarios."""
+        file_path = str(Path(folder) / file)
+        offsets = self._offsets_for(file_path)
         if not offsets:
             return None
-        data_id = scenario_id % len(offsets)
+        offset = offsets[scenario_id % len(offsets)]
+        return self._scenario_at(file_path, self._shards[file_path], offset)
+
+    def _scenario_by_id(self, file_path: str, scenario_id: str | None):
+        """Decode only unseen records up to the first matching ID."""
+        index = self._index_for(file_path)
+        if not index.size:
+            return None
+        offset = 0 if scenario_id is None else index.by_id.get(scenario_id)
+        if offset is not None or index.next_offset == index.size:
+            return self._scenario_at(file_path, index, offset or 0)
+
         with open(file_path, "rb") as handle:
-            proto_bytes = self._read_record_at(handle, offsets[data_id])
-        scenario = scenario_pb.Scenario()
-        scenario.ParseFromString(proto_bytes)
-        return scenario
+            while index.next_offset < index.size:
+                offset = index.next_offset
+                scenario = self._read_record_at(handle, index, offset)
+                if scenario.scenario_id == scenario_id:
+                    self._last_record = index, offset, scenario
+                    return scenario
+        # Unknown IDs fall back to the first record.
+        return self._scenario_at(file_path, index, 0)
 
     _TYPE_MAPPING = {0: "unknown", 1: "vehicle", 2: "pedestrian", 3: "cyclist", 4: "other"}
 
@@ -152,37 +253,44 @@ class WOMDParser:
         8: "flashing_caution",
     }
 
-    def _get_dataset(self, **kwargs):
+    @staticmethod
+    def _scenario_from_dataset(scenario_id, dataset):
+        """Search a caller-owned iterator without reading past a match."""
+        if isinstance(scenario_id, (int, np.integer)):
+            # A one-shot iterator has no record count. Retain the prefix only
+            # for wraparound if the requested index lies outside the dataset.
+            records = []
+            for i, data in enumerate(dataset):
+                if i == scenario_id:
+                    return scenario_pb.Scenario.FromString(data.tobytes())
+                records.append(data.tobytes())
+            if not records:
+                return None
+            return scenario_pb.Scenario.FromString(records[int(scenario_id) % len(records)])
+
+        first = None
+        for data in dataset:
+            scenario = scenario_pb.Scenario.FromString(data.tobytes())
+            if first is None:
+                first = scenario
+            if scenario_id is None or scenario.scenario_id == scenario_id:
+                return scenario
+        return first
+
+    def _resolve_scenario_data(self, scenario_id, **kwargs):
+        has_file = "file" in kwargs and "folder" in kwargs
+        if has_file and isinstance(scenario_id, (int, np.integer)):
+            return self._scenario_by_index(int(scenario_id), kwargs["file"], kwargs["folder"])
         if "dataset" in kwargs:
-            return kwargs["dataset"]
-        if "file" in kwargs and "folder" in kwargs:
-            file_path = Path(kwargs["folder"]) / kwargs["file"]
-            return tfrecord.tfrecord_iterator(file_path, compression_type=None)
-
+            return self._scenario_from_dataset(scenario_id, kwargs["dataset"])
+        if has_file:
+            return self._scenario_by_id(str(Path(kwargs["folder"]) / kwargs["file"]), scenario_id)
         raise KeyError("Either dataset or file and folder should be given as keyword arguments.")
-
-    def _resolve_scenario_data(
-        self, scenario_id: Union[str, int], dataset
-    ) -> Tuple[Union[scenario_pb.Scenario, None], List[str]]:
-        scenario_ids, cached_data = self.get_scenario_ids(dataset, cache_data=True)
-        if len(cached_data) == 0:
-            return None, scenario_ids
-
-        data_id = 0
-        if isinstance(scenario_id, str):
-            if scenario_id in scenario_ids:
-                data_id = scenario_ids.index(scenario_id)
-        elif isinstance(scenario_id, (int, np.integer)):
-            data_id = int(scenario_id) % len(scenario_ids)
-
-        scenario = scenario_pb.Scenario()
-        scenario.ParseFromString(cached_data[data_id])
-        return scenario, scenario_ids
 
     def get_scenario_ids(
         self, dataset, cache_data=False
     ) -> Union[List[str], Tuple[List[str], List[bytes]]]:
-        """This function get the list of scenario ids from the given tfrecord file.
+        """Collect scenario IDs and optionally their serialized records in file order.
 
         Args:
             dataset (tfrecord.tfrecord_iterator): The dataset to parse.
@@ -199,15 +307,11 @@ class WOMDParser:
 
         for data in dataset:
             proto_bytes = data.tobytes()
-            if cache_data and data_list is not None:
+            if data_list is not None:
                 data_list.append(proto_bytes)
-            scenario = scenario_pb.Scenario()
-            scenario.ParseFromString(proto_bytes)
-            id_list.append(scenario.scenario_id)
+            id_list.append(scenario_pb.Scenario.FromString(proto_bytes).scenario_id)
 
-        if cache_data:
-            return id_list, data_list
-        return id_list
+        return id_list if data_list is None else (id_list, data_list)
 
     def _interpolate_heading(self, heading_0: float, heading_1: float, ratio: float) -> float:
         """Interpolate heading on the shortest angular arc."""
@@ -270,7 +374,7 @@ class WOMDParser:
             folder (str, optional): The path to the folder containing the tfrecord file.
 
         Returns:
-            participants (dict): A dictionary of participants. If the scenario id is not found, return None.
+            participants (dict): A dictionary of participants, empty for an empty dataset.
             actual_time_range (Tuple[int, int]): The actual time range of the trajectory data. The first element is the start time. The second element is the end time. The unit of time stamp is millisecond.
 
         Raises:
@@ -279,22 +383,12 @@ class WOMDParser:
         participants = dict()
         time_stamps = set()
 
-        if isinstance(scenario_id, (int, np.integer)) and "file" in kwargs and "folder" in kwargs:
-            # O(1) fast path via the byte-offset index (mirrors parse_map);
-            # the iterator path below parses every record of the shard.
-            scenario = self._scenario_by_index(int(scenario_id), kwargs["file"], kwargs["folder"])
-        else:
-            dataset = self._get_dataset(**kwargs)
-            scenario, _ = self._resolve_scenario_data(scenario_id, dataset)
+        scenario = self._resolve_scenario_data(scenario_id, **kwargs)
         fill_invalid_gaps = kwargs.get("fill_invalid_gaps", False)
         max_gap_frames = kwargs.get("max_gap_frames", 1)
 
         if scenario is None:
-            if time_stamps:
-                actual_time_range = (min(time_stamps), max(time_stamps))
-            else:
-                actual_time_range = (np.inf, -np.inf)
-            return participants, actual_time_range
+            return participants, (np.inf, -np.inf)
 
         timestamps = scenario.timestamps_seconds
         self.last_scenario_id = scenario.scenario_id
@@ -361,76 +455,15 @@ class WOMDParser:
 
         return participants, actual_time_range
 
-    def _compute_centerline_left_unit_normals(self, points: np.ndarray) -> np.ndarray:
-        """Compute left-pointing unit normal vectors along a lane centerline.
-
-        The input is treated as an ordered lane centerline polyline. Tangent vectors
-        are estimated from neighbouring samples, normalized, and then rotated by
-        +90 degrees to obtain left-facing unit normals. These normals are later used
-        to reconstruct lane sides from centerline samples and per-side lateral
-        offsets derived from WOMD boundary metadata.
-
-        Args:
-            points (np.ndarray): A polyline of shape ``(N, 2)`` containing centerline
-                points in world coordinates.
-
-        Returns:
-            np.ndarray: An array of shape ``(N, 2)`` containing one left-pointing unit
-            normal vector for each centerline sample. Empty and single-point inputs
-            are handled gracefully.
-        """
-        pts = np.asarray(points, dtype=np.float64)
-        if len(pts) == 0:
-            return np.empty((0, 2))
-        if len(pts) == 1:
-            return np.zeros((1, 2))
-
-        tangents = np.empty_like(pts)
-        tangents[1:-1] = pts[2:] - pts[:-2]
-        tangents[0] = pts[1] - pts[0]
-        tangents[-1] = pts[-1] - pts[-2]
-
-        norms = np.linalg.norm(tangents, axis=1, keepdims=True)
-        norms = np.where(norms < 1e-8, 1.0, norms)
-        tangents /= norms
-
-        return np.column_stack([-tangents[:, 1], tangents[:, 0]])
-
-    def _interpolate_nan_values(self, values: np.ndarray, fallback: float) -> np.ndarray:
-        """Fill missing offset values by interpolation and nearest-value extension."""
-        values = np.asarray(values, dtype=np.float64).copy()
-        if len(values) == 0:
-            return values
-
-        valid = np.isfinite(values)
-        if not np.any(valid):
-            values[:] = fallback
-            return values
-
-        valid_idx = np.flatnonzero(valid)
-        values = np.interp(np.arange(len(values)), valid_idx, values[valid_idx])
-        return values
-
+    @staticmethod
     def _estimate_side_offsets(
-        self, boundaries, lane_points: np.ndarray, map_: Map
-    ) -> Tuple[np.ndarray, List[str], List[dict]]:
-        """Estimate lateral offsets from centerline to one lane side.
-
-        WOMD stores lane boundaries as segments referenced by lane polyline index ranges.
-        The previous implementation stitched full boundary polylines together and ignored
-        these ranges, which often distorted lanes inside intersections. Here we instead
-        project each centerline sample in the covered index range to the referenced
-        boundary feature and use the measured distance as the side offset.
-        """
-        n_points = len(lane_points)
-        offsets = np.full(n_points, np.nan, dtype=np.float64)
+        boundaries, points: np.ndarray, cumulative_s: np.ndarray, index: _BoundaryIndex
+    ) -> tuple[np.ndarray | None, list[str], list[dict]]:
+        """Measure one side over inclusive WOMD sample ranges, keeping unresolved references."""
+        n_points = len(points)
+        offsets = np.full(n_points, np.nan)
         line_ids = []
         segments = []
-        if n_points == 0:
-            return offsets, line_ids, segments
-
-        deltas = np.diff(lane_points, axis=0)
-        cumulative_s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(deltas, axis=1))])
 
         for boundary in boundaries:
             id_ = "%05d" % boundary.boundary_feature_id
@@ -443,9 +476,6 @@ class WOMDParser:
 
             start_idx = max(0, min(start_idx, n_points - 1))
             end_idx = max(0, min(end_idx, n_points - 1))
-            if start_idx > end_idx:
-                continue
-
             segments.append(
                 {
                     "roadline_id": id_,
@@ -456,94 +486,75 @@ class WOMDParser:
                 }
             )
 
-            roadline = map_.roadlines.get(id_)
-            if roadline is None or roadline.geometry is None:
+            span = slice(start_idx, end_idx + 1)
+            distances = index.distances(id_, points[span])
+            if distances is None:
                 continue
+            # Overlapping segments contribute the nearest finite boundary at each sample.
+            np.fmin(offsets[span], distances, out=offsets[span], where=np.isfinite(distances))
 
-            for idx in range(start_idx, end_idx + 1):
-                dist = roadline.geometry.distance(Point(lane_points[idx]))
-                if not np.isfinite(dist):
-                    continue
-                if np.isnan(offsets[idx]) or dist < offsets[idx]:
-                    offsets[idx] = dist
-
+        valid = np.flatnonzero(np.isfinite(offsets))
+        if not valid.size:
+            return None, line_ids, segments
+        if valid.size < n_points:
+            # WOMD gaps are filled by sample index, even with uneven arc-length spacing.
+            offsets = np.interp(np.arange(n_points), valid, offsets[valid])
         return offsets, line_ids, segments
 
     def _build_lane_sides(
-        self, lane_feature, lane_subtype: str, map_: Map
+        self, lane_feature, lane_subtype: str, centerline: np.ndarray, index: _BoundaryIndex
     ) -> Tuple[LineString, LineString, dict, dict]:
         """Construct lane sides from the centerline and segmented boundary metadata."""
-        centerline = np.array(
-            [[point.x, point.y] for point in lane_feature.polyline], dtype=np.float64
-        )
-        if len(centerline) < 2:
-            return None, None, {"left": [], "right": []}, {"left": [], "right": []}
+        line_ids = {"left": [], "right": []}
+        segments = {"left": [], "right": []}
+        left_offsets = right_offsets = None
+        if lane_feature.left_boundaries or lane_feature.right_boundaries:
+            points = shapely.points(centerline)
+            cumulative_s = polyline.arc_lengths(centerline)
+            left_offsets, line_ids["left"], segments["left"] = self._estimate_side_offsets(
+                lane_feature.left_boundaries, points, cumulative_s, index
+            )
+            right_offsets, line_ids["right"], segments["right"] = self._estimate_side_offsets(
+                lane_feature.right_boundaries, points, cumulative_s, index
+            )
 
-        left_offsets, left_ids, left_segments = self._estimate_side_offsets(
-            lane_feature.left_boundaries, centerline, map_
-        )
-        right_offsets, right_ids, right_segments = self._estimate_side_offsets(
-            lane_feature.right_boundaries, centerline, map_
-        )
+        if left_offsets is None and right_offsets is None:
+            half_width = self._DEFAULT_LANE_WIDTH.get(lane_subtype, 3.6) / 2
+            left_offsets = right_offsets = np.full(len(centerline), half_width)
+        elif left_offsets is None:
+            left_offsets = right_offsets
+        elif right_offsets is None:
+            right_offsets = left_offsets
 
-        default_width = self._DEFAULT_LANE_WIDTH.get(lane_subtype, 3.6)
-        default_half_width = default_width / 2
-
-        if np.any(np.isfinite(left_offsets)):
-            left_offsets = self._interpolate_nan_values(left_offsets, default_half_width)
-        if np.any(np.isfinite(right_offsets)):
-            right_offsets = self._interpolate_nan_values(right_offsets, default_half_width)
-
-        if not np.any(np.isfinite(left_offsets)) and np.any(np.isfinite(right_offsets)):
-            left_offsets = right_offsets.copy()
-        if not np.any(np.isfinite(right_offsets)) and np.any(np.isfinite(left_offsets)):
-            right_offsets = left_offsets.copy()
-
-        left_fill = (
-            np.nanmedian(left_offsets) if np.any(np.isfinite(left_offsets)) else default_half_width
-        )
-        right_fill = (
-            np.nanmedian(right_offsets)
-            if np.any(np.isfinite(right_offsets))
-            else default_half_width
-        )
-
-        left_offsets = self._interpolate_nan_values(left_offsets, left_fill)
-        right_offsets = self._interpolate_nan_values(right_offsets, right_fill)
-
-        normals = self._compute_centerline_left_unit_normals(centerline)
+        normals = polyline.left_normals(centerline)
         left_side = centerline + normals * left_offsets[:, np.newaxis]
         right_side = centerline - normals * right_offsets[:, np.newaxis]
 
-        return (
-            LineString(left_side.tolist()),
-            LineString(right_side.tolist()),
-            {"left": left_ids, "right": right_ids},
-            {"left": left_segments, "right": right_segments},
-        )
+        return LineString(left_side), LineString(right_side), line_ids, segments
 
-    def _parse_map_features(self, map_feature, map_: Map):
+    def _parse_map_features(self, map_feature, map_: Map, index: _BoundaryIndex):
         if map_feature.HasField("lane"):
             lane_feature = map_feature.lane
             lane_subtype = self._LANE_TYPE_MAPPING[lane_feature.type]
-            left_side, right_side, line_ids, boundary_segments = self._build_lane_sides(
-                lane_feature, lane_subtype, map_
-            )
-
-            if left_side is None or right_side is None:
+            if len(lane_feature.polyline) < 2:
                 return
+            # Boundary segment indices refer to the original centerline samples.
+            centerline = np.array([(p.x, p.y) for p in lane_feature.polyline], dtype=np.float64)
+            left_side, right_side, line_ids, boundary_segments = self._build_lane_sides(
+                lane_feature, lane_subtype, centerline, index
+            )
 
             lane = Lane(
                 id_="%05d" % map_feature.id,
                 left_side=left_side,
                 right_side=right_side,
+                centerline=LineString(centerline),
                 line_ids=line_ids,
                 subtype=lane_subtype,
                 speed_limit=lane_feature.speed_limit_mph,
                 speed_limit_unit="mi/h",
                 custom_tags={
                     "interpolating": lane_feature.interpolating,
-                    "centerline": [[point.x, point.y] for point in lane_feature.polyline],
                     "boundary_segments": boundary_segments,
                 },
             )
@@ -623,69 +634,65 @@ class WOMDParser:
             lane_id = "%05d" % lane_state.lane
             regulatory_id = f"traffic_light_{lane_id}"
             state_name = self._TRAFFIC_SIGNAL_STATE_MAPPING.get(lane_state.state, "unknown")
-            stop_point = None
-            if lane_state.HasField("stop_point"):
-                stop_point = Point(lane_state.stop_point.x, lane_state.stop_point.y)
-
-            if regulatory_id not in map_.regulations:
+            regulation = map_.regulations.get(regulatory_id)
+            if regulation is None:
                 regulation = Regulatory(
                     id_=regulatory_id,
                     ways={lane_id: "refers"},
                     subtype="traffic_light",
-                    position=stop_point,
                     dynamic=True,
                     custom_tags={"states": [], "lane_id": lane_id},
                 )
                 map_.add_regulatory(regulation)
-            else:
-                regulation = map_.regulations[regulatory_id]
-                if regulation.position is None and stop_point is not None:
-                    regulation.position = stop_point
 
             state_record = {"time_ms": timestamp_ms, "state": state_name}
-            if stop_point is not None:
+            if lane_state.HasField("stop_point"):
+                stop_point = lane_state.stop_point
                 state_record["stop_point"] = [stop_point.x, stop_point.y]
+                if regulation.position is None:
+                    regulation.position = Point(stop_point.x, stop_point.y)
             regulation.custom_tags["states"].append(state_record)
 
-        return
-
     def parse_map(self, scenario_id=None, **kwargs) -> Map:
-        """This function parses the map from a single WOMD file.
+        """Parse one WOMD scenario into a map in local XY coordinates (metres).
+
+        Lane boundaries use the original centerline sample indices. Where segments
+        overlap, the closest boundary on that side determines the offset. Missing
+        samples are interpolated by index. A lane with only one measured side
+        mirrors its offsets, and a lane with neither uses its subtype's default width.
 
         Args:
-            scenario_id (str, optional): The id of the scenario to parse. If the scenario id is not given, the first scenario in the file will be parsed.
+            scenario_id (str or int, optional): Scenario ID or record index.
+                Defaults to the first scenario, also used for an unknown ID.
 
         Keyword Args:
             dataset (tfrecord.tfrecord_iterator, optional): The dataset to parse.
-            file (str, optional): The name of the trajectory file. The file is expected to be a tfrecord file (.tfrecord).
-            folder (str, optional): The path to the folder containing the tfrecord file.
+            file (str, optional): Name of the TFRecord file.
+            folder (str, optional): Directory containing the TFRecord file.
 
         Returns:
-            map_ (Map): A map object.
+            Map: The scenario map, or None for an empty dataset.
 
         Raises:
-            KeyError: Either dataset or file and folder should be given as keyword arguments.
+            KeyError: Neither a dataset nor a file and folder were provided.
         """
 
-        if isinstance(scenario_id, (int, np.integer)) and "file" in kwargs and "folder" in kwargs:
-            # O(1) fast path via the byte-offset index (mirrors parse_trajectory);
-            # the iterator path below scans the whole file to find the scenario.
-            scenario = self._scenario_by_index(int(scenario_id), kwargs["file"], kwargs["folder"])
-        else:
-            dataset = self._get_dataset(**kwargs)
-            scenario, _ = self._resolve_scenario_data(scenario_id, dataset)
+        scenario = self._resolve_scenario_data(scenario_id, **kwargs)
         if scenario is None:
             return None
 
         map_ = Map(name="womd_" + scenario.scenario_id)
-        for map_feature in scenario.map_features:
-            if map_feature.HasField("road_line") or map_feature.HasField("road_edge"):
-                self._parse_map_features(map_feature, map_)
-        for map_feature in scenario.map_features:
-            if not map_feature.HasField("road_line") and not map_feature.HasField("road_edge"):
-                self._parse_map_features(map_feature, map_)
-        for i, dynamic_map_state in enumerate(scenario.dynamic_map_states):
-            timestamp_ms = int(round(scenario.timestamps_seconds[i] * 1000))
-            self._parse_dynamic_map_features(dynamic_map_state, map_, timestamp_ms)
+        index = _BoundaryIndex(map_.roadlines)
+        with map_.batch_load():
+            # Lane segments can reference lines and edges later in the same record.
+            for map_feature in scenario.map_features:
+                if map_feature.HasField("road_line") or map_feature.HasField("road_edge"):
+                    self._parse_map_features(map_feature, map_, index)
+            for map_feature in scenario.map_features:
+                if not map_feature.HasField("road_line") and not map_feature.HasField("road_edge"):
+                    self._parse_map_features(map_feature, map_, index)
+            for i, dynamic_map_state in enumerate(scenario.dynamic_map_states):
+                timestamp_ms = int(round(scenario.timestamps_seconds[i] * 1000))
+                self._parse_dynamic_map_features(dynamic_map_state, map_, timestamp_ms)
 
         return map_

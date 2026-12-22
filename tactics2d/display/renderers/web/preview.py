@@ -12,6 +12,7 @@ import time
 import webbrowser
 from bisect import bisect_right
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -66,8 +67,7 @@ _DATASET_DIR_VARIANTS = {
     WOMD_DATASET: ("WOMD", "womd", "Waymo", "waymo_open_motion"),
 }
 
-# WOMD shards hold hundreds of scenarios; enumerating ids means decoding the
-# whole file, so only shards up to this size get per-scenario dropdown entries.
+# Limit both the shard size and the number of records decoded for the dropdown.
 # Bigger shards appear as one entry and preview their first scenario.
 _WOMD_ENUMERATE_MAX_BYTES = 32 * 1024 * 1024
 _WOMD_MAX_SCENARIOS_PER_SHARD = 50
@@ -551,13 +551,11 @@ def discover_womd_datasets() -> list[dict[str, Any]]:
 
                     from tactics2d.dataset_parser import WOMDParser
 
+                    records = tfrecord_lib.tfrecord_iterator(str(shard_path), compression_type=None)
                     scenario_ids = WOMDParser().get_scenario_ids(
-                        tfrecord_lib.tfrecord_iterator(str(shard_path), compression_type=None)
+                        islice(records, _WOMD_MAX_SCENARIOS_PER_SHARD)
                     )
-                    files.extend(
-                        f"{shard}/{scenario_id}"
-                        for scenario_id in scenario_ids[:_WOMD_MAX_SCENARIOS_PER_SHARD]
-                    )
+                    files.extend(f"{shard}/{scenario_id}" for scenario_id in scenario_ids)
                     continue
                 except Exception as error:
                     LOGGER.warning("Could not enumerate WOMD shard %s: %s", shard, error)
@@ -792,6 +790,7 @@ def _shift_map_origin(map_: Any) -> tuple[float, float]:
     """
 
     from shapely import affinity
+    from shapely.geometry.base import BaseGeometry
 
     boundary = map_.boundary
     origin_x = float(round(0.5 * (boundary[0] + boundary[1])))
@@ -800,6 +799,15 @@ def _shift_map_origin(map_: Any) -> tuple[float, float]:
     def shifted(geometry):
         return affinity.translate(geometry, xoff=-origin_x, yoff=-origin_y)
 
+    for node in map_.nodes.values():
+        node.x -= origin_x
+        node.y -= origin_y
+    for regulation in map_.regulations.values():
+        if isinstance(regulation.position, BaseGeometry):
+            regulation.position = shifted(regulation.position)
+        geometry = (regulation.custom_tags or {}).get("geometry")
+        if isinstance(geometry, BaseGeometry):
+            regulation.custom_tags = {**regulation.custom_tags, "geometry": shifted(geometry)}
     for roadline in map_.roadlines.values():
         if roadline.geometry is not None:
             roadline.geometry = shifted(roadline.geometry)
@@ -808,6 +816,8 @@ def _shift_map_origin(map_: Any) -> tuple[float, float]:
             geometry = getattr(lane, attr, None)
             if geometry is not None:
                 setattr(lane, attr, shifted(geometry))
+        center = lane.explicit_centerline
+        lane.set_centerline(shifted(center) if center is not None else None)
     for area in map_.areas.values():
         if area.geometry is not None:
             area.geometry = shifted(area.geometry)
@@ -820,16 +830,18 @@ def _shift_map_origin(map_: Any) -> tuple[float, float]:
 
     # Keep the cached boundary consistent so later readers (e.g. a camera
     # constructed without an explicit perception range) see local coordinates.
-    map_._boundary = (
-        boundary[0] - origin_x,
-        boundary[1] - origin_x,
-        boundary[2] - origin_y,
-        boundary[3] - origin_y,
+    map_.set_boundary(
+        (
+            boundary[0] - origin_x,
+            boundary[1] - origin_x,
+            boundary[2] - origin_y,
+            boundary[3] - origin_y,
+        )
     )
 
     # Re-sync the spatial index so broad-phase queries (e.g. the BEV camera
     # prefilter) see the translated geometry, not the original UTM coordinates.
-    for elements in (map_.roadlines, map_.lanes, map_.areas, map_.junctions):
+    for elements in (map_.nodes, map_.roadlines, map_.lanes, map_.areas, map_.junctions):
         for element in elements.values():
             map_._add_element_to_spatial_index(element.id_, element)
 
