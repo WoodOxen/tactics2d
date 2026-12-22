@@ -4,12 +4,13 @@
 """Build lane-level routing graphs from map data."""
 
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 from scipy.sparse import csr_matrix, lil_matrix
 
 from tactics2d.map.element import Map
+from tactics2d.map.query import SemanticMapQuery
 
 from .cost_builder import RoutingCostFunction, build_cost_function
 
@@ -17,12 +18,21 @@ _MAX_GAP_SCAN_LANES = 2000
 
 
 def geometric_successor_links(
-    map_: Map, max_gap: float = 2.5, max_heading_diff_deg: float = 45.0
-) -> List[Tuple[object, object]]:
-    """Return lane successor links implied by endpoint geometry."""
+    map_: Map,
+    max_gap: float = 2.5,
+    max_heading_diff_deg: float = 45.0,
+    *,
+    lane_ids: Optional[Iterable[Union[str, int]]] = None,
+) -> List[Tuple[Union[str, int], Union[str, int]]]:
+    """Infer links among selected lanes without overriding explicit network topology."""
 
     valid = []
-    for lane_id, lane in map_.lanes.items():
+    if lane_ids is None:
+        lane_ids = map_.lanes
+    for lane_id in lane_ids:
+        lane = map_.lanes[lane_id]
+        if (lane.custom_tags or {}).get("explicit_topology"):
+            continue
         centerline = lane.centerline()
         if centerline is None or len(centerline.coords) < 2:
             continue
@@ -73,16 +83,16 @@ def augment_lane_successors(
 class RoutingGraph:
     """A lightweight directed routing graph."""
 
-    lane_ids: List[str]
-    lane_id_to_index: Dict[str, int]
-    index_to_lane_id: Dict[int, str]
+    lane_ids: List[Union[str, int]]
+    lane_id_to_index: Dict[Union[str, int], int]
+    index_to_lane_id: Dict[int, Union[str, int]]
     adjacency: Dict[int, List[Tuple[int, float, str]]]
     edge_relations: Dict[Tuple[int, int], str]
     csr_graph: csr_matrix
 
 
 class GraphBuilder:
-    """Convert map lanes into a routing graph."""
+    """Build a routing graph for the requested participant, or all lanes by default."""
 
     def __init__(
         self,
@@ -94,7 +104,9 @@ class GraphBuilder:
         close_gaps: bool = False,
         max_gap: float = 2.5,
         max_heading_diff_deg: float = 45.0,
+        participant: Optional[str] = None,
     ):
+        self.participant = participant
         self.include_neighbors = include_neighbors
         self.lane_change_penalty = lane_change_penalty
         self.cost_mode = cost_mode
@@ -117,7 +129,8 @@ class GraphBuilder:
             )
 
     def build(self, map_: Map) -> RoutingGraph:
-        lane_ids = sorted(map_.lanes.keys())
+        query = SemanticMapQuery(map_)
+        lane_ids = sorted(query.passable_lane_ids(self.participant))
         lane_id_to_index = {lane_id: idx for idx, lane_id in enumerate(lane_ids)}
         index_to_lane_id = {idx: lane_id for lane_id, idx in lane_id_to_index.items()}
         adjacency: Dict[int, List[Tuple[int, float, str]]] = {
@@ -125,52 +138,31 @@ class GraphBuilder:
         }
         edge_relations: Dict[Tuple[int, int], str] = {}
 
+        def add_edge(src_id, dst_id, relation):
+            src_idx = lane_id_to_index[src_id]
+            dst_idx = lane_id_to_index[dst_id]
+            cost = self.cost_fn(map_, map_.lanes[src_id], map_.lanes[dst_id], relation)
+            adjacency[src_idx].append((dst_idx, cost, relation))
+            edge_relations[src_idx, dst_idx] = relation
+
         if self.close_gaps:
-            for src_id, dst_id in self._geometric_successors(map_):
-                src_idx = lane_id_to_index[src_id]
-                dst_idx = lane_id_to_index[dst_id]
-                if any(neighbor == dst_idx for neighbor, _, _ in adjacency[src_idx]):
-                    continue
-                cost = self.cost_fn(map_, map_.lanes[src_id], map_.lanes[dst_id], "successor")
-                adjacency[src_idx].append((dst_idx, cost, "successor"))
-                edge_relations[(src_idx, dst_idx)] = "successor"
+            for src_id, dst_id in geometric_successor_links(
+                map_, self.max_gap, self.max_heading_diff_deg, lane_ids=lane_ids
+            ):
+                # A lateral neighbor must still pass the lane-change check.
+                source = map_.lanes[src_id]
+                if dst_id not in source.left_neighbors and dst_id not in source.right_neighbors:
+                    add_edge(src_id, dst_id, "successor")
 
-        for lane_id, lane in map_.lanes.items():
-            src_idx = lane_id_to_index[lane_id]
-
-            for successor_id in lane.successors:
-                if successor_id not in lane_id_to_index:
-                    continue
-                successor_lane = map_.lanes[successor_id]
-                cost = self.cost_fn(map_, lane, successor_lane, "successor")
-                dst_idx = lane_id_to_index[successor_id]
-                adjacency[src_idx].append((dst_idx, cost, "successor"))
-                edge_relations[(src_idx, dst_idx)] = "successor"
+        for lane_id in lane_ids:
+            for successor_id in query.get_passable_successors(lane_id, self.participant):
+                add_edge(lane_id, successor_id, "successor")
 
             if not self.include_neighbors:
                 continue
-
-            for neighbor_id in lane.left_neighbors:
-                if neighbor_id not in lane_id_to_index:
-                    continue
-                if not self._is_lane_change_allowed(map_, lane, "left"):
-                    continue
-                neighbor_lane = map_.lanes[neighbor_id]
-                cost = self.cost_fn(map_, lane, neighbor_lane, "neighbor")
-                dst_idx = lane_id_to_index[neighbor_id]
-                adjacency[src_idx].append((dst_idx, cost, "neighbor"))
-                edge_relations[(src_idx, dst_idx)] = "neighbor"
-
-            for neighbor_id in lane.right_neighbors:
-                if neighbor_id not in lane_id_to_index:
-                    continue
-                if not self._is_lane_change_allowed(map_, lane, "right"):
-                    continue
-                neighbor_lane = map_.lanes[neighbor_id]
-                cost = self.cost_fn(map_, lane, neighbor_lane, "neighbor")
-                dst_idx = lane_id_to_index[neighbor_id]
-                adjacency[src_idx].append((dst_idx, cost, "neighbor"))
-                edge_relations[(src_idx, dst_idx)] = "neighbor"
+            for side in ("left", "right"):
+                for neighbor_id in query.get_passable_neighbors(lane_id, side, self.participant):
+                    add_edge(lane_id, neighbor_id, "neighbor")
 
         csr_graph = self._to_csr_matrix(len(lane_ids), adjacency)
 
@@ -194,49 +186,3 @@ class GraphBuilder:
                 matrix[src_idx, dst_idx] = cost
 
         return csr_matrix(matrix)
-
-    def _geometric_successors(self, map_: Map):
-        """Return gap-closed successor links for the routing graph."""
-        return geometric_successor_links(map_, self.max_gap, self.max_heading_diff_deg)
-
-    @staticmethod
-    def _iter_boundary_roadlines(
-        map_: Map, lane, side: str
-    ) -> Optional[Iterable[Tuple[str, Tuple[bool, bool]]]]:
-        line_ids = getattr(lane, "line_ids", None)
-        if not isinstance(line_ids, dict):
-            return None
-
-        boundary_ids = line_ids.get(side, [])
-        if not boundary_ids:
-            return None
-
-        roadlines = []
-        for line_id in boundary_ids:
-            roadline = map_.roadlines.get(line_id)
-            if roadline is None:
-                return None
-            roadlines.append((line_id, roadline.lane_change))
-
-        return roadlines
-
-    def _is_lane_change_allowed(self, map_: Map, lane, side: str) -> bool:
-        """Return whether a lane's side can be used as a routing lane-change edge.
-
-        The current policy is intentionally conservative: if a boundary is
-        represented by multiple roadline segments, all of them must allow the
-        relevant crossing direction before the neighbor edge is admitted into the
-        routing graph.
-        """
-
-        roadlines = self._iter_boundary_roadlines(map_, lane, side)
-        if roadlines is None:
-            return True
-
-        direction_index = 1 if side == "left" else 0
-        return all(
-            isinstance(lane_change, tuple)
-            and len(lane_change) == 2
-            and bool(lane_change[direction_index])
-            for _, lane_change in roadlines
-        )

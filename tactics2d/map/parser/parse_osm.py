@@ -9,8 +9,11 @@ import logging
 import math
 
 import defusedxml.ElementTree as ET
+import numpy as np
 from pyproj import Proj
-from shapely.geometry import LineString, Polygon
+from shapely import get_point, line_merge
+from shapely.coords import CoordinateSequence
+from shapely.geometry import LineString, MultiLineString, Polygon
 
 from tactics2d.map.element import Area, Lane, Map, Node, Regulatory, RoadLine
 
@@ -225,31 +228,27 @@ class OSMParser:
                         tags["speed_limit"] = float(tag.attrib["v"])
                     except (ValueError, TypeError):
                         logging.warning("Invalid speed_limit value: %s", tag.attrib["v"])
+                elif tag.attrib["k"] == "inferred_participants":
+                    participants = tag.attrib["v"].replace(";", ",").split(",")
+                    tags["inferred_participants"] = [p.strip() for p in participants if p.strip()]
                 else:
                     tags[tag.attrib["k"]] = tag.attrib["v"]
 
             elif tag.attrib["k"] in bool_tags:
                 tags["custom_tags"][tag.attrib["k"]] = tag.attrib["v"] == "yes"
 
-            elif "lane_change" in tag.attrib["k"]:
-                if "lane_change" in tags["custom_tags"]:
-                    raise SyntaxError("Conflict tags on lane changing property.")
-                else:
-                    if tag.attrib["k"] == "lane_change":
-                        tags["custom_tags"]["lane_change"] = (
-                            (True, True) if tag.attrib["v"] == "yes" else (False, False)
-                        )
-                    elif tag.attrib["k"] == "lane_change:left":
-                        tags["custom_tags"]["lane_change"] = (
-                            (True, False) if tag.attrib["v"] == "yes" else (False, False)
-                        )
-                    elif tag.attrib["k"] == "lane_change:right":
-                        tags["custom_tags"]["lane_change"] = (
-                            (False, True) if tag.attrib["v"] == "yes" else (False, False)
-                        )
-
             else:
                 tags["custom_tags"][tag.attrib["k"]] = tag.attrib["v"]
+
+        # Lanelet2 names the destination side. RoadLine stores (to right, to left).
+        custom = tags["custom_tags"]
+        left = custom.pop("lane_change:left", None)
+        right = custom.pop("lane_change:right", None)
+        if "lane_change" in custom:
+            allowed = custom["lane_change"] == "yes"
+            custom["lane_change"] = (allowed, allowed)
+        elif left is not None or right is not None:
+            custom["lane_change"] = (right == "yes", left == "yes")
 
         return tags
 
@@ -324,86 +323,43 @@ class OSMParser:
 
         return Area(area_id, polygon, line_ids, set(regulatory_ids), **area_tags)
 
-    def _parse_bounds_no_proj(self, xml_node: ET.Element) -> tuple:
-        """Parse the map boundary without coordinate projection.
+    @staticmethod
+    def _load_nodes(xml_root: ET.Element, map_: Map, projector: Proj | None, origin: tuple | None):
+        """Project active nodes and the declared map extent to the same local metres."""
+        nodes = [node for node in xml_root.findall("node") if node.get("action") != "delete"]
+        bounds = xml_root.find("bounds")
+        keys = ("minlon", "maxlon", "minlat", "maxlat")
+        has_bounds = bounds is not None and all(key in bounds.attrib for key in keys)
+        if not nodes and not has_bounds:
+            return
 
-        Args:
-            xml_node (ET.Element): The XML node of the boundary.
+        count = len(nodes)
+        lon = np.empty(count + (4 if has_bounds else 0))
+        lat = np.empty_like(lon)
+        for i, node in enumerate(nodes):
+            lon[i] = node.attrib["lon"]
+            lat[i] = node.attrib["lat"]
+        if has_bounds:
+            # Projection can place extrema on either diagonal of the rectangle.
+            west, east, south, north = (float(bounds.attrib[key]) for key in keys)
+            lon[count:] = west, west, east, east
+            lat[count:] = south, north, south, north
 
-        Returns:
-            tuple: The boundary expressed as (min_lon, max_lon, min_lat, max_lat),
-                or None if any boundary value is missing.
-        """
-        min_lon = float(xml_node.get("minlon"))
-        max_lon = float(xml_node.get("maxlon"))
-        min_lat = float(xml_node.get("minlat"))
-        max_lat = float(xml_node.get("maxlat"))
+        if origin is None:
+            # Use the first active node, or the southwest corner for bounds-only files.
+            x = (lon - lon[0]) * 111320.0 * math.cos(math.radians(lat[0]))
+            y = (lat - lat[0]) * 110540.0
+        else:
+            x, y = projector(lon, lat)
+            x -= origin[0]
+            y -= origin[1]
 
-        if None not in [min_lon, max_lon, min_lat, max_lat]:
-            return (min_lon, max_lon, min_lat, max_lat)
+        if has_bounds:
+            bx, by = x[count:], y[count:]
+            map_.set_boundary((bx.min(), bx.max(), by.min(), by.max()))
 
-        return None
-
-    def _parse_bounds(self, xml_node: ET.Element, projector: Proj, origin: tuple) -> tuple:
-        """Parse the map boundary with coordinate projection.
-
-        Args:
-            xml_node (ET.Element): The XML node of the boundary.
-            projector (Proj): The projection rule of the map.
-            origin (tuple): The origin of the GPS coordinates.
-
-        Returns:
-            tuple: The boundary expressed as (min_x, max_x, min_y, max_y) in metres,
-                or None if any boundary value is missing.
-        """
-        min_lon = float(xml_node.get("minlon"))
-        max_lon = float(xml_node.get("maxlon"))
-        min_lat = float(xml_node.get("minlat"))
-        max_lat = float(xml_node.get("maxlat"))
-
-        if None not in [min_lat, max_lat, min_lon, max_lon]:
-            min_x, min_y = projector(min_lon, min_lat)
-            max_x, max_y = projector(max_lon, max_lat)
-            return (min_x - origin[0], max_x - origin[0], min_y - origin[1], max_y - origin[1])
-
-        return None
-
-    def _parse_nodes_no_proj(self, xml_node: ET.Element, lat0: float, lon0: float) -> Node:
-        """Parse a node using equirectangular projection from the given origin.
-
-        Converts geographic coordinates (lon, lat) to local metric coordinates
-        (x, y) in metres using a simple equirectangular approximation.
-
-        Args:
-            xml_node (ET.Element): The XML node of the node.
-            lat0 (float): Origin latitude in degrees.
-            lon0 (float): Origin longitude in degrees.
-
-        Returns:
-            Node: A node with x-y coordinates in metres.
-        """
-        node_id = int(xml_node.attrib["id"])
-        lon = float(xml_node.attrib["lon"])
-        lat = float(xml_node.attrib["lat"])
-        x = (lon - lon0) * 111320.0 * math.cos(math.radians(lat0))
-        y = (lat - lat0) * 110540.0
-        return Node(id_=node_id, x=x, y=y)
-
-    def _parse_nodes(self, xml_node: ET.Element, projector: Proj, origin: tuple) -> Node:
-        """Parse a node with coordinate projection.
-
-        Args:
-            xml_node (ET.Element): The XML node of the node.
-            projector (Proj): The projection rule of the map.
-            origin (tuple): The origin of the GPS coordinates.
-
-        Returns:
-            Node: A node with projected x-y coordinates in metres.
-        """
-        node_id = int(xml_node.attrib["id"])
-        x, y = projector(xml_node.attrib["lon"], xml_node.attrib["lat"])
-
-        return Node(id_=node_id, x=x - origin[0], y=y - origin[1])
+        for node, x_m, y_m in zip(nodes, x[:count].tolist(), y[:count].tolist()):
+            map_.add_node(Node(int(node.attrib["id"]), x_m, y_m))
 
     def _parse_way(self, xml_node: ET.Element, map_: Map) -> Area | RoadLine:
         """Parse an OSM way element as either an Area or a RoadLine.
@@ -422,7 +378,8 @@ class OSMParser:
 
         for node in xml_node.findall("nd"):
             node_id = int(node.attrib["ref"])
-            point_list.append(map_.nodes[node_id].location)
+            ref = map_.nodes[node_id]
+            point_list.append((ref.x, ref.y))
             point_ids.append(node_id)
 
         tags = self._get_tags(xml_node)
@@ -524,17 +481,66 @@ class OSMParser:
 
         for node in xml_node.findall("nd"):
             node_id = int(node.attrib["ref"])
-            if node_id not in map_.nodes:
+            ref = map_.nodes.get(node_id)
+            if ref is None:
                 logging.warning("Way %s references missing node %s; skipped it.", line_id, node_id)
                 continue
-            point_list.append(map_.nodes[node_id].location)
+            point_list.append((ref.x, ref.y))
         if len(point_list) < 2:
             raise SyntaxError(f"Way {line_id} has fewer than 2 resolvable nodes.")
         linestring = LineString(point_list)
 
         tags = self._get_lanelet2_tags(xml_node)
+        roadline = RoadLine(id_=line_id, geometry=linestring, **tags)
+        # Lanelet2 explicitly permits overriding the painted marking's default.
+        if "lane_change" in roadline.custom_tags:
+            roadline.lane_change = roadline.custom_tags["lane_change"]
+        elif roadline.type_ not in {"line_thin", "line_thick"} or roadline.subtype not in {
+            "dashed",
+            "dashed_dashed",
+            "dashed_solid",
+            "solid_dashed",
+        }:
+            roadline.lane_change = (False, False)
+        return roadline
 
-        return RoadLine(id_=line_id, geometry=linestring, **tags)
+    def _lanelet_boundary(
+        self, map_: Map, lane_id: int, side: str, way_ids: list[int]
+    ) -> LineString:
+        """Reuse a single way or join multiple ways by their endpoints."""
+        if len(way_ids) == 1:
+            return map_.roadlines[way_ids[0]].geometry
+        segments = [map_.roadlines[way_id].geometry.coords for way_id in way_ids]
+        points = self._stitch_polylines(segments, lane_id)
+        if len(points) < 2:
+            raise SyntaxError(f"Lane {lane_id} has no usable {side} boundary.")
+        return LineString(points)
+
+    @staticmethod
+    def _direction(coords: CoordinateSequence) -> tuple[float, float]:
+        start, end = coords[0], coords[-1]
+        return end[0] - start[0], end[1] - start[1]
+
+    def _lanelet_centerline(
+        self, map_: Map, lane_id: int, way_ids: list[int], direction: tuple[float, float]
+    ) -> LineString | None:
+        """Align optional centerline ways with travel without bridging missing segments."""
+        if not way_ids:
+            return None
+        lines = []
+        for way_id in way_ids:
+            way = map_.roadlines.get(way_id)
+            if way is None:
+                logging.warning("Lane %s references missing centerline way %s.", lane_id, way_id)
+                return None
+            lines.append(way.geometry)
+
+        line = lines[0] if len(lines) == 1 else line_merge(MultiLineString(lines))
+        if not isinstance(line, LineString) or not line.is_valid or not line.is_simple:
+            logging.warning("Lane %s has a disconnected or invalid centerline.", lane_id)
+            return None
+        dx, dy = self._direction(line.coords)
+        return line.reverse() if dx * direction[0] + dy * direction[1] < 0 else line
 
     def _parse_lane_lanelet2(self, xml_node: ET.Element, map_: Map) -> Lane:
         """Parse a Lanelet2 lane from an XML relation node.
@@ -548,6 +554,7 @@ class OSMParser:
         """
         lane_id = self._mapped_relation_id(int(xml_node.attrib["id"]))
         line_ids = dict(left=[], right=[])
+        centerline_ids = []
         regulatory_ids = []
 
         for member in xml_node.findall("member"):
@@ -556,50 +563,70 @@ class OSMParser:
                 line_ids["left"].append(self._mapped_way_id(member_id))
             elif member.attrib["role"] == "right":
                 line_ids["right"].append(self._mapped_way_id(member_id))
+            elif member.attrib["role"] == "centerline" and member.get("type") == "way":
+                centerline_ids.append(self._mapped_way_id(member_id))
             elif member.attrib["role"] == "regulatory_element":
                 regulatory_ids.append(self._mapped_relation_id(member_id))
 
-        point_list = {}
-        for side in ["left", "right"]:
-            segments = [list(map_.roadlines[line_id].geometry.coords) for line_id in line_ids[side]]
-            point_list[side] = self._stitch_polylines(segments, lane_id)
-            if len(point_list[side]) < 2:
-                raise SyntaxError(f"Lane {lane_id} has no usable {side} boundary.")
-
-        left_side = LineString(point_list["left"])
-        right_side = LineString(point_list["right"])
-
+        left_side = self._lanelet_boundary(map_, lane_id, "left", line_ids["left"])
+        right_side = self._lanelet_boundary(map_, lane_id, "right", line_ids["right"])
+        right_coords = right_side.coords
+        distance = left_side.hausdorff_distance(right_side)
         left_parallel = left_side.parallel_offset(0.1, "left")
-        if left_side.hausdorff_distance(right_side) > left_parallel.hausdorff_distance(right_side):
-            point_list["left"].reverse()
-            left_side = LineString(point_list["left"])
-        right_parallel = right_side.parallel_offset(0.1, "right")
-        if right_side.hausdorff_distance(left_side) > right_parallel.hausdorff_distance(left_side):
-            point_list["right"].reverse()
-            right_side = LineString(point_list["right"])
+        # Either offset endpoint gives a lower bound on its Hausdorff distance.
+        # For short lines a full comparison is cheaper than probing the endpoints.
+        offset_farther = (
+            len(right_coords) >= 32
+            and max(right_side.distance(get_point(left_parallel, [0, -1]))) > distance + 1e-8
+        )
+        if not offset_farther and distance > left_parallel.hausdorff_distance(right_side):
+            left_side = left_side.reverse()
 
-        # Robust orientation: the two sides of a lane must be parallel (both
-        # follow the lane direction; Lanelet2 convention: the left boundary
-        # defines the direction). The parallel_offset/hausdorff heuristic above
-        # is unreliable when the sides are antiparallel, so enforce consistency
-        # directly on the first/last-node direction vectors.
-        v_lx = point_list["left"][-1][0] - point_list["left"][0][0]
-        v_ly = point_list["left"][-1][1] - point_list["left"][0][1]
-        v_rx = point_list["right"][-1][0] - point_list["right"][0][0]
-        v_ry = point_list["right"][-1][1] - point_list["right"][0][1]
-        if v_lx * v_rx + v_ly * v_ry < 0.0:
-            point_list["right"].reverse()
-            right_side = LineString(point_list["right"])
+        # The oriented left side defines travel. Only a zero dot product leaves
+        # the right side ambiguous, in which case the offset comparison decides.
+        v_lx, v_ly = self._direction(left_side.coords)
+        v_rx, v_ry = self._direction(right_coords)
+        dot = v_lx * v_rx + v_ly * v_ry
+        reverse_right = dot < 0
+        if dot == 0:
+            right_parallel = right_side.parallel_offset(0.1, "right")
+            reverse_right = distance > right_parallel.hausdorff_distance(left_side)
+        if reverse_right:
+            right_side = right_side.reverse()
 
         if left_side.crosses(right_side):
             logging.warning("The sides of lane %d is intersected.", lane_id)
 
         lane_tags = self._get_lanelet2_tags(xml_node)
+        # A text tag with this name is not a geometry-bearing relation member.
+        custom = lane_tags["custom_tags"]
+        if "centerline" in custom:
+            custom["osm_tags"] = {"centerline": custom.pop("centerline")}
+        # The same way can be used in opposite directions by different lanelets.
+        reversed_ids = []
+        for side, boundary in (("left", left_side), ("right", right_side)):
+            points = None
+            for line_id in line_ids[side]:
+                line = map_.roadlines[line_id]
+                if line.lane_change[0] == line.lane_change[1]:
+                    continue
+                coords = line.geometry.coords
+                if len(line_ids[side]) == 1:
+                    reversed_way = boundary.coords[0] != coords[0]
+                else:
+                    if points is None:
+                        points = list(boundary.coords)
+                    reversed_way = points.index(coords[0]) > points.index(coords[-1])
+                if reversed_way:
+                    reversed_ids.append(line_id)
+        if reversed_ids:
+            lane_tags["custom_tags"]["reversed_roadline_ids"] = reversed_ids
 
         return Lane(
             id_=lane_id,
             left_side=left_side,
             right_side=right_side,
+            centerline=self._lanelet_centerline(map_, lane_id, centerline_ids, (v_lx, v_ly)),
             line_ids=line_ids,
             regulatory_ids=set(regulatory_ids),
             **lane_tags,
@@ -685,6 +712,9 @@ class OSMParser:
     def parse(self, file_path: str, configs: dict = None) -> Map:
         """Parse an OpenStreetMap file into a Tactics2D Map.
 
+        In Lanelet2 mode, build lane connections and adjacency from the aligned
+        boundaries after all lanelet relations have been loaded.
+
         Args:
             file_path (str): The absolute path of the `.osm` file.
             configs (dict): Optional configuration dictionary with keys:
@@ -710,8 +740,7 @@ class OSMParser:
         projector = Proj(**project_rule) if project_rule else None
         to_project = None not in [projector, gps_origin]
 
-        if to_project:
-            origin = projector(*gps_origin)
+        origin = projector(*gps_origin) if to_project else None
 
         if configs is None:
             map_ = Map()
@@ -722,29 +751,12 @@ class OSMParser:
                 country=configs.get("country"),
             )
 
-        node_boundary = xml_root.find("bounds")
-        if node_boundary is not None:
-            map_.set_boundary(
-                self._parse_bounds(node_boundary, projector, origin)
-                if to_project
-                else self._parse_bounds_no_proj(node_boundary)
-            )
+        with map_.batch_load():
+            self._load_elements(xml_root, map_, projector, origin)
+        return map_
 
-        if to_project:
-            for xml_node in xml_root.findall("node"):
-                if xml_node.get("action") == "delete":
-                    continue
-                map_.add_node(self._parse_nodes(xml_node, projector, origin))
-        else:
-            all_nodes = [n for n in xml_root.findall("node") if n.get("action") != "delete"]
-            if all_nodes:
-                lat0 = float(all_nodes[0].attrib["lat"])
-                lon0 = float(all_nodes[0].attrib["lon"])
-            else:
-                lat0, lon0 = 0.0, 0.0
-
-            for xml_node in all_nodes:
-                map_.add_node(self._parse_nodes_no_proj(xml_node, lat0, lon0))
+    def _load_elements(self, xml_root, map_: Map, projector: Proj | None, origin: tuple | None):
+        self._load_nodes(xml_root, map_, projector, origin)
 
         # A single malformed element (missing node reference, empty member
         # list, degenerate geometry) degrades to a warning instead of
@@ -786,6 +798,8 @@ class OSMParser:
                                 "Skipping relation %s: %s", xml_node.attrib.get("id"), error
                             )
 
+            map_.build_lane_topology()
+
         else:
             for xml_node in xml_root.findall("way"):
                 if xml_node.get("action") == "delete":
@@ -816,5 +830,3 @@ class OSMParser:
                     map_.add_area(road_element)
                 elif isinstance(road_element, Regulatory):
                     map_.add_regulatory(road_element)
-
-        return map_

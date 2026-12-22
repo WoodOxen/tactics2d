@@ -14,6 +14,63 @@ from shapely.geometry import GeometryCollection, LineString, MultiPoint, Point, 
 from tactics2d.geometry import frenet
 from tactics2d.map.element import Map, Regulatory
 
+_MOTOR_LANES = {
+    "lane",
+    "road",
+    "driving",
+    "bidirectional",
+    "highway",
+    "entry",
+    "exit",
+    "onramp",
+    "offramp",
+    "connectingramp",
+    "sliplane",
+    "play_street",
+}
+_LANE_ACCESS = {
+    "car": _MOTOR_LANES,
+    "bus": _MOTOR_LANES | {"bus", "bus_lane"},
+    "emergency": _MOTOR_LANES | {"bus", "bus_lane", "emergency_lane"},
+    "bicycle": {
+        "lane",
+        "road",
+        "driving",
+        "bidirectional",
+        "exit",
+        "play_street",
+        "bicycle_lane",
+        "biking",
+        "shared_walkway",
+    },
+    "pedestrian": {
+        "exit",
+        "play_street",
+        "walkway",
+        "walking",
+        "sidewalk",
+        "shared_walkway",
+        "crosswalk",
+        "stairs",
+    },
+}
+
+# Lanelet2 participant names and OSM access keys, most specific first.
+_PARTICIPANT_NAMES = {
+    "car": ("vehicle:car", "car", "vehicle"),
+    "bus": ("vehicle:bus", "bus", "vehicle"),
+    "emergency": ("vehicle:emergency", "emergency", "vehicle"),
+    "bicycle": ("bicycle", "cyclist"),
+    "pedestrian": ("pedestrian",),
+}
+_ACCESS_KEYS = {
+    "car": ("motorcar", "motor_vehicle", "vehicle", "access"),
+    "bus": ("bus", "psv", "motor_vehicle", "vehicle", "access"),
+    "emergency": ("emergency", "motor_vehicle", "vehicle", "access"),
+    "bicycle": ("bicycle", "vehicle", "access"),
+    "pedestrian": ("foot", "access"),
+}
+
 
 @dataclass(frozen=True)
 class StopTarget:
@@ -48,32 +105,145 @@ class LaneConflict:
     source: str = "geometry"
 
 
+def _covers_s(segment: dict, s: float) -> bool:
+    """Check a local lane interval, allowing either endpoint to be exclusive."""
+    start = float(segment.get("start_s", -np.inf))
+    end = float(segment.get("end_s", np.inf))
+    return start <= s <= end and s != segment.get("exclusive_s")
+
+
 class SemanticMapQuery:
     """High-level map semantics inferred from lanes, junctions, and geometry."""
 
     def __init__(self, map_: Map):
         self.map = map_
 
-    def get_reference_path(
-        self, lane_id: str, route_lane_ids: Sequence[str] | None = None, lookahead_lanes: int = 3
-    ) -> ReferencePath | None:
-        """Build a reference path by concatenating lane centerlines."""
+    def can_pass(
+        self, lane_id: str | int, participant: str | None = None, *, s: float | None = None
+    ) -> bool:
+        """Check lane access for a car, bus, emergency vehicle, bicycle or pedestrian.
 
-        if lane_id not in self.map.lanes:
+        Explicit participant and access tags take precedence over the lane's
+        inferred participants and subtype. With a distance `s` in metres along
+        the lane's travel direction, check access at that position. Otherwise
+        require access throughout the lane. With no participant, only require
+        the lane to exist. This query does not change the map's topology.
+        """
+        if participant is not None and participant not in _LANE_ACCESS:
+            raise ValueError(f"Unknown routing participant {participant!r}.")
+        lane = self.map.lanes.get(lane_id)
+        if lane is None:
+            return False
+        if participant is None:
+            return True
+
+        tags = lane.custom_tags or {}
+        names = _PARTICIPANT_NAMES[participant]
+        # Lanelet2 participant tags replace the default set of permitted users.
+        if any(key.startswith("participant:") for key in tags):
+            for name in names:
+                key = f"participant:{name}"
+                if key in tags:
+                    return tags[key] in ("yes", True)
+            return False
+        for key in _ACCESS_KEYS[participant]:
+            if key in tags:
+                return tags[key] in ("yes", "designated", "permissive", True)
+        if "access_segments" in tags:
+            rules = [
+                segment["participants"]
+                for segment in tags["access_segments"]
+                if s is None or _covers_s(segment, s)
+            ]
+            if any(rule is not None and participant not in rule for rule in rules):
+                return False
+            # An unregulated interval still requires the default lane access.
+            if rules and None not in rules:
+                return True
+        if lane.inferred_participants is not None:
+            return any(name in lane.inferred_participants for name in names)
+        if lane.subtype is None:
+            return True
+        if lane.subtype == "lane_connector":
+            # Untagged connectors inherit access from their mapped approach and exit.
+            return all(
+                self.can_pass(other, participant)
+                for other in lane.predecessors | lane.successors
+                if other in self.map.lanes and self.map.lanes[other].subtype != "lane_connector"
+            )
+        return lane.subtype.lower() in _LANE_ACCESS[participant]
+
+    def passable_lane_ids(self, participant: str | None = None) -> set[str | int]:
+        """Return lane IDs eligible for matching or routing on the current map."""
+        return {lane_id for lane_id in self.map.lanes if self.can_pass(lane_id, participant)}
+
+    def get_passable_successors(
+        self, lane_id: str | int, participant: str | None = None
+    ) -> set[str | int]:
+        """Check both lanes and any restriction on the connecting movement."""
+        if not self.can_pass(lane_id, participant):
+            return set()
+        lane = self.map.lanes[lane_id]
+        permissions = (lane.custom_tags or {}).get("successor_participants", {})
+        return {
+            target
+            for target in lane.successors
+            if self.can_pass(target, participant)
+            and (
+                participant is None
+                or target not in permissions
+                or participant in permissions[target]
+            )
+        }
+
+    def get_passable_route(
+        self,
+        lane_id: str | int,
+        route_lane_ids: Iterable[str | int],
+        participant: str | None = None,
+    ) -> list[str | int]:
+        """Follow a longitudinal route hint from the current lane up to its first gap.
+
+        The hint may include the current lane. A lane change requires a separate
+        maneuver, so a parallel centerline cannot extend the forward path.
+        """
+        if not self.can_pass(lane_id, participant):
+            return []
+        route = [lane_id]
+        for target in route_lane_ids:
+            if target == route[-1]:
+                continue
+            if target not in self.get_passable_successors(route[-1], participant):
+                break
+            route.append(target)
+        return route
+
+    def get_reference_path(
+        self,
+        lane_id: str | int,
+        route_lane_ids: Sequence[str | int] | None = None,
+        lookahead_lanes: int = 3,
+        *,
+        participant: str | None = None,
+    ) -> frenet.ReferencePath | None:
+        """Concatenate lane centerlines, optionally enforcing access and continuity.
+
+        With a participant, an inaccessible starting lane returns None. An
+        explicit route stops before the first missing or forbidden transition.
+        """
+        if not self.can_pass(lane_id, participant):
             return None
 
         if route_lane_ids is None:
             lane_ids = [lane_id]
-            current_lane_id = lane_id
             while len(lane_ids) < max(1, lookahead_lanes):
-                current_lane = self.map.lanes.get(current_lane_id)
-                if current_lane is None or not current_lane.successors:
-                    break
-                next_lane_id = sorted(current_lane.successors)[0]
-                if next_lane_id in lane_ids or next_lane_id not in self.map.lanes:
+                successors = self.get_passable_successors(lane_ids[-1], participant)
+                next_lane_id = min(successors, default=None)
+                if next_lane_id is None or next_lane_id in lane_ids:
                     break
                 lane_ids.append(next_lane_id)
-                current_lane_id = next_lane_id
+        elif participant is not None:
+            lane_ids = self.get_passable_route(lane_id, route_lane_ids, participant)
         else:
             lane_ids = [candidate for candidate in route_lane_ids if candidate in self.map.lanes]
 
@@ -163,37 +333,81 @@ class SemanticMapQuery:
         return targets
 
     def get_lane_change_permission(
-        self, lane_id: str, direction: str, s: float | None = None
+        self,
+        lane_id: str | int,
+        direction: str,
+        s: float | None = None,
+        *,
+        participant: str | None = None,
+        target_lane_id: str | int | None = None,
     ) -> bool:
-        """Return whether a lane change is allowed at a lane position."""
+        """Check lane access and boundary markings for a change in the given direction.
 
-        lane = self.map.lanes.get(lane_id)
-        if lane is None:
-            return False
+        With no target, at least one accessible neighbor must exist. With no
+        longitudinal position `s` in metres, all known boundary segments must
+        permit the maneuver.
+        """
+        allowed = self.get_passable_neighbors(lane_id, direction, participant, s=s)
+        return bool(allowed) if target_lane_id is None else target_lane_id in allowed
+
+    def get_passable_neighbors(
+        self,
+        lane_id: str | int,
+        direction: str,
+        participant: str | None = None,
+        *,
+        s: float | None = None,
+    ) -> set[str | int]:
+        """Return reachable neighbors on one side, checking lane access and markings.
+
+        Pass the distance `s` in metres along the source lane to check a local
+        crossing. Without `s`, all known segments on the side must allow it.
+        """
+        if not self.can_pass(lane_id, participant, s=s):
+            return set()
+        lane = self.map.lanes[lane_id]
         direction = direction.lower()
         if direction in {"left", "lcl"}:
-            if not lane.left_neighbors:
-                return False
+            neighbors = lane.left_neighbors
             side = "left"
             lane_change_index = 1
         elif direction in {"right", "lcr"}:
-            if not lane.right_neighbors:
-                return False
+            neighbors = lane.right_neighbors
             side = "right"
             lane_change_index = 0
         else:
             raise ValueError("direction must be 'left'/'lcl' or 'right'/'lcr'.")
 
-        roadline_ids = self._boundary_roadline_ids(lane, side, s)
-        if not roadline_ids:
-            return True
-        permissions = []
-        for roadline_id in roadline_ids:
+        if not neighbors:
+            return set()
+
+        tags = lane.custom_tags or {}
+        allowed = tags.get("lane_change_participants", {}).get(side)
+        if participant is not None and allowed is not None and participant not in allowed:
+            return set()
+        reversed_ids = tags.get("reversed_roadline_ids", ())
+        for roadline_id in self._boundary_roadline_ids(lane, side, s):
             roadline = self.map.roadlines.get(roadline_id)
             if roadline is None or roadline.lane_change is None:
                 continue
-            permissions.append(bool(roadline.lane_change[lane_change_index]))
-        return all(permissions) if permissions else True
+            index = 1 - lane_change_index if roadline_id in reversed_ids else lane_change_index
+            if not roadline.lane_change[index]:
+                return set()
+        accessible = set()
+        for target in neighbors:
+            target_s = None
+            other = self.map.lanes.get(target)
+            if (
+                participant is not None
+                and s is not None
+                and other is not None
+                and (other.custom_tags or {}).get("access_segments")
+            ):
+                # Adjacent curved lanes may have different lengths.
+                target_s = other.centerline().project(lane.centerline().interpolate(s))
+            if self.can_pass(target, participant, s=target_s):
+                accessible.add(target)
+        return accessible
 
     def is_lane_in_junction(self, lane_id: str) -> bool:
         """Return whether a lane is marked or inferred as junction-related."""
@@ -404,20 +618,18 @@ class SemanticMapQuery:
                 coords.extend(line_coords)
         return LineString(coords) if len(coords) >= 2 else None
 
-    def _boundary_roadline_ids(self, lane, side: str, s: float | None) -> list[str]:
+    def _boundary_roadline_ids(self, lane, side: str, s: float | None) -> list[str | int]:
         tags = lane.custom_tags or {}
         segments = tags.get("boundary_segments", {}).get(side, [])
         if s is not None and segments:
-            matched = [
-                segment["roadline_id"]
-                for segment in segments
-                if float(segment.get("start_s", -np.inf))
-                <= s
-                <= float(segment.get("end_s", np.inf))
-            ]
+            matched = [segment["roadline_id"] for segment in segments if _covers_s(segment, s)]
             if matched:
                 return matched
-        return list((lane.line_ids or {}).get(side, []))
+        # Only side-specific IDs identify a boundary for this maneuver.
+        ids = list(lane.line_ids[side]) if lane.line_ids and side in lane.line_ids else []
+        if s is None and segments:
+            ids = list(dict.fromkeys(ids + [segment["roadline_id"] for segment in segments]))
+        return ids
 
     def _are_directly_connected(self, lane_id_a: str, lane_id_b: str) -> bool:
         lane_a = self.map.lanes.get(lane_id_a)

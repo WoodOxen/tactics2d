@@ -3,405 +3,334 @@
 
 """Tests for map performance optimizations."""
 
-import sys
-from pathlib import Path
-
-# Add project root to Python path to ensure imports work
-project_root = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(project_root))
+import pickle
+import xml.etree.ElementTree as ET
 
 import numpy as np
+import pytest
+from shapely.geometry import LineString, Polygon
 
-# Import map elements
 from tactics2d.map.element import Area, Junction, Lane, Map, Node, Regulatory, RoadLine
+from tactics2d.map.parser import XODRParser
 
 
+@pytest.mark.map_parser
+def test_xodr_single_width_record_uses_section_distance():
+    road = ET.fromstring(
+        """<road id="1">
+            <planView><geometry s="0" x="0" y="0" hdg="0" length="2"><line/></geometry></planView>
+            <lanes>
+                <laneOffset s="0" a="0.75" b="0" c="0" d="0"/>
+                <laneSection s="0"><right><lane id="-1" type="driving">
+                    <width sOffset="0" a="3.25" b="0" c="0" d="0"/>
+                </lane></right></laneSection>
+                <laneSection s="1"><right><lane id="-1" type="driving">
+                    <width sOffset="0" a="3.25" b="0.5" c="0.25" d="-0.125"/>
+                </lane></right></laneSection>
+            </lanes>
+        </road>"""
+    )
+    (first, second), _, _ = XODRParser().load_road(road)
+    np.testing.assert_allclose(np.asarray(first.right_side.coords)[:, 1], -2.5)
+    assert second.right_side.coords[0] == pytest.approx((1, -2.5))
+    assert second.right_side.coords[-1] == pytest.approx((2, -3.125))
+
+
+@pytest.mark.map_parser
+def test_xodr_boundary_removes_short_chord_and_reversal_but_keeps_endpoints():
+    road = ET.fromstring(
+        """<road id="1">
+            <planView>
+                <geometry s="0" x="0" y="0" hdg="0" length="0.01"><line/></geometry>
+                <geometry s="0.01" x="0.01" y="0" hdg="0" length="0.09"><line/></geometry>
+                <geometry s="0.1" x="0.1" y="0" hdg="3.141592653589793" length="0.005">
+                    <line/>
+                </geometry>
+            </planView>
+            <lanes><laneSection s="0"><center><lane id="0"/></center></laneSection></lanes>
+        </road>"""
+    )
+    _, (marking,), _ = XODRParser().load_road(road)
+    np.testing.assert_allclose(marking.geometry.coords, [(0, 0), (0.095, 0)], atol=1e-12)
+
+
+@pytest.mark.map_parser
+def test_xodr_boundary_filters_right_angle_after_normalization():
+    road = ET.fromstring(
+        """<road id="1">
+            <planView>
+                <geometry s="0" x="0" y="0" hdg="0" length="0.2"><line/></geometry>
+            </planView>
+            <lanes>
+                <laneOffset s="0" a="0.1" b="2.275" c="-10.25" d="0"/>
+                <laneSection s="0"><center><lane id="0"/></center></laneSection>
+            </lanes>
+        </road>"""
+    )
+    _, (marking,), _ = XODRParser().load_road(road)
+    np.testing.assert_allclose(marking.geometry.coords, [(0, 0.1), (0.2, 0.145)])
+
+
+@pytest.mark.map_element
 def test_boundary_incremental_update():
-    """Test that boundary is updated incrementally when elements are added."""
-    map_ = Map(name="test_boundary")
-
-    # Initially boundary should be zeros
-    assert map_.boundary == (0.0, 0.0, 0.0, 0.0)
-
-    # Add a node at (10, 20)
-    node1 = Node(id_="node1", x=10.0, y=20.0)
-    map_.add_node(node1)
-
-    # Boundary should reflect the node
-    # Note: boundary uses floor/ceil, so (10, 20) becomes (10, 10, 20, 20)
-    expected = (np.floor(10.0), np.ceil(10.0), np.floor(20.0), np.ceil(20.0))
-    # Use np.allclose for floating point comparison with numpy types
-    assert np.allclose(map_.boundary, expected), f"Expected {expected}, got {map_.boundary}"
-
-    # Add another node at (5, 30) - should expand boundary
-    node2 = Node(id_="node2", x=5.0, y=30.0)
-    map_.add_node(node2)
-
-    # Boundary should now include both nodes: min_x=5, max_x=10, min_y=20, max_y=30
-    expected = (np.floor(5.0), np.ceil(10.0), np.floor(20.0), np.ceil(30.0))
-    assert np.allclose(map_.boundary, expected), f"Expected {expected}, got {map_.boundary}"
-
-    # Add a node outside current boundary at (50, 60)
-    node3 = Node(id_="node3", x=50.0, y=60.0)
-    map_.add_node(node3)
-
-    # Boundary should expand to include new node
-    expected = (np.floor(5.0), np.ceil(50.0), np.floor(20.0), np.ceil(60.0))
-    assert np.allclose(map_.boundary, expected), f"Expected {expected}, got {map_.boundary}"
-
-    print("✓ Boundary incremental update test passed")
+    map_ = Map()
+    assert map_.boundary == (0, 0, 0, 0)
+    map_.add_node(Node("a", 10, 20))
+    assert map_.boundary == (10, 10, 20, 20)
+    map_.add_node(Node("b", 5, 30))
+    assert map_.boundary == (5, 10, 20, 30)
+    map_.add_node(Node("c", 50, 60))
+    assert map_.boundary == (5, 50, 20, 60)
 
 
-def test_slots_optimization():
-    """Test that __slots__ are defined in element classes."""
-    # Check that __slots__ attribute exists and is a tuple
-    classes_to_check = [
-        (Node, ("id_", "x", "y")),
-        (
-            Lane,
-            (
-                "id_",
-                "left_side",
-                "right_side",
-                "line_ids",
-                "regulatory_ids",
-                "type_",
-                "subtype",
-                "color",
-                "location",
-                "inferred_participants",
-                "speed_limit_mandatory",
-                "custom_tags",
-                "geometry",
-                "speed_limit",
-                "predecessors",
-                "successors",
-                "left_neighbors",
-                "right_neighbors",
-            ),
-        ),
-        (
-            Area,
-            (
-                "id_",
-                "geometry",
-                "line_ids",
-                "regulatory_ids",
-                "type_",
-                "subtype",
-                "color",
-                "location",
-                "inferred_participants",
-                "speed_limit_mandatory",
-                "custom_tags",
-                "speed_limit",
-            ),
-        ),
-        (
-            RoadLine,
-            (
-                "id_",
-                "geometry",
-                "type_",
-                "subtype",
-                "color",
-                "width",
-                "height",
-                "lane_change",
-                "temporary",
-                "custom_tags",
-            ),
-        ),
-        (Junction, ("id_", "connections")),
-    ]
+@pytest.mark.map_element
+def test_lane_outline_preserves_unequal_boundaries_and_elevation():
+    left = [(1, 3, 8), (2, 4, 9), (5, 3, 10)]
+    right = [(1, 0, 7), (5, 0, 9)]
+    lane = Lane("lane", left_side=LineString(left), right_side=LineString(right))
 
-    for cls, expected_slots in classes_to_check:
-        assert hasattr(cls, "__slots__"), f"{cls.__name__} missing __slots__"
-        assert isinstance(cls.__slots__, tuple), f"{cls.__name__}.__slots__ should be tuple"
-
-        # Check that all expected slots are present
-        for slot in expected_slots:
-            assert slot in cls.__slots__, f"Slot '{slot}' missing in {cls.__name__}.__slots__"
-
-        # Create an instance to verify slots work
-        try:
-            # For Node, we can create a real instance
-            if cls == Node:
-                instance = cls(id_="test", x=0.0, y=0.0)
-                assert not hasattr(instance, "__dict__"), f"{cls.__name__} should not have __dict__"
-            # For other classes, we would need proper geometry objects
-            # but we can at least verify __slots__ is defined
-        except Exception:
-            # Creation might fail due to missing geometry, that's OK for this test
-            pass
-
-    print("✓ __slots__ optimization test passed")
+    assert list(lane.geometry.coords) == left + right[::-1] + [left[0]]
+    assert list(lane.right_side.coords) == right
+    assert Lane("outline", geometry=lane.geometry).geometry is lane.geometry
 
 
-def test_spatial_index_optimization():
-    """Test that spatial index query optimizations work."""
-    map_ = Map(name="test_spatial")
+@pytest.mark.map_element
+def test_incremental_boundary_combines_nodes_lines_lanes_and_areas():
+    map_ = Map()
+    map_.add_roadline(RoadLine("empty", LineString()))
+    map_.add_junction(Junction("junction"))
+    assert map_.boundary == (0, 0, 0, 0)
 
-    # Add some nodes at known positions
-    nodes = [
-        Node(id_="node1", x=0.0, y=0.0),
-        Node(id_="node2", x=10.0, y=10.0),
-        Node(id_="node3", x=20.0, y=20.0),
-        Node(id_="node4", x=30.0, y=30.0),
-    ]
+    map_.add_roadline(RoadLine("line", LineString([(1, 2), (3.5, 9.2), (4, 3)])))
+    assert map_.boundary == (1, 4, 2, 10)
+    map_.add_node(Node("node", -2.2, 5))
+    map_.add_lane(Lane("lane", LineString([(0, 1), (8.2, 1)]), LineString([(0, 0), (8.2, 0)])))
+    map_.add_area(Area("area", Polygon([(1, -4.1), (3, 0), (1, 0)])))
+    assert map_.boundary == (-3, 9, -5, 10)
 
-    for node in nodes:
-        map_.add_node(node)
-
-    # Test point query - should find nodes near (0, 0) with buffer
-    near_point = map_.query_point((0.0, 0.0), buffer=5.0)
-    assert "node1" in near_point, "Should find node1 near (0, 0)"
-
-    # Test bbox query - should find nodes in bounding box
-    bbox = (0.0, 15.0, 0.0, 15.0)  # min_x, max_x, min_y, max_y
-    in_bbox = map_.query_bbox(bbox)
-    assert "node1" in in_bbox, "Should find node1 in bbox"
-    assert "node2" in in_bbox, "Should find node2 in bbox"
-    assert "node3" not in in_bbox, "Should not find node3 in bbox (at 20,20)"
-
-    # Verify that query results are lists of element IDs
-    assert isinstance(near_point, list), "query_point should return list"
-    assert isinstance(in_bbox, list), "query_bbox should return list"
-
-    print("✓ Spatial index optimization test passed")
+    map_.set_boundary((-10, 10, -20, 20))
+    map_.add_roadline(RoadLine("outer", LineString([(1, 2), (11.5, 3)])))
+    assert map_.boundary == (-10, 12, -20, 20)
 
 
-def test_o_n2_fix_in_spatial_index():
-    """Test that the O(n²) lookup fix is working."""
-    map_ = Map(name="test_on2_fix")
+@pytest.mark.map_element
+def test_boundary_includes_elements_added_directly_by_generators():
+    map_ = Map()
+    map_.nodes["start"] = Node("start", -7, 0)
+    map_.lanes["lane"] = Lane("lane", LineString([(0, 2), (10, 2)]), LineString([(0, 0), (10, 0)]))
+    map_.areas["area"] = Area("area", Polygon([(1, -3.2), (3, 0), (1, 0)]))
+    map_.roadlines["line"] = RoadLine("line", LineString([(0, 1), (1, 8.1)]))
+    assert map_.boundary == (-7, 10, -4, 9)
 
-    # Add many nodes to test performance (not actually measuring time, but verifying functionality)
+
+@pytest.mark.map_element
+def test_boundary_after_replacement_keeps_other_elements():
+    map_ = Map()
+    map_.add_node(Node("fixed", -2, 3))
+    map_.add_roadline(RoadLine("moving", LineString([(0, 0), (50, 60)])))
+    assert map_.boundary == (-2, 50, 0, 60)
+
+    with pytest.warns(UserWarning, match="already exists"):
+        map_.add_roadline(RoadLine("moving", LineString([(10, 20), (12, 22)])))
+    map_.add_node(Node("extra", 8, 30))
+    assert map_.boundary == (-2, 12, 3, 30)
+
+
+@pytest.mark.map_element
+def test_batch_load_preserves_declared_boundary_and_spatial_queries():
+    map_ = Map()
+    map_.set_boundary((-10, 10, -10, 10))
+    with map_.batch_load():
+        map_.add_node(Node(1, 2.5, 0))
+        assert map_.get_by_id(1) is map_.nodes[1]
+        assert map_.query_point((2.5, 0)) == [1]
+        map_.add_node(Node(2, -12.2, 0))
+        map_.add_roadline(RoadLine("line", LineString([(0, 1), (8, 15.3)])))
+        map_.add_junction(Junction("junction"))
+        map_.add_roadline(RoadLine("empty", LineString()))
+        map_.add_node(Node(3, 5, 2))
+        assert map_.boundary == (-13, 10, -10, 16)
+        map_.add_node(Node(4, 11.5, 2))
+
+    assert map_.boundary == (-13, 12, -10, 16)
+    assert set(map_.query_bbox(map_.boundary)) == {1, 2, 3, 4, "line"}
+    map_.add_node(Node(5, 0, -25))
+    assert map_.boundary == (-13, 12, -25, 16)
+    assert map_.query_point((0, -25)) == [5]
+
+
+@pytest.mark.map_element
+def test_batch_replacement_updates_existing_index_and_shrinks_extent():
+    map_ = Map()
+    map_.add_node(Node("fixed", -3, 2))
+    map_.add_node(Node("moving", 50, 60))
+    assert map_.query_point((50, 60)) == ["moving"]
+
+    with map_.batch_load(), pytest.warns(UserWarning, match="already exists"):
+        map_.add_node(Node("moving", 10, 2))
+        with map_.batch_load():
+            map_.add_node(Node("moving", 5, 1))
+        map_.add_roadline(RoadLine("line", LineString([(1, 2), (4, 3)])))
+
+    assert map_.boundary == (-3, 5, 1, 3)
+    assert map_.query_point((50, 60)) == []
+    assert map_.query_bbox((4.9, 5.1, 0.9, 1.1)) == ["moving"]
+
+
+@pytest.mark.map_element
+def test_batch_keeps_successful_additions_on_id_conflict_and_supports_reset():
+    map_ = Map()
+    with pytest.raises(KeyError, match="other road element"), map_.batch_load():
+        map_.add_node(Node(1, 7, 8))
+        map_.add_roadline(RoadLine(1, LineString([(0, 0), (1, 1)])))
+
+    assert map_.query_bbox((6, 8, 7, 9)) == [1]
+    with map_.batch_load():
+        map_.add_node(Node(2, 10, 20))
+        map_.add_junction(Junction(3))
+        map_.reset()
+        map_.add_node(Node(3, 1, 2))
+    assert not map_.junctions
+    assert map_.boundary == (1, 1, 2, 2)
+    assert map_.query_bbox((-1, 20, -1, 20)) == [3]
+
+
+@pytest.mark.map_element
+def test_batch_matches_incremental_queries_when_lane_geometry_returns():
+    def lane(key):
+        return Lane(key, LineString([(0, 2), (10, 2)]), LineString([(0, 0), (10, 0)]))
+
+    def replace(map_):
+        with pytest.warns(UserWarning, match="already exists"):
+            map_.add_lane(Lane("a"))
+            map_.add_lane(lane("b"))
+            map_.add_lane(lane("a"))
+
+    incremental, batched = Map(), Map()
+    for map_ in (incremental, batched):
+        map_.add_lane(lane("a"))
+    replace(incremental)
+    with batched.batch_load():
+        replace(batched)
+
+    assert batched.query_point((5, 1)) == incremental.query_point((5, 1))
+
+
+@pytest.mark.map_element
+def test_lane_matching_includes_centerlines_without_an_outline():
+    map_ = Map()
+    map_.add_node(Node("n", 10, 0))
+    map_.add_lane(Lane("other", LineString([(0, 3), (50, 3)]), LineString([(0, 1), (50, 1)])))
+    assert map_.find_nearest_lane((10, 0)) == "other"
+
+    with map_.batch_load():
+        map_.add_lane(Lane("line", centerline=LineString([(0, 0), (50, 0)])))
+        assert map_.find_nearest_lane((10, 0)) == "line"
+        assert map_.match_lane(10, 0, 0) == "line"
+        assert map_.find_lane_at_pose(10, 0, 0) == ("line", 10.0)
+        assert map_.match_lane(10, 0, 0, candidate_lane_ids={"other"}) == "other"
+
+
+@pytest.mark.map_element
+def test_spatial_queries_preserve_ids_for_shared_geometry():
+    map_ = Map()
+    line = LineString([(0, 0), (10, 0)])
+    with map_.batch_load():
+        map_.add_roadline(RoadLine("a", line))
+        map_.add_roadline(RoadLine("b", line))
+
+    assert sorted(map_.query_point((5, 0))) == ["a", "b"]
+    assert sorted(map_.query_bbox((4, 6, -1, 1))) == ["a", "b"]
+
+
+@pytest.mark.map_element
+def test_spatial_queries_survive_pickle_with_an_existing_index():
+    map_ = Map()
+    map_.add_node(Node("a", 0, 1))
+    map_.add_node(Node("b", 50, 5))
+    assert map_.query_point((0, 1)) == ["a"]
+
+    restored = pickle.loads(pickle.dumps(map_))
+    assert restored.query_point((0, 1)) == ["a"]
+    assert restored.query_bbox((49, 51, 4, 6)) == ["b"]
+
+
+@pytest.mark.map_element
+def test_map_saved_before_batch_loading_can_still_be_extended():
+    map_ = Map()
+    map_.add_node(Node(1, 0, 1))
+    vars(map_).pop("_pending_elements", None)
+    restored = pickle.loads(pickle.dumps(map_))
+
+    assert restored.boundary == (0, 0, 1, 1)
+    with restored.batch_load():
+        restored.add_node(Node(2, 5, 10))
+    assert restored.boundary == (0, 5, 1, 10)
+    assert restored.query_point((5, 10)) == [2]
+
+
+@pytest.mark.map_element
+@pytest.mark.parametrize(
+    "element",
+    [
+        Node("node", 0, 0),
+        Lane("lane"),
+        Area("area", Polygon()),
+        RoadLine("line", LineString()),
+        Junction("junction"),
+    ],
+)
+def test_map_elements_use_slots(element):
+    assert not hasattr(element, "__dict__")
+    with pytest.raises(AttributeError):
+        element.extra_attribute = True
+
+
+@pytest.mark.map_element
+def test_spatial_queries_return_only_intersecting_envelopes():
+    map_ = Map()
+    assert map_.query_point((0, 0)) == []
+    assert map_.query_bbox((0, 10, 0, 10)) == []
+
     for i in range(100):
-        node = Node(id_=f"node{i}", x=float(i), y=float(i))
-        map_.add_node(node)
-
-    # Query should work without errors
-    results = map_.query_point((50.0, 50.0), buffer=10.0)
-
-    # Should find nodes around (50, 50)
-    expected_nodes = [f"node{i}" for i in range(40, 61)]  # nodes 40-60 within buffer
-    for node_id in expected_nodes:
-        if abs(float(node_id[4:]) - 50.0) <= 10.0:  # Check if within 10 units
-            assert node_id in results, f"Should find {node_id} near (50, 50)"
-
-    print("✓ O(n²) fix test passed")
+        map_.add_node(Node(i, i, i))
+    assert sorted(map_.query_point((50, 50), buffer=10)) == list(range(40, 61))
+    assert sorted(map_.query_bbox((0, 15, 0, 15))) == list(range(16))
 
 
-def test_vectorized_boundary_calculation():
-    """Test that boundary calculation uses vectorized numpy operations."""
-    map_ = Map(name="test_vectorized")
-
-    # Add many nodes with random coordinates
-    np.random.seed(42)
-    num_nodes = 1000
-    xs = np.random.uniform(-100, 100, num_nodes)
-    ys = np.random.uniform(-100, 100, num_nodes)
-
-    for i in range(num_nodes):
-        node = Node(id_=f"rand_node{i}", x=float(xs[i]), y=float(ys[i]))
-        map_.add_node(node)
-
-    # Compute expected boundary using numpy
-    expected_min_x = np.floor(np.min(xs))
-    expected_max_x = np.ceil(np.max(xs))
-    expected_min_y = np.floor(np.min(ys))
-    expected_max_y = np.ceil(np.max(ys))
-
-    actual = map_.boundary
-
-    assert (
-        abs(actual[0] - expected_min_x) < 1e-6
-    ), f"min_x mismatch: {actual[0]} vs {expected_min_x}"
-    assert (
-        abs(actual[1] - expected_max_x) < 1e-6
-    ), f"max_x mismatch: {actual[1]} vs {expected_max_x}"
-    assert (
-        abs(actual[2] - expected_min_y) < 1e-6
-    ), f"min_y mismatch: {actual[2]} vs {expected_min_y}"
-    assert (
-        abs(actual[3] - expected_max_y) < 1e-6
-    ), f"max_y mismatch: {actual[3]} vs {expected_max_y}"
-
-    print("✓ Vectorized boundary calculation test passed")
+@pytest.mark.map_element
+def test_batch_boundary_matches_coordinate_extrema():
+    map_ = Map()
+    xy = np.random.default_rng(42).uniform(-100, 100, size=(1000, 2))
+    with map_.batch_load():
+        for i, (x, y) in enumerate(xy):
+            map_.add_node(Node(i, x, y))
+    xmin, ymin = np.floor(xy.min(axis=0))
+    xmax, ymax = np.ceil(xy.max(axis=0))
+    assert map_.boundary == (xmin, xmax, ymin, ymax)
 
 
-def test_empty_map_boundary():
-    """Test boundary calculation for empty map."""
-    map_ = Map(name="test_empty")
-
-    # Empty map should return (0.0, 0.0, 0.0, 0.0)
-    assert map_.boundary == (0.0, 0.0, 0.0, 0.0)
-
-    # After adding a node, boundary should update
-    node = Node(id_="node1", x=10.0, y=20.0)
-    map_.add_node(node)
-    expected = (np.floor(10.0), np.ceil(10.0), np.floor(20.0), np.ceil(20.0))
-    assert np.allclose(map_.boundary, expected)
-
-    print("✓ Empty map boundary test passed")
-
-
-def test_spatial_index_edge_cases():
-    """Test spatial index edge cases including HAS_STRTREE=False."""
-    # Test empty map queries
-    map_ = Map(name="test_empty_queries")
-    assert map_.query_point((0.0, 0.0)) == []
-    assert map_.query_bbox((0.0, 10.0, 0.0, 10.0)) == []
-
-    # Test with elements but no STRtree (simulate import failure)
-    # We'll test this by checking the code handles missing STRtree gracefully
-    # The implementation already checks HAS_STRTREE at the start of query methods
-
-    # Add a node and verify queries work with STRtree available
-    node = Node(id_="test_node", x=5.0, y=5.0)
-    map_.add_node(node)
-
-    # Point query should find the node
-    results = map_.query_point((5.0, 5.0), buffer=1.0)
-    assert "test_node" in results
-
-    # Bbox query should find the node
-    results = map_.query_bbox((4.0, 6.0, 4.0, 6.0))
-    assert "test_node" in results
-
-    print("✓ Spatial index edge cases test passed")
-
-
-def test_spatial_index_without_strtree():
-    """Test spatial index behavior when STRtree is not available."""
-    # Temporarily patch HAS_STRTREE to False
-    import unittest.mock as mock
-
+@pytest.mark.map_element
+def test_spatial_index_without_strtree(monkeypatch):
     from tactics2d.map.element import map as map_module
 
-    with mock.patch.object(map_module, "HAS_STRTREE", False):
-        # Create a new map inside the patched context
-        map_ = Map(name="test_no_strtree")
-
-        # Add a node
-        node = Node(id_="test_node", x=5.0, y=5.0)
-        map_.add_node(node)
-
-        # Queries should return empty lists when HAS_STRTREE is False
-        assert map_.query_point((5.0, 5.0)) == []
-        assert map_.query_bbox((4.0, 6.0, 4.0, 6.0)) == []
-
-        # Spatial index should be None
-        assert map_._spatial_index is None
-
-        # Rebuild should do nothing
-        map_._rebuild_spatial_index()
-        assert map_._spatial_index is None
-
-    print("✓ Spatial index without STRtree test passed")
+    monkeypatch.setattr(map_module, "HAS_STRTREE", False)
+    map_ = Map()
+    map_.add_node(Node("node", 5, 5))
+    assert map_.query_point((5, 5)) == []
+    assert map_.query_bbox((4, 6, 4, 6)) == []
 
 
-def test_element_addition_error_handling():
-    """Test error handling when adding elements with duplicate IDs."""
-    map_ = Map(name="test_duplicates")
+@pytest.mark.map_element
+def test_element_id_conflict_and_replacement():
+    map_ = Map()
+    map_.add_node(Node("shared", 0, 0))
+    with pytest.raises(KeyError, match="used by the other road element"):
+        map_.add_regulatory(Regulatory("shared", subtype="stop_sign"))
 
-    # Add a node
-    node1 = Node(id_="elem1", x=0.0, y=0.0)
-    map_.add_node(node1)
-
-    # Try to add another element with same ID but different type
-    # This should raise KeyError
-    try:
-        # Try to add a Regulatory with same ID (different type)
-        regulatory = Regulatory(id_="elem1", subtype="stop_sign")
-        map_.add_regulatory(regulatory)
-        # Should not reach here
-        assert False, "Expected KeyError when adding different element type with same ID"
-    except KeyError as e:
-        assert "used by the other road element" in str(e)
-
-    # Test same type replacement (should warn)
-    import warnings
-
-    with warnings.catch_warnings(record=True) as w:
-        warnings.simplefilter("always")
-        node2 = Node(id_="elem1", x=1.0, y=1.0)  # Same ID, same type
-        map_.add_node(node2)
-        assert len(w) == 1
-        assert "already exists" in str(w[0].message)
-        assert "Replaced" in str(w[0].message)
-
-    # Test that the node was actually replaced
-    assert map_.nodes["elem1"].x == 1.0
-    assert map_.nodes["elem1"].y == 1.0
-
-    print("✓ Element addition error handling test passed")
-
-
-def test_get_by_id_edge_cases():
-    """Test get_by_id method edge cases."""
-    map_ = Map(name="test_get_by_id")
-
-    # Test non-existent ID
-    import warnings
-
-    with warnings.catch_warnings(record=True) as w:
-        warnings.simplefilter("always")
-        result = map_.get_by_id("nonexistent")
-        assert result is None
-        assert len(w) == 1
-        assert "Cannot find element" in str(w[0].message)
-
-    # Add a node and retrieve it
-    node = Node(id_="test_node", x=0.0, y=0.0)
-    map_.add_node(node)
-    assert map_.get_by_id("test_node") is node
-
-    print("✓ get_by_id edge cases test passed")
-
-
-def main():
-    """Run all optimization tests."""
-    print("Running map optimization tests...")
-    print("=" * 60)
-
-    tests = [
-        test_boundary_incremental_update,
-        test_slots_optimization,
-        test_spatial_index_optimization,
-        test_o_n2_fix_in_spatial_index,
-        test_vectorized_boundary_calculation,
-        test_empty_map_boundary,
-        test_spatial_index_edge_cases,
-        test_spatial_index_without_strtree,
-        test_element_addition_error_handling,
-        test_get_by_id_edge_cases,
-    ]
-
-    passed = 0
-    failed = 0
-
-    for test_func in tests:
-        try:
-            test_func()
-            passed += 1
-        except Exception as e:
-            failed += 1
-            print(f"✗ {test_func.__name__} failed: {e}")
-            import traceback
-
-            traceback.print_exc()
-
-    print("=" * 60)
-    print(f"Test results: {passed} passed, {failed} failed")
-
-    if failed == 0:
-        print("All optimization tests passed! ✓")
-        return 0
-    else:
-        print("Some tests failed!")
-        return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    replacement = Node("shared", 1, 1)
+    with pytest.warns(UserWarning, match="already exists"):
+        map_.add_node(replacement)
+    assert map_.get_by_id("shared") is replacement
+    with pytest.warns(UserWarning, match="Cannot find element"):
+        assert map_.get_by_id("missing") is None

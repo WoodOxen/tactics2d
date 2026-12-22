@@ -130,6 +130,63 @@ def test_get_reference_path_stops_at_successors_outside_the_map():
 
 
 @pytest.mark.map_element
+def test_reference_path_filters_successors_before_selecting_the_next_lane():
+    map_ = _corridor_map()
+    map_.lanes["B"].subtype = "bicycle_lane"
+    map_.add_lane(_lane("C", 0, 50, 80, subtype="road"))
+    map_.lanes["A"].successors.update(["C", "missing"])
+    query = SemanticMapQuery(map_)
+
+    assert query.passable_lane_ids("car") == {"A", "C"}
+    assert query.get_passable_successors("A", "car") == {"C"}
+    assert query.get_reference_path("A", participant="car").lane_ids == ("A", "C")
+    assert query.get_reference_path("A").lane_ids == ("A", "B")
+    assert query.get_reference_path("B", participant="car") is None
+    assert map_.lanes["A"].successors == {"B", "C", "missing"}
+
+
+@pytest.mark.map_element
+def test_route_hints_stop_at_the_first_inaccessible_or_disconnected_lane():
+    map_ = _corridor_map()
+    map_.add_lane(_lane("C", 0, 100, 150, subtype="bus_lane"))
+    map_.add_lane(_lane("D", 0, 150, 200))
+    map_.lanes["B"].successors.add("C")
+    map_.lanes["C"].successors.add("D")
+    query = SemanticMapQuery(map_)
+    route = ["A", "B", "C", "D"]
+
+    assert query.get_reference_path("A", route, participant="car").lane_ids == ("A", "B")
+    assert query.get_passable_route("A", route, "bus") == route
+    assert query.get_passable_route("A", ["A", "unknown", "B"], "bus") == ["A"]
+    assert query.get_passable_route("A", ["A", "B", "D"], "bus") == ["A", "B"]
+    assert query.get_passable_route("C", ["C", "D"], "car") == []
+    assert query.get_passable_successors("C", "car") == set()
+
+
+@pytest.mark.map_element
+def test_pose_matching_and_lane_changes_share_accessible_candidates():
+    map_ = Map()
+    map_.add_lane(_lane(0, 0, 0, 50, subtype="bus_lane"))
+    map_.add_lane(_lane(1, 3, 0, 50, subtype="road"))
+    map_.add_lane(_lane(2, 6, 0, 50, subtype="road"))
+    map_.lanes[0].right_neighbors.add(1)
+    map_.lanes[2].left_neighbors.update([0, 1])
+    query = SemanticMapQuery(map_)
+    candidates = query.passable_lane_ids("car")
+    pose = (0, 20, np.pi / 2)
+
+    assert query.get_passable_neighbors(2, "left", "car") == {1}
+    assert query.get_passable_neighbors(2, "left", "bus") == {0, 1}
+    assert map_.find_lane_at_pose(*pose, candidate_lane_ids=candidates) == (1, 20)
+    matched = map_.match_lane(
+        *pose, preferred_lane_ids=[0], off_route_penalty=10, candidate_lane_ids=candidates
+    )
+    assert matched == 1
+    assert map_.find_lane_at_pose(*pose, candidate_lane_ids=set()) is None
+    assert map_.match_lane(*pose, candidate_lane_ids=set()) is None
+
+
+@pytest.mark.map_element
 def test_get_reference_path_uses_the_requested_route():
     """An explicit route is filtered to the lanes the map actually has."""
     query = SemanticMapQuery(_corridor_map())
@@ -531,8 +588,8 @@ def test_get_conflict_points_handles_overlapping_and_multiple_crossings():
     assert sorted(point.x for point in crossings) == pytest.approx([25.0, 75.0])
 
     mixed = query.get_conflict_points("long", "mixed")
-    np.testing.assert_allclose(
-        sorted(tuple(point.coords[0]) for point in mixed), [(80.0, 0.0), (85.0, 0.0)]
+    assert sorted(tuple(point.coords[0]) for point in mixed) == pytest.approx(
+        [(80.0, 0.0), (85.0, 0.0)]
     )
 
 
