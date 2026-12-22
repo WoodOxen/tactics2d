@@ -5,10 +5,20 @@
 
 ### Added
 
+- Infer missing Lanelet2 connections and neighbors from geometry with `Map.build_lane_topology()`.
+- Parse directed SUMO and OpenDRIVE lane links, turns, markings and access rules.
+  Use `Router(participant=...)` to restrict endpoint matching and routing to eligible lanes.
+- Supply a travel-oriented XY `LineString` with `Lane(centerline=...)` or `lane.set_centerline()`.
+  Existing centerline tags are still read at construction and when loading older maps.
+- Set an optional sample count in `ParamPoly3.get_curve()` to match OpenDRIVE road stations.
 - Report the rollout time window, completed simulation steps and termination reason across behavior models.
 
 ### Changed
 
+- Batch spatial updates with `Map.batch_load()` and reuse geometry during OSM, OpenDRIVE,
+  SUMO, GIS and Argoverse 2 imports.
+- Read WOMD scenarios on demand and reuse long boundary indexes within each map.
+  Read and project NuPlan polygon data only for missing lane boundaries.
 - Share pose indexing, prediction writes and trajectory export between SMART and InterSim.
 - Reuse SMART map geometry and encoder features within a rollout when the encoder inputs are unchanged.
 - Filter InterSim relevance candidates in batches and check ego collisions in linear time.
@@ -19,6 +29,11 @@
 
 ### Fixed
 
+- Restore Argoverse 2 lane links and directional markings on shared boundaries (#209).
+- Project OSM bounds in the same frame as nodes and keep NuPlan preview geometry in local coordinates.
+- Preserve distinct map element IDs in spatial queries for shared geometry and reloaded maps.
+  Include lanes without an outline in pose matching and clear junctions on map reset.
+- Isolate WOMD record offsets across different shards with identical names, sizes and timestamps.
 - Skip participants missing a state at the requested frame in BEV camera and LiDAR updates (#216).
   Both sensors use `is_active(None)` to check for a current state when no timestamp is supplied.
 - Hold the web preview camera at the followed participant's last recorded pose during gaps.
