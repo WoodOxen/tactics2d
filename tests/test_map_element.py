@@ -4,7 +4,9 @@
 """Tests for map element."""
 
 import logging
+import pickle
 
+import numpy as np
 import pytest
 from shapely.geometry import LineString, Point, Polygon
 
@@ -79,6 +81,80 @@ def test_lane_centerline_sampling_spacing():
     assert lane.length == pytest.approx(105.0)
     with pytest.raises(ValueError, match="positive or None"):
         lane.centerline(sample_spacing_m=0.0)
+
+
+@pytest.mark.map_element
+def test_lane_explicit_centerline_takes_precedence_and_clears_cached_samples():
+    left = LineString([(0, 2), (50, 3), (120, 2)])
+    right = LineString([(0, 0), (120, 0)])
+    lane = map_element.Lane("A", left, right)
+    original = lane.centerline()
+    assert lane.centerline() is original
+    assert lane.explicit_centerline is None
+
+    supplied = LineString([(0, 1), (5, 1.2), (120, 1)])
+    lane.set_centerline(supplied)
+    assert lane.centerline(None) is lane.centerline(2.0) is supplied
+    assert lane.length == supplied.length
+    lane.set_centerline(None)
+    assert lane.centerline() is not original
+    assert lane.centerline().equals_exact(original, 0.0)
+
+    lane.left_side = LineString([(0, 6), (120, 6)])
+    assert lane.centerline().coords[0] == (0, 3)
+
+
+@pytest.mark.map_element
+def test_lane_centerline_preserves_legacy_inputs_without_aliasing():
+    coords = np.array([[0, 1], [1, 2], [9, 3]], dtype=float)
+    tags = {"centerline": coords[::-1], "turn": "left"}
+    lane = map_element.Lane("reverse", custom_tags=tags)
+    assert lane.centerline() is lane.explicit_centerline
+    np.testing.assert_array_equal(lane.centerline().coords, coords[::-1])
+
+    lane.set_centerline(None)
+    assert lane.centerline() is None
+    assert lane.custom_tags == {"turn": "left"}
+    np.testing.assert_array_equal(tags["centerline"], coords[::-1])
+
+
+@pytest.mark.map_element
+def test_lane_centerline_supports_explicit_geometry_without_boundaries():
+    center = LineString([(2, 1), (1, 2), (0, 1)])
+    lane = map_element.Lane("A", centerline=center)
+    assert lane.geometry is None
+    assert lane.centerline() is lane.centerline(None) is center
+    assert lane.project_point((1, 2)).s == pytest.approx(center.length / 2)
+
+
+@pytest.mark.map_element
+def test_lane_rejects_invalid_explicit_centerline_before_replacing_geometry():
+    line = LineString([(0, 0), (1, 0)])
+    lane = map_element.Lane("A", centerline=line)
+    with pytest.raises(TypeError, match="LineString"):
+        lane.set_centerline([(0, 1), (1, 1)])
+    with pytest.raises(ValueError, match="XY"):
+        lane.set_centerline(LineString([(0, 0, 1), (1, 0, 2)]))
+    with pytest.raises(ValueError, match="nonempty"):
+        lane.set_centerline(LineString())
+    assert lane.centerline() is line
+
+
+@pytest.mark.map_element
+def test_lane_restores_legacy_centerline_and_ignores_stale_samples():
+    lane = map_element.Lane("saved")
+    points = [(0, 1), (4, 2), (10, 1)]
+    # Older slotted lanes stored the source coordinates and a spacing-keyed cache.
+    slots = {
+        "custom_tags": {"centerline": points},
+        "_centerline": {10.0: LineString([(0, 0), (10, 0)])},
+    }
+    lane.__setstate__((None, slots))
+    assert list(lane.centerline().coords) == points
+
+    restored = pickle.loads(pickle.dumps(lane))
+    assert restored.centerline() is restored.explicit_centerline
+    assert list(restored.centerline().coords) == points
 
 
 @pytest.mark.map_element

@@ -9,6 +9,7 @@ from enum import IntEnum
 from typing import Any, Optional, Tuple, Union
 
 import numpy as np
+import shapely
 from shapely.geometry import LinearRing, LineString, Point
 
 
@@ -49,7 +50,7 @@ class Lane:
         inferred_participants (list): he allowing type of traffic participants that can pass the area. If not specified, the area is not restricted to any type of traffic participants. Defaults to None.
         speed_limit (float): The speed limit in this area The unit is `m/s`. Defaults to None.
         speed_limit_mandatory (bool): Whether the speed limit is mandatory or not. Defaults to True.
-        custom_tags (dict): The custom tags of the area. Defaults to None.
+        explicit_centerline (LineString): The supplied travel-oriented centerline, if any.
         custom_tags (dict): The custom tags of the lane. Defaults to None.
         predecessors (set): The ids of the available lanes before entering the current lane.
         successors (set): The ids of the available lanes after exiting the current lane.
@@ -80,7 +81,8 @@ class Lane:
         "successors",
         "left_neighbors",
         "right_neighbors",
-        "_centerline",
+        "_explicit_centerline",
+        "_centerline_cache",
     )
 
     _speed_units = ["km/h", "mi/h", "m/s", "mph"]
@@ -102,6 +104,8 @@ class Lane:
         speed_limit_unit: str = "km/h",
         speed_limit_mandatory: bool = True,
         custom_tags: dict = None,
+        *,
+        centerline: Optional[LineString] = None,
     ):
         """Initialize an instance of this class.
 
@@ -120,7 +124,10 @@ class Lane:
             speed_limit (float, optional): The speed limit in this lane. Defaults to None.
             speed_limit_unit (str, optional): The unit of speed limit in this lane. The valid units are `km/h`, `mi/h`, and `m/s`. Defaults to "km/h". The speed limit will be automatically converted to `m/s` when initializing the instance. If the unit is invalid, the speed limit will be set to None.
             speed_limit_mandatory (bool, optional): Whether the speed limit is mandatory or not.
-            custom_tags (dict, optional): The custom tags of the lane. Defaults to None.
+            custom_tags (dict, optional): The custom tags of the lane. Legacy
+                `centerline` coordinates are accepted at construction.
+            centerline (LineString, optional): Explicit XY centerline in metres,
+                ordered along the travel direction. Takes precedence over legacy coordinates.
         """
         self.id_ = id_
         self.left_side = left_side
@@ -134,12 +141,16 @@ class Lane:
         self.inferred_participants = inferred_participants
         self.speed_limit_mandatory = speed_limit_mandatory
         self.custom_tags = custom_tags
-        self._centerline = {}
+        self._centerline_cache = {}
+        if centerline is not None:
+            self.set_centerline(centerline)
+        else:
+            self._explicit_centerline = self._legacy_centerline()
 
-        if None not in [left_side, right_side]:
-            self.geometry = LinearRing(
-                list(left_side.coords) + list(reversed(list(right_side.coords)))
-            )
+        if left_side is not None and right_side is not None:
+            left = np.asarray(left_side.coords)
+            right = np.asarray(right_side.coords)
+            self.geometry = LinearRing(np.concatenate((left, right[::-1])))
         else:
             self.geometry = geometry
 
@@ -149,6 +160,27 @@ class Lane:
         self.successors = set()
         self.left_neighbors = set()
         self.right_neighbors = set()
+
+    def _legacy_centerline(self) -> Optional[LineString]:
+        """Import legacy coordinates without modifying caller-owned metadata."""
+        if not self.custom_tags or "centerline" not in self.custom_tags:
+            return None
+        coords = np.asarray(self.custom_tags["centerline"], dtype=float)
+        if coords.ndim == 2 and coords.shape[1] == 2 and len(coords) >= 2:
+            return LineString(coords)
+        return None
+
+    def __setstate__(self, state):
+        """Restore slotted lanes, discarding obsolete samples from older map files."""
+        attributes, slots = state
+        if attributes:
+            self.__dict__.update(attributes)
+        for key, value in slots.items():
+            if key != "_centerline":
+                setattr(self, key, value)
+        if "_explicit_centerline" not in slots:
+            self._explicit_centerline = self._legacy_centerline()
+            self._centerline_cache = {}
 
     def _set_speed_limit_unit(self, speed_limit: float, speed_limit_unit: str):
         if speed_limit_unit not in self._speed_units:
@@ -190,61 +222,69 @@ class Lane:
             return float(self.geometry.length) / 2.0
         return 0.0
 
-    def centerline(self, sample_spacing_m: Optional[float] = 10.0) -> Optional[LineString]:
-        """Return the lane centerline if it can be obtained.
+    @property
+    def explicit_centerline(self) -> Optional[LineString]:
+        """Return the supplied centerline without inferring one from the boundaries."""
+        return self._explicit_centerline
 
-        When an explicit centerline is not stored in ``custom_tags``, pair the
-        two lane boundaries at metric intervals. The default keeps the
-        approximation bounded for long lanes while callers that need to
-        reproduce the historical fixed-ten-point representation may pass
-        ``None`` explicitly.
+    def set_centerline(self, centerline: Optional[LineString]) -> None:
+        """Replace the travel-oriented XY line in metres, or resume inference with None.
+
+        Raises:
+            TypeError: The supplied geometry is not a LineString.
+            ValueError: The supplied line is empty or has elevation.
+        """
+        if centerline is not None:
+            if not isinstance(centerline, LineString):
+                raise TypeError("centerline must be a LineString or None")
+            if centerline.is_empty or centerline.has_z:
+                raise ValueError("centerline must be a nonempty XY LineString")
+        if self.custom_tags is not None and "centerline" in self.custom_tags:
+            self.custom_tags = self.custom_tags.copy()
+            del self.custom_tags["centerline"]
+        self._explicit_centerline = centerline
+        self._centerline_cache.clear()
+
+    def centerline(self, sample_spacing_m: Optional[float] = 10.0) -> Optional[LineString]:
+        """Return the travel-oriented centerline, or None without usable geometry.
+
+        An explicit line retains its original samples at every spacing. Otherwise
+        pair the two sides at equal fractions of their lengths and average their
+        XY coordinates. The result is cached for each spacing and pair of sides.
 
         Args:
-            sample_spacing_m: Maximum boundary-pair spacing in metres.
-                ``None`` selects the legacy fixed-ten-point approximation.
+            sample_spacing_m: Maximum boundary sampling interval in metres.
+                Use None for exactly ten samples.
 
-        The result is cached per sampling mode. In the parsers and generators
-        the side boundaries are set once at construction, so the cache is
-        safe; code that reassigns ``left_side`` / ``right_side`` /
-        ``custom_tags`` afterwards must clear ``lane._centerline``.
+        Raises:
+            ValueError: The requested interval for boundary sampling is not positive.
         """
+        if self._explicit_centerline is not None:
+            return self._explicit_centerline
 
-        if sample_spacing_m in self._centerline:
-            return self._centerline[sample_spacing_m]
-
-        if self.custom_tags is not None and "centerline" in self.custom_tags:
-            centerline = np.asarray(self.custom_tags["centerline"], dtype=float)
-            if centerline.ndim == 2 and centerline.shape[1] == 2 and len(centerline) >= 2:
-                self._centerline[sample_spacing_m] = LineString(centerline)
-                return self._centerline[sample_spacing_m]
-
-        if self.left_side is None or self.right_side is None:
+        left, right = self.left_side, self.right_side
+        if left is None or right is None:
             return None
 
-        left = LineString(self.left_side)
-        right = LineString(self.right_side)
-        if left.length <= 0.0 or right.length <= 0.0:
+        # Shapely geometries are immutable. Replacing either side invalidates this sample.
+        cached = self._centerline_cache.get(sample_spacing_m)
+        if cached is not None and cached[0] is left and cached[1] is right:
+            return cached[2]
+
+        left_length, right_length = left.length, right.length
+        if left_length <= 0.0 or right_length <= 0.0:
             return None
 
-        if sample_spacing_m is None:
-            sample_count = 10
-        else:
+        sample_count = 10
+        if sample_spacing_m is not None:
             if sample_spacing_m <= 0.0:
                 raise ValueError("sample_spacing_m must be positive or None")
-            sample_count = max(
-                10, int(np.ceil(max(left.length, right.length) / sample_spacing_m)) + 1
-            )
+            length = max(left_length, right_length)
+            sample_count = max(10, int(np.ceil(length / sample_spacing_m)) + 1)
 
-        samples = np.linspace(0.0, 1.0, num=sample_count)
-        points = []
-        for ratio in samples:
-            left_point = left.interpolate(float(ratio), normalized=True)
-            right_point = right.interpolate(float(ratio), normalized=True)
-            points.append(
-                (0.5 * (left_point.x + right_point.x), 0.5 * (left_point.y + right_point.y))
-            )
-        self._centerline[sample_spacing_m] = LineString(points)
-        return self._centerline[sample_spacing_m]
+        centerline = interpolate_centerline(left, right, sample_count)
+        self._centerline_cache[sample_spacing_m] = (left, right, centerline)
+        return centerline
 
     def get_width(self, samples: int = 5, default: Optional[float] = None) -> Optional[float]:
         """Estimate lane width by sampling distances between left and right boundaries."""
@@ -308,17 +348,17 @@ class Lane:
 
         return False
 
-    def add_related_lane(self, id_: Union[str, list], relationship: LaneRelationship):
+    def add_related_lane(self, id_: Union[str, int, list], relationship: LaneRelationship):
         """Add a related lane's id to the corresponding list
 
         Args:
-            id_ (str): The related lane's id
+            id_ (str | int | list): The related lane ID or a list of IDs.
             relationship (LaneRelationship): The relationship of the lanes. The possible values are 1/`PREDECESSOR`, 2/`SUCCESSOR`, 3/`LEFT_NEIGHBOR`, and 4/`RIGHT_NEIGHBOR`.
         """
         if id_ is None:
             return
 
-        if isinstance(id_, str):
+        if isinstance(id_, (str, int)):
             if id_ == self.id_:
                 logging.warning(f"Lane {self.id_} cannot be a related lane to itself.")
                 return
@@ -352,3 +392,17 @@ class Lane:
                 self.left_neighbors.update(id_)
             elif relationship == LaneRelationship.RIGHT_NEIGHBOR:
                 self.right_neighbors.update(id_)
+
+
+def interpolate_centerline(left: LineString, right: LineString, sample_count: int) -> LineString:
+    """Average XY positions at equal fractions along two travel-oriented sides."""
+    samples = np.linspace(0.0, 1.0, sample_count)
+    points = shapely.line_interpolate_point([left, right], samples[:, None], normalized=True)
+    xy = shapely.get_coordinates(points).reshape(sample_count, 2, 2)
+    return LineString((xy[:, 0] + xy[:, 1]) * 0.5)
+
+
+def link_lanes(predecessor: Lane, successor: Lane) -> None:
+    """Register travel from the predecessor to the successor on both lanes."""
+    predecessor.add_related_lane(successor.id_, LaneRelationship.SUCCESSOR)
+    successor.add_related_lane(predecessor.id_, LaneRelationship.PREDECESSOR)

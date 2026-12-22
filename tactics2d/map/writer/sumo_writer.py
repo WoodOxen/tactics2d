@@ -16,8 +16,10 @@ import logging
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 
-import numpy as np
+import shapely
 from shapely.geometry import LineString
+
+from tactics2d.map.element.lane import Lane, interpolate_centerline
 
 
 class SumoWriter:
@@ -29,7 +31,7 @@ class SumoWriter:
     Tactics2D id as the edge id.
 
     Lane centre-lines are derived in the following priority order:
-      1. ``custom_tags["centerline"]`` if present and has >= 2 points.
+      1. The travel-oriented ``Lane.explicit_centerline`` when supplied.
       2. Midpoint interpolation from ``left_side`` and ``right_side``.
     """
 
@@ -126,13 +128,13 @@ class SumoWriter:
         sumo_id = (lane.custom_tags or {}).get("sumo_id") or f"{edge.get('id')}_{index}"
         centerline = self._get_centerline(lane)
 
-        if len(centerline) < 2:
+        if centerline is None:
             logging.debug("Skipping lane %s: could not compute a valid centerline.", sumo_id)
             return
 
         speed = lane.speed_limit if lane.speed_limit else self._DEFAULT_SPEED
         width = self._get_width(lane)
-        length = float(LineString(centerline).length)
+        length = centerline.length
 
         ET.SubElement(
             edge,
@@ -143,7 +145,7 @@ class SumoWriter:
                 "speed": f"{speed:.2f}",
                 "length": f"{length:.2f}",
                 "width": f"{width:.2f}",
-                "shape": self._shape_to_str(centerline),
+                "shape": self._shape_to_str(centerline.coords),
             },
         )
 
@@ -243,61 +245,33 @@ class SumoWriter:
         return 0
 
     @staticmethod
-    def _get_centerline(lane) -> list:
-        """Compute the lane centerline from available geometry.
+    def _get_centerline(lane: Lane) -> LineString | None:
+        """Keep explicit samples or use SUMO's original boundary sampling policy."""
+        if lane.explicit_centerline is not None:
+            return lane.explicit_centerline
 
-        Priority:
-          1. custom_tags["centerline"] if present and valid.
-          2. Direct coordinate midpoint when left/right have equal point count.
-          3. Normalized interpolation from left_side and right_side.
-        """
-        tags = getattr(lane, "custom_tags", None) or {}
-        centerline = tags.get("centerline")
-        if centerline and len(centerline) >= 2:
-            return centerline
-
-        left = lane.left_side
-        right = lane.right_side
+        left, right = lane.left_side, lane.right_side
         if left is None or right is None:
-            return []
-
-        try:
-            left_coords = list(left.coords)
-            right_coords = list(right.coords)
-        except Exception:
-            # Fallback to returning empty list if coordinate extraction fails
-            # CodeQL doesn't usually flag this since it returns a value and isn't empty,
-            # but left the comment intact just in case.
-            return []
-
-        if len(left_coords) < 2 or len(right_coords) < 2:
-            return []
-
-        if len(left_coords) == len(right_coords):
-            return [
-                ((lx + rx) / 2.0, (ly + ry) / 2.0)
-                for (lx, ly), (rx, ry) in zip(left_coords, right_coords)
-            ]
+            return None
+        left_count, right_count = shapely.get_num_points([left, right])
+        if min(left_count, right_count) < 2:
+            return None
+        if left_count == right_count:
+            return LineString(
+                (shapely.get_coordinates(left) + shapely.get_coordinates(right)) * 0.5
+            )
 
         length = min(left.length, right.length)
         if length < 1e-6:
-            return []
-
-        n = max(2, int(length / 0.5))
-        s_vals = np.linspace(0.0, 1.0, n)
-        result = []
-        for s in s_vals:
-            lp = left.interpolate(float(s), normalized=True)
-            rp = right.interpolate(float(s), normalized=True)
-            result.append(((lp.x + rp.x) / 2.0, (lp.y + rp.y) / 2.0))
-        return result
+            return None
+        return interpolate_centerline(left, right, max(2, int(length / 0.5)))
 
     @staticmethod
     def _get_width(lane: Lane) -> float:
         return lane.get_width(samples=SumoWriter._WIDTH_SAMPLES, default=SumoWriter._DEFAULT_WIDTH)
 
     @staticmethod
-    def _shape_to_str(coords: list) -> str:
+    def _shape_to_str(coords) -> str:
         """Convert a coordinate list to SUMO shape string format."""
         if not coords:
             return ""

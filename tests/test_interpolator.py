@@ -17,7 +17,25 @@ from scipy.special import comb
 sys.path.append(".")
 sys.path.append("..")
 
-from tactics2d.interpolator import Bezier, BSpline, CubicSpline, Dubins, ReedsShepp, Spiral
+from tactics2d.interpolator import (
+    Bezier,
+    BSpline,
+    CubicSpline,
+    Dubins,
+    ParamPoly3,
+    ReedsShepp,
+    Spiral,
+)
+
+
+@pytest.mark.math
+def test_param_poly3_sampling_keeps_the_default_and_endpoints():
+    args = (1.0, (2.0, 3.0), 0.0, 0, 1, 0, 0, 0, 0, 0, 0)
+    assert ParamPoly3.get_curve(*args).shape == (10, 2)
+    samples = ParamPoly3.get_curve(*args, n_interpolation=3)
+    np.testing.assert_allclose(samples, [[2, 3], [2.5, 3], [3, 3]])
+    with pytest.raises(ValueError, match="at least 2"):
+        ParamPoly3.get_curve(*args, n_interpolation=1)
 
 
 def compare_similarity(curve1: np.ndarray, curve2: np.ndarray, diff: float = 0.001) -> bool:

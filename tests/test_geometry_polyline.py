@@ -23,6 +23,7 @@ from tactics2d.geometry.polyline import (
     find_intersection_point,
     has_self_intersection,
     heading_at_arc_length,
+    left_normals,
     offset,
     point_at_arc_length,
     project_arc_length,
@@ -41,6 +42,13 @@ def test_offset_rejects_malformed_polylines(bad):
     """Inputs that are not (N, 2) with N >= 2 are rejected."""
     with pytest.raises(ValueError):
         offset(np.asarray(bad), 1.0)
+
+
+@pytest.mark.math
+def test_left_normals_follow_travel_direction():
+    np.testing.assert_allclose(left_normals(STRAIGHT), [[0.0, 1.0]] * 3)
+    assert left_normals(np.empty((0, 2))).shape == (0, 2)
+    np.testing.assert_allclose(left_normals(np.array([[1.0, 2.0]])), [[0.0, 0.0]])
 
 
 @pytest.mark.math
