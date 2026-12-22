@@ -41,6 +41,10 @@ class Router:
             preset.
         heuristic_builder: Optional A* heuristic builder. When omitted, a
             center-point Euclidean heuristic is used.
+        participant: Restrict routing to lanes accessible to ``car``, ``bus``,
+            ``emergency``, ``bicycle`` or ``pedestrian``. With a participant,
+            each endpoint must be within 20 metres of an accessible lane.
+            The default ``None`` keeps unrestricted lane selection.
     """
 
     def __init__(
@@ -55,7 +59,9 @@ class Router:
         close_gaps: bool = False,
         max_gap: float = 2.5,
         max_heading_diff_deg: float = 45.0,
+        participant: Optional[str] = None,
     ):
+        self.participant = participant
         self.algorithm = algorithm
         self.include_neighbors = include_neighbors
         self.lane_change_penalty = lane_change_penalty
@@ -69,6 +75,7 @@ class Router:
 
     def plan(self, map_: Map, start: Sequence[float], goal: Sequence[float]) -> Route:
         graph_builder = GraphBuilder(
+            participant=self.participant,
             include_neighbors=self.include_neighbors,
             lane_change_penalty=self.lane_change_penalty,
             cost_mode=self.cost_mode,
@@ -80,30 +87,55 @@ class Router:
         )
         routing_graph = graph_builder.build(map_)
 
-        start_lane_id = map_.find_nearest_lane(start)
-        goal_lane_id = map_.find_nearest_lane(goal)
+        def match_endpoint(point):
+            if self.participant is None:
+                return map_.find_nearest_lane(point)
+            return map_.find_nearest_lane(
+                point, candidate_lane_ids=routing_graph.lane_ids, strict_radius=True
+            )
+
+        start_lane_id = match_endpoint(start)
+        goal_lane_id = match_endpoint(goal)
 
         route = Route(tuple(start[:2]), tuple(goal[:2]), start_lane_id, goal_lane_id)
         if start_lane_id is None or goal_lane_id is None:
             return route
 
-        start_idx = routing_graph.lane_id_to_index[start_lane_id]
-        goal_idx = routing_graph.lane_id_to_index[goal_lane_id]
+        # Both directions of a two-way lane occupy the same centerline.
+        # Nearest-point matching alone cannot distinguish them.
+        index = routing_graph.lane_id_to_index
 
-        if self.algorithm == "a_star":
-            heuristic_fn = self._build_heuristic(map_, routing_graph)
-            path_indices, total_cost, edge_relations = AlgorithmAdapter.a_star(
-                routing_graph, start_idx, goal_idx, heuristic_fn
-            )
-        else:
-            path_indices, total_cost, edge_relations = AlgorithmAdapter.dijkstra(
-                routing_graph, start_idx, goal_idx
-            )
+        def candidates(lane_id):
+            opposite = (map_.lanes[lane_id].custom_tags or {}).get("opposite_lane_id")
+            return (lane_id, opposite) if opposite in index else (lane_id,)
 
-        if not path_indices:
+        starts, goals = candidates(start_lane_id), candidates(goal_lane_id)
+        if len(starts) == 2 and goal_lane_id in starts:
+            lane = map_.lanes[start_lane_id]
+            if lane.project_point(route.start).s > lane.project_point(route.goal).s:
+                start_lane_id = starts[1]
+            starts = goals = (start_lane_id,)
+
+        heuristic = (
+            self._build_heuristic(map_, routing_graph) if self.algorithm == "a_star" else None
+        )
+        best = None
+        for source in starts:
+            for target in goals:
+                if heuristic is None:
+                    result = AlgorithmAdapter.dijkstra(routing_graph, index[source], index[target])
+                else:
+                    result = AlgorithmAdapter.a_star(
+                        routing_graph, index[source], index[target], heuristic
+                    )
+                if result[0] and (best is None or result[1] < best[1]):
+                    best = result
+        if best is None:
             return route
 
+        path_indices, total_cost, edge_relations = best
         route.lane_ids = [routing_graph.index_to_lane_id[idx] for idx in path_indices]
+        route.start_lane_id, route.goal_lane_id = route.lane_ids[0], route.lane_ids[-1]
         route.total_cost = total_cost
 
         centerlines = []

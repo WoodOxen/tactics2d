@@ -971,14 +971,33 @@ def test_resolve_nuplan_maps_root_official_layout(monkeypatch, tmp_path):
 
 
 def test_shift_map_origin_translates_map_and_participants():
+    from shapely.geometry import Point, box
+
+    from tactics2d.map.element import Node, Regulatory
+
     map_ = _fake_nuplan_map()
+    map_.add_node(Node("n", 365010, 143020))
+    stop = Regulatory(
+        "stop",
+        subtype="stop_line",
+        position=Point(365010, 143020),
+        custom_tags={"geometry": box(365009, 143018, 365011, 143022)},
+    )
+    map_.add_regulatory(stop)
+    assert "n" in map_.query_point((365010, 143020))
 
     origin = preview._shift_map_origin(map_)
 
     assert origin == (365000.0, 143000.0)
     assert map_.boundary == (-100.0, 100.0, -100.0, 100.0)
-    assert list(map_.roadlines["1"].geometry.coords)[0] == (-100.0, -50.0)
+    assert map_.roadlines["1"].geometry.coords[0] == (-100.0, -50.0)
     assert map_.junctions["3"].custom_tags["shape"][0] == (-50.0, -50.0)
+    assert "n" in map_.query_point((10, 20))
+    assert "n" not in map_.query_point((365010, 143020))
+    assert stop.position.equals(Point(10, 20))
+    assert stop.custom_tags["geometry"].equals(box(9, 18, 11, 22))
+    map_.add_node(Node("extra", -101, 0))
+    assert map_.boundary == (-101, 100, -100, 100)
 
     from tactics2d.participant.element import Vehicle
     from tactics2d.participant.trajectory import State, Trajectory
@@ -988,6 +1007,39 @@ def test_shift_map_origin_translates_map_and_participants():
     preview._shift_participants({1: vehicle}, origin)
 
     assert vehicle.trajectory.get_state(0).location == (10.0, 20.0)
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("cached", [True, False])
+def test_shift_map_origin_keeps_centerline_in_lane_frame(explicit, cached):
+    from shapely.geometry import LineString
+
+    from tactics2d.map.element import Lane
+
+    map_ = _fake_nuplan_map()
+
+    def boundary(y):
+        return LineString([(365000, y), (365010, y)])
+
+    center = (
+        LineString([(365000, 143000), (365005, 143001), (365010, 143000)]) if explicit else None
+    )
+    lane = Lane("lane", boundary(143002), boundary(142998), centerline=center)
+    map_.add_lane(lane)
+    if cached:
+        lane.centerline()
+        lane.centerline(0.5)
+
+    preview._shift_map_origin(map_)
+
+    assert (lane.explicit_centerline is not None) == explicit
+    assert lane.left_side.coords[0] == (0, 2)
+    for spacing in (10.0, 0.5):
+        line = lane.centerline(spacing)
+        assert line.coords[0] == (0, 0)
+        assert line.coords[-1] == (10, 0)
+        if explicit:
+            assert line.coords[1] == (5, 1)
 
 
 def test_bev_camera_renders_other_participants():
@@ -1439,6 +1491,18 @@ def _write_womd_shard(path, scenario_ids=("aaaa1111", "bbbb2222")):
             shard.write(TFRecordWriter.masked_crc(length_bytes))
             shard.write(record)
             shard.write(TFRecordWriter.masked_crc(record))
+
+
+def test_womd_catalog_stops_at_display_limit(monkeypatch, tmp_path):
+    shard = tmp_path / "WOMD" / "sample.tfrecord"
+    shard.parent.mkdir()
+    _write_womd_shard(shard, ("first",))
+    with shard.open("ab") as handle:
+        handle.write(b"truncated")
+    monkeypatch.setenv(preview.DATA_ROOT_ENV, str(tmp_path))
+    monkeypatch.setattr(preview, "_WOMD_MAX_SCENARIOS_PER_SHARD", 1)
+
+    assert preview.discover_womd_datasets()[0]["files"] == ["sample.tfrecord/first"]
 
 
 def test_load_womd_preview_scene_synthetic(tmp_path):

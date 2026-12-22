@@ -26,6 +26,8 @@ class ParamPoly3:
         cV: float,
         dV: float,
         p_range_type: str = "normalized",
+        *,
+        n_interpolation: int | None = None,
     ) -> np.ndarray:
         """Get the points on a paramPoly3 curve defined in the OpenDRIVE standard.
 
@@ -44,13 +46,18 @@ class ParamPoly3:
             p_range_type (str): Parameter range type as specified in OpenDRIVE.
                 "normalized" maps p in [0, 1]; "arcLength" maps p in [0, length].
                 Defaults to "normalized".
+            n_interpolation (int, optional): Number of samples including both endpoints.
+                The default uses max(2, int(length / 0.1)) for length in metres.
 
         Returns:
             np.ndarray: World-coordinate points on the curve. Shape is (n, 2).
         """
         p_max = length if p_range_type == "arcLength" else 1.0
-        n_interpolate = max(2, int(length / 0.1))
-        p = np.linspace(0, p_max, n_interpolate)
+        if n_interpolation is None:
+            n_interpolation = max(2, int(length / 0.1))
+        elif n_interpolation < 2:
+            raise ValueError("n_interpolation must be at least 2.")
+        p = np.linspace(0, p_max, n_interpolation)
 
         u = aU + bU * p + cU * p**2 + dU * p**3
         v = aV + bV * p + cV * p**2 + dV * p**3

@@ -5,9 +5,14 @@
 
 import enum
 import warnings
-from typing import Iterable, Optional, Sequence, Tuple
+from collections import defaultdict
+from contextlib import contextmanager
+from itertools import product
+from math import isnan
+from typing import Collection, Iterable, Optional, Sequence, Tuple, Union
 
 import numpy as np
+import shapely
 
 try:
     from shapely.strtree import STRtree
@@ -53,6 +58,10 @@ class Map:
         boundary (tuple): The boundary of the map expressed in the form of (min_x, max_x, min_y, max_y). This attribute is **read-only**.
     """
 
+    # Older serialized maps have neither of these transient attributes.
+    _pending_elements = None
+    _unindexed_lane_ids = None
+
     def __init__(self, name: str = None, scenario_type: str = None, country: str = None):
         """Initialize the attributes in the class.
 
@@ -78,9 +87,7 @@ class Map:
         self._spatial_index = None
         self._spatial_index_dirty = True
         self._element_geometries = {}  # element_id -> geometry
-        self._spatial_geometries = []  # List of geometries for STRtree (parallel to _spatial_ids)
-        self._spatial_ids = []  # List of element IDs corresponding to geometries
-        self._geometry_to_id = {}  # geometry id -> element_id for fast lookup
+        self._spatial_ids = []
 
         self._boundary = None
         # For incremental boundary updates
@@ -89,81 +96,96 @@ class Map:
         self._min_y = None
         self._max_y = None
 
+    @contextmanager
+    def batch_load(self):
+        """Batch spatial updates while adding elements to this map.
+
+        Element lookups and ID checks remain immediate. Reading the boundary or
+        querying the map flushes pending updates, as does leaving the outermost
+        block. Elements added before an exception remain in the map.
+        """
+        if self._pending_elements is not None:
+            yield self
+            return
+
+        self._pending_elements = {}
+        try:
+            yield self
+        finally:
+            try:
+                self._flush_batch()
+            finally:
+                self._pending_elements = None
+
+    def _register_element(self, element):
+        self._boundary = None
+        if self._pending_elements is not None:
+            if isinstance(element, Node) or getattr(element, "geometry", None) is not None:
+                self._pending_elements[element.id_] = element
+                return
+            # An element losing its geometry also loses its position in the index.
+            self._pending_elements.pop(element.id_, None)
+        self._add_element_to_spatial_index(element.id_, element)
+        self._update_boundary_with_element(element)
+
+    def _flush_batch(self):
+        if not self._pending_elements:
+            return
+
+        # A replacement invalidates the previous extent, which may shrink.
+        recompute = self._min_x is None and bool(self._element_geometries)
+        coords = [
+            (node.x, node.y) for node in self._pending_elements.values() if isinstance(node, Node)
+        ]
+        points = shapely.points(coords) if coords else ()
+        node_points = iter(points)
+        geometries = []
+        for key, element in self._pending_elements.items():
+            if isinstance(element, Node):
+                self._element_geometries[key] = next(node_points)
+            else:
+                self._element_geometries[key] = element.geometry
+                geometries.append(element.geometry)
+
+        self._spatial_index_dirty = True
+        self._pending_elements.clear()
+
+        if recompute:
+            geometries = list(self._element_geometries.values())
+        elif coords:
+            self._extend_boundary(*shapely.total_bounds(points))
+        if geometries:
+            self._extend_boundary(*shapely.total_bounds(geometries))
+
     @property
     def boundary(self):
+        self._flush_batch()
         if self._boundary is not None:
             return self._boundary
 
-        # If min/max values are available, use them to compute boundary
-        if (
-            self._min_x is not None
-            and self._max_x is not None
-            and self._min_y is not None
-            and self._max_y is not None
-        ):
+        if self._min_x is None:
+            # Some generators populate element dictionaries without building an index.
+            if self.nodes:
+                xs = [node.x for node in self.nodes.values()]
+                ys = [node.y for node in self.nodes.values()]
+                self._extend_boundary(min(xs), min(ys), max(xs), max(ys))
+            geometries = [
+                element.geometry
+                for group in (self.lanes, self.areas, self.roadlines)
+                for element in group.values()
+            ]
+            if geometries:
+                self._extend_boundary(*shapely.total_bounds(geometries))
+
+        if self._min_x is None:
+            self._boundary = (0.0, 0.0, 0.0, 0.0)
+        else:
             self._boundary = (
                 np.floor(self._min_x),
                 np.ceil(self._max_x),
                 np.floor(self._min_y),
                 np.ceil(self._max_y),
             )
-            return self._boundary
-
-        # Otherwise compute boundary from all elements and update min/max values
-        # Collect all coordinates for vectorized min/max computation
-        all_x = []
-        all_y = []
-
-        # Collect node coordinates
-        for node in self.nodes.values():
-            all_x.append(node.x)
-            all_y.append(node.y)
-
-        # Collect lane coordinates
-        for lane in self.lanes.values():
-            if not hasattr(lane, "geometry") or lane.geometry is None:
-                continue
-            coords = np.array(lane.geometry.coords)
-            if len(coords) > 0:
-                all_x.extend(coords[:, 0])
-                all_y.extend(coords[:, 1])
-
-        # Collect area coordinates (exterior only)
-        for area in self.areas.values():
-            if not hasattr(area, "geometry") or area.geometry is None:
-                continue
-            coords = np.array(area.geometry.exterior.coords)
-            if len(coords) > 0:
-                all_x.extend(coords[:, 0])
-                all_y.extend(coords[:, 1])
-
-        # Collect roadline coordinates
-        for roadline in self.roadlines.values():
-            if not hasattr(roadline, "geometry") or roadline.geometry is None:
-                continue
-            coords = np.array(roadline.geometry.coords)
-            if len(coords) > 0:
-                all_x.extend(coords[:, 0])
-                all_y.extend(coords[:, 1])
-
-        # Regulatory elements currently not included in boundary calculation
-        # TODO: get shape of regulations
-
-        if len(all_x) == 0:
-            self._boundary = (0.0, 0.0, 0.0, 0.0)
-            # Keep min/max as None for empty map to allow proper incremental updates
-        else:
-            x_min = np.min(all_x)
-            x_max = np.max(all_x)
-            y_min = np.min(all_y)
-            y_max = np.max(all_y)
-            self._boundary = (np.floor(x_min), np.ceil(x_max), np.floor(y_min), np.ceil(y_max))
-            # Update min/max values for future incremental updates
-            self._min_x = x_min
-            self._max_x = x_max
-            self._min_y = y_min
-            self._max_y = y_max
-
         return self._boundary
 
     def _get_element_geometry(self, element):
@@ -175,58 +197,34 @@ class Map:
             return Point(element.x, element.y)
         return None
 
-    def _update_boundary_with_coords(self, coords):
-        """Update min/max coordinates with new coordinate array.
-
-        Args:
-            coords: numpy array of shape (N, 2) or list of (x, y) tuples
-        """
-        if coords is None or len(coords) == 0:
+    def _update_boundary_with_element(self, element):
+        """Extend the cached map bounds using one element's XY extent."""
+        if self._min_x is None and len(self._element_geometries) > 1:
+            # Replacement invalidated the old extent. Leave it unset until
+            # boundary can recompute it from all remaining elements.
             return
 
-        coords_array = np.array(coords)
-        if len(coords_array.shape) == 1:
-            # Single point (x, y)
-            x, y = coords_array
-            x_vals = np.array([x])
-            y_vals = np.array([y])
+        if isinstance(element, Node):
+            xmin = xmax = element.x
+            ymin = ymax = element.y
         else:
-            x_vals = coords_array[:, 0]
-            y_vals = coords_array[:, 1]
+            geometry = getattr(element, "geometry", None)
+            if geometry is None:
+                return
+            xmin, ymin, xmax, ymax = geometry.bounds
+        self._extend_boundary(xmin, ymin, xmax, ymax)
 
-        # Update min/max values
+    def _extend_boundary(self, xmin, ymin, xmax, ymax):
+        if isnan(xmin):  # Shapely returns four NaNs for an empty geometry.
+            return
         if self._min_x is None:
-            self._min_x = np.min(x_vals)
-            self._max_x = np.max(x_vals)
-            self._min_y = np.min(y_vals)
-            self._max_y = np.max(y_vals)
+            self._min_x, self._max_x = xmin, xmax
+            self._min_y, self._max_y = ymin, ymax
         else:
-            self._min_x = min(self._min_x, np.min(x_vals))
-            self._max_x = max(self._max_x, np.max(x_vals))
-            self._min_y = min(self._min_y, np.min(y_vals))
-            self._max_y = max(self._max_y, np.max(y_vals))
-
-    def _update_boundary_with_element(self, element):
-        """Update boundary with coordinates from a map element."""
-        if hasattr(element, "x") and hasattr(element, "y"):
-            # Node-like element
-            self._update_boundary_with_coords([(element.x, element.y)])
-        elif hasattr(element, "geometry") and element.geometry is not None:
-            # Geometry-based element
-            geom = element.geometry
-            # Handle Polygon first (has exterior attribute, coords raises NotImplementedError)
-            try:
-                # Try to access exterior for Polygon
-                self._update_boundary_with_coords(list(geom.exterior.coords))
-            except AttributeError:
-                # Not a Polygon, try coords for LineString, LinearRing, etc.
-                try:
-                    self._update_boundary_with_coords(list(geom.coords))
-                except NotImplementedError:
-                    # Polygon's coords raises NotImplementedError, but we already tried exterior
-                    # This shouldn't happen if exterior check worked
-                    pass
-            # Other geometry types could be added here
+            self._min_x = min(self._min_x, xmin)
+            self._max_x = max(self._max_x, xmax)
+            self._min_y = min(self._min_y, ymin)
+            self._max_y = max(self._max_y, ymax)
 
     def _add_element_to_spatial_index(self, element_id, element):
         """Add or update element geometry in spatial index data."""
@@ -239,34 +237,19 @@ class Map:
             del self._element_geometries[element_id]
             self._spatial_index_dirty = True
 
-    def _rebuild_spatial_index(self):
-        """Rebuild spatial index if dirty and STRtree is available."""
+    def _ensure_spatial_index(self) -> bool:
+        """Flush pending changes and report whether an index is available."""
+        self._flush_batch()
         if not HAS_STRTREE:
-            return
-        if self._spatial_index_dirty and self._element_geometries:
-            # Build parallel lists of geometries and IDs
-            self._spatial_geometries = []
-            self._spatial_ids = []
-            # Build mapping from geometry to ID for fast lookup
-            self._geometry_to_id = {}
-            for elem_id, geom in self._element_geometries.items():
-                self._spatial_geometries.append(geom)
-                self._spatial_ids.append(elem_id)
-                # Use id(geom) as key since shapely geometries may not be hashable
-                self._geometry_to_id[id(geom)] = elem_id
-
-            self._spatial_index = STRtree(self._spatial_geometries)
-            self._spatial_index_dirty = False
-        elif not self._element_geometries:
-            self._spatial_index = None
-            self._spatial_geometries = []
-            self._spatial_ids = []
-            self._geometry_to_id = {}
-
-    def _ensure_spatial_index(self):
-        """Ensure spatial index is up to date."""
+            return False
         if self._spatial_index_dirty:
-            self._rebuild_spatial_index()
+            # STRtree returns positions, so IDs stay distinct even for shared geometries.
+            self._spatial_ids = list(self._element_geometries)
+            self._spatial_index = (
+                STRtree(list(self._element_geometries.values())) if self._spatial_ids else None
+            )
+            self._spatial_index_dirty = False
+        return self._spatial_index is not None
 
     def query_point(self, point, buffer=1.0):
         """Query elements near a point within given buffer distance.
@@ -278,27 +261,12 @@ class Map:
         Returns:
             List of element IDs near the point
         """
-        if not HAS_STRTREE or not self._element_geometries:
+        if not self._ensure_spatial_index():
             return []
-
-        self._ensure_spatial_index()
-        from shapely.geometry import Point as ShapelyPoint
-
-        if not isinstance(point, ShapelyPoint):
-            point = ShapelyPoint(point)
-
-        query_geom = point.buffer(buffer)
-        results = self._spatial_index.query(query_geom)
-
-        # Convert geometry results back to element IDs using geometry to ID mapping
-        element_ids = []
-        for idx in results:
-            # Get geometry by index from spatial_geometries list
-            geom = self._spatial_geometries[idx]
-            elem_id = self._geometry_to_id.get(id(geom))
-            if elem_id is not None:
-                element_ids.append(elem_id)
-        return element_ids
+        if not isinstance(point, Point):
+            point = Point(point)
+        indices = self._spatial_index.query(point.buffer(buffer))
+        return [self._spatial_ids[i] for i in indices]
 
     def query_bbox(self, bbox):
         """Query elements within a bounding box.
@@ -309,38 +277,43 @@ class Map:
         Returns:
             List of element IDs within the bounding box
         """
-        if not HAS_STRTREE or not self._element_geometries:
+        if not self._ensure_spatial_index():
             return []
+        query_box = shapely.box(bbox[0], bbox[2], bbox[1], bbox[3])
+        return [self._spatial_ids[i] for i in self._spatial_index.query(query_box)]
 
-        self._ensure_spatial_index()
-        from shapely.geometry import box
-
-        query_box = box(bbox[0], bbox[2], bbox[1], bbox[3])
-        results = self._spatial_index.query(query_box)
-
-        # Convert geometry results back to element IDs using geometry to ID mapping
-        element_ids = []
-        for idx in results:
-            # Get geometry by index from spatial_geometries list
-            geom = self._spatial_geometries[idx]
-            elem_id = self._geometry_to_id.get(id(geom))
-            if elem_id is not None:
-                element_ids.append(elem_id)
-        return element_ids
+    def _nearby_lane_ids(self, point, radius):
+        """Include lanes with a centerline but no polygon in pose matching."""
+        if not HAS_STRTREE:
+            return list(self.lanes)
+        nearby = [key for key in self.query_point(point, buffer=radius) if key in self.lanes]
+        if self._unindexed_lane_ids is None:
+            self._unindexed_lane_ids = [
+                key for key in self.lanes if key not in self._element_geometries
+            ]
+        nearby.extend(self._unindexed_lane_ids)
+        return nearby
 
     def find_nearest_lane(
         self,
         point: Sequence[float],
-        candidate_lane_ids: Optional[Iterable[str]] = None,
+        candidate_lane_ids: Optional[Iterable[Union[str, int]]] = None,
         search_radius: float = 20.0,
-    ) -> Optional[str]:
-        """Return the lane nearest to a world position."""
+        *,
+        strict_radius: bool = False,
+    ) -> Optional[Union[str, int]]:
+        """Return the lane nearest to a world position.
+
+        By default, `search_radius` in metres only narrows the initial spatial
+        search when candidates are omitted. Set `strict_radius` to return None
+        if the nearest lane exceeds that distance, even with explicit candidates.
+        """
 
         query = Point(point[0], point[1])
         lane_ids = (
-            list(candidate_lane_ids)
+            candidate_lane_ids
             if candidate_lane_ids is not None
-            else self.query_point(point, buffer=search_radius) or list(self.lanes)
+            else self._nearby_lane_ids(query, search_radius) or self.lanes
         )
         best_id = None
         best_distance = np.inf
@@ -355,6 +328,8 @@ class Map:
             distance = geometry.distance(query)
             if distance < best_distance:
                 best_id, best_distance = lane_id, distance
+        if strict_radius and best_distance > search_radius:
+            return None
         return best_id
 
     def find_lane_at_pose(
@@ -364,23 +339,20 @@ class Map:
         heading: float,
         radius: float = 8.0,
         heading_tolerance_deg: float = 60.0,
+        *,
+        candidate_lane_ids: Optional[Collection[Union[str, int]]] = None,
     ) -> Optional[Tuple[object, float]]:
-        """Return the closest lane whose direction agrees with a pose."""
+        """Return the closest candidate agreeing with the pose, and its local s in metres."""
 
         tolerance = np.radians(heading_tolerance_deg)
         best = None
         best_distance = radius
-        candidate_ids = None
-        if HAS_STRTREE and self._element_geometries:
-            nearby = set(self.query_point((x, y), buffer=radius))
-            # Elements without indexable geometry still need the historical
-            # projection fallback. Iterating the lane dictionary below keeps
-            # tie-breaking identical to the full scan.
-            candidate_ids = nearby | {
-                lane_id for lane_id in self.lanes if lane_id not in self._element_geometries
-            }
+        # Keep dictionary order for deterministic tie-breaking.
+        candidate_ids = set(self._nearby_lane_ids((x, y), radius)) if HAS_STRTREE else None
         for lane_id, lane in self.lanes.items():
             if candidate_ids is not None and lane_id not in candidate_ids:
+                continue
+            if candidate_lane_ids is not None and lane_id not in candidate_lane_ids:
                 continue
             projection = lane.project_point((x, y))
             if projection is None or projection.distance > best_distance:
@@ -403,14 +375,20 @@ class Map:
         heading_weight: float = 2.0,
         preferred_lane_ids: Iterable[str] = (),
         off_route_penalty: float = 0.0,
-    ) -> Optional[str]:
-        """Match a pose using distance, heading, and optional route preference."""
+        *,
+        candidate_lane_ids: Optional[Collection[Union[str, int]]] = None,
+    ) -> Optional[Union[str, int]]:
+        """Score eligible lanes by distance, heading, and optional route preference.
+
+        When supplied, `candidate_lane_ids` limits both spatial matches and
+        nearby connected lanes, including those on the preferred route.
+        """
 
         if not self.lanes:
             return None
-        nearby = list(self.query_point((x, y), buffer=radius))
+        nearby = self._nearby_lane_ids((x, y), radius)
         if not nearby:
-            nearest = self.find_nearest_lane((x, y), search_radius=radius)
+            nearest = self.find_nearest_lane((x, y), candidate_lane_ids, search_radius=radius)
             nearby = [] if nearest is None else [nearest]
         candidate_ids = set(nearby)
         for lane_id in tuple(nearby):
@@ -424,6 +402,8 @@ class Map:
                         *lane.successors,
                     }
                 )
+        if candidate_lane_ids is not None:
+            candidate_ids.intersection_update(candidate_lane_ids)
         preferred = set(preferred_lane_ids)
         best_id = None
         best_score = np.inf
@@ -473,10 +453,7 @@ class Map:
                 raise KeyError(f"The id of Node {node.id_} is used by the other road element.")
         self.nodes[node.id_] = node
         self.ids[node.id_] = MapElement.NODE
-        self._add_element_to_spatial_index(node.id_, node)
-        # Update boundary with new element
-        self._update_boundary_with_element(node)
-        self._boundary = None  # Invalidate cached boundary
+        self._register_element(node)
 
     def add_roadline(self, roadline: RoadLine):
         """This function adds a roadline to the map.
@@ -502,10 +479,7 @@ class Map:
 
         self.roadlines[roadline.id_] = roadline
         self.ids[roadline.id_] = MapElement.ROADLINE
-        self._add_element_to_spatial_index(roadline.id_, roadline)
-        # Update boundary with new element
-        self._update_boundary_with_element(roadline)
-        self._boundary = None  # Invalidate cached boundary
+        self._register_element(roadline)
 
     def add_junction(self, junction: Junction):
         """This function adds a junction to the map.
@@ -528,10 +502,7 @@ class Map:
 
         self.junctions[junction.id_] = junction
         self.ids[junction.id_] = MapElement.JUNCTION
-        self._add_element_to_spatial_index(junction.id_, junction)
-        # Update boundary with new element (junction may not have geometry)
-        self._update_boundary_with_element(junction)
-        self._boundary = None  # Invalidate cached boundary
+        self._register_element(junction)
 
     def add_lane(self, lane: Lane):
         """This function adds a lane to the map.
@@ -551,12 +522,74 @@ class Map:
             else:
                 raise KeyError(f"The id of Lane {lane.id_} is used by the other road element.")
 
+        self._unindexed_lane_ids = None
         self.lanes[lane.id_] = lane
         self.ids[lane.id_] = MapElement.LANE
-        self._add_element_to_spatial_index(lane.id_, lane)
-        # Update boundary with new element
-        self._update_boundary_with_element(lane)
-        self._boundary = None  # Invalidate cached boundary
+        self._register_element(lane)
+
+    def build_lane_topology(self) -> None:
+        """Add reciprocal lane connections from travel-oriented boundaries in place.
+
+        A successor starts at both ordered endpoints of its predecessor. Neighbors
+        share a complete boundary in the same direction, even if sampled differently.
+        Matches are exact and confined to the same `layer` and `level` in
+        `Lane.custom_tags` (default zero). Lanes with invalid outlines or
+        missing or zero-length boundaries are skipped. Lanes with an explicit
+        network connection table are excluded from geometry-based inference.
+
+        Existing relations are preserved. Call this after adding lanes to a map.
+        Adjacency describes geometry and does not grant permission to change lanes.
+        """
+        starts = defaultdict(list)
+        ends = defaultdict(list)
+        left_sides = defaultdict(list)
+        right_sides = defaultdict(list)
+
+        lanes = [
+            lane
+            for lane in self.lanes.values()
+            if lane.left_side is not None
+            and lane.right_side is not None
+            and not (lane.custom_tags or {}).get("explicit_topology")
+        ]
+        if not lanes:
+            return
+        sides = np.asarray([(lane.left_side, lane.right_side) for lane in lanes], dtype=object)
+        valid = shapely.is_valid([lane.geometry for lane in lanes])
+        valid &= (shapely.length(sides) > 0).all(axis=1)
+        # Extract only the two endpoints per side, including elevation when present.
+        endpoints = shapely.get_point(sides[valid, :, None], [0, -1])
+        dimensions = shapely.get_coordinate_dimension(endpoints).reshape(-1, 4).tolist()
+        coordinates = shapely.get_coordinates(endpoints, include_z=True).reshape(-1, 4, 3).tolist()
+        for index, points, dims in zip(np.flatnonzero(valid), coordinates, dimensions):
+            lane = lanes[index]
+            tags = lane.custom_tags or {}
+            level = (str(tags.get("layer", 0)), str(tags.get("level", 0)))
+            left_start, left_end, right_start, right_end = (
+                tuple(point[:dim]) for point, dim in zip(points, dims)
+            )
+
+            # A tapered tip is a single point, not a shared lane cross section.
+            if left_start != right_start:
+                starts[level, left_start, right_start].append(lane)
+            if left_end != right_end:
+                ends[level, left_end, right_end].append(lane)
+            left_sides[level, left_start, left_end].append(lane)
+            right_sides[level, right_start, right_end].append(lane)
+
+        for key in ends.keys() & starts.keys():
+            for lane, successor in product(ends[key], starts[key]):
+                if lane is not successor:
+                    lane.successors.add(successor.id_)
+                    successor.predecessors.add(lane.id_)
+
+        # Ordered endpoints establish direction. Equal endpoints alone can
+        # also occur on distinct curves through an intersection.
+        for key in right_sides.keys() & left_sides.keys():
+            for lane, neighbor in product(right_sides[key], left_sides[key]):
+                if lane is not neighbor and lane.right_side.equals(neighbor.left_side):
+                    lane.right_neighbors.add(neighbor.id_)
+                    neighbor.left_neighbors.add(lane.id_)
 
     def add_area(self, area: Area):
         """This function adds an area to the map.
@@ -578,10 +611,7 @@ class Map:
 
         self.areas[area.id_] = area
         self.ids[area.id_] = MapElement.AREA
-        self._add_element_to_spatial_index(area.id_, area)
-        # Update boundary with new element
-        self._update_boundary_with_element(area)
-        self._boundary = None  # Invalidate cached boundary
+        self._register_element(area)
 
     def add_regulatory(self, regulatory: Regulatory):
         """This function adds a traffic regulation to the map.
@@ -607,10 +637,7 @@ class Map:
 
         self.regulations[regulatory.id_] = regulatory
         self.ids[regulatory.id_] = MapElement.REGULATORY
-        self._add_element_to_spatial_index(regulatory.id_, regulatory)
-        # Update boundary with new element (regulatory may not have geometry)
-        self._update_boundary_with_element(regulatory)
-        self._boundary = None  # Invalidate cached boundary
+        self._register_element(regulatory)
 
     def set_boundary(self, boundary: tuple):
         """This function sets the boundary of the map.
@@ -618,6 +645,7 @@ class Map:
         Args:
             boundary (tuple): The boundary of the map expressed in the form of (min_x, max_x, min_y, max_y).
         """
+        self._flush_batch()
         self._boundary = boundary
         # Update min/max values from boundary
         if boundary is not None:
@@ -669,15 +697,17 @@ class Map:
         self.ids.clear()
         self.nodes.clear()
         self.lanes.clear()
+        self._unindexed_lane_ids = None
         self.areas.clear()
+        self.junctions.clear()
         self.roadlines.clear()
         self.regulations.clear()
         self.customs.clear()
         # Clear spatial indexing data
+        if self._pending_elements is not None:
+            self._pending_elements.clear()
         self._element_geometries.clear()
-        self._spatial_geometries.clear()
         self._spatial_ids.clear()
-        self._geometry_to_id.clear()
         self._spatial_index = None
         self._spatial_index_dirty = True
         self._boundary = None

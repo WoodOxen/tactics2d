@@ -24,6 +24,22 @@ def _as_polyline(pts: np.ndarray, min_points: int = 2) -> np.ndarray:
     return arr
 
 
+def left_normals(pts: np.ndarray) -> np.ndarray:
+    """Return one unit left normal for every polyline point."""
+    pts = _as_polyline(pts, min_points=0)
+    if len(pts) < 2:
+        return np.zeros_like(pts)
+
+    tangents = np.empty_like(pts)
+    tangents[1:-1] = pts[2:] - pts[:-2]
+    tangents[0] = pts[1] - pts[0]
+    tangents[-1] = pts[-1] - pts[-2]
+
+    norms = np.linalg.norm(tangents, axis=1, keepdims=True)
+    tangents = tangents / np.where(norms < 1e-12, 1.0, norms)
+    return np.column_stack([-tangents[:, 1], tangents[:, 0]])
+
+
 def offset(pts: np.ndarray, offset: float) -> np.ndarray:
     """Offset a polyline laterally by a signed distance.
 
@@ -43,17 +59,7 @@ def offset(pts: np.ndarray, offset: float) -> np.ndarray:
     """
     pts = _as_polyline(pts)
 
-    tangents = np.empty_like(pts)
-    tangents[1:-1] = pts[2:] - pts[:-2]
-    tangents[0] = pts[1] - pts[0]
-    tangents[-1] = pts[-1] - pts[-2]
-
-    norms = np.linalg.norm(tangents, axis=1, keepdims=True)
-    norms = np.where(norms < 1e-12, 1.0, norms)
-    tangents = tangents / norms
-
-    left_normals = np.column_stack([-tangents[:, 1], tangents[:, 0]])
-    return pts + float(offset) * left_normals
+    return pts + float(offset) * left_normals(pts)
 
 
 def arc_length(pts: np.ndarray) -> float:

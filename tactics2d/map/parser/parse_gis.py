@@ -1,103 +1,67 @@
 # Copyright (C) 2025, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""gis parser implementation."""
-
+"""GIS parser implementation."""
 
 import geopandas as gpd
+import shapely
 from pyproj import Proj
-from shapely.geometry import LineString, MultiLineString, Point
+from shapely import GeometryType
+from shapely.geometry import LineString, MultiLineString
 
 from tactics2d.map.element import Map, RoadLine
 
-# from collections import Union, List
-
 
 class GISParser:
-    """_summary_"""
+    """Read NGSIM line features in feet as two-dimensional roadlines in metres."""
 
     def __init__(self):
         self.projector = None
 
-    def _project(self, geometry):
-        coords = list(geometry.coords)
-
-        # TODO: Currently the projector is handling the NGSIM dataset with dirty trick, convert feet to meter only
-        # if self.projector is not None:
-        coords = [[coord[0] * 0.3048, coord[1] * 0.3048] for coord in coords]
-
-        return coords
+    @staticmethod
+    def _roadlines(geometries, start):
+        """Expand line features in file order and convert their coordinates together."""
+        parts = shapely.get_parts(geometries)
+        lines = shapely.transform(parts, lambda xy: xy * 0.3048, include_z=False)
+        for id_, line in enumerate(lines, start):
+            yield RoadLine(str(id_), geometry=line, color="black", width=1.0)
 
     def load_roadline(self, gdf_row, id_):
-        geometry = LineString(gdf_row.geometry)
-        coords = self._project(geometry)
-
-        roadline = RoadLine(
-            str(id_),
-            geometry=LineString(coords),
-            # color=None if gdf_row.LINEWIDTH == 0.0 else "black",
-            color="black",
-            # width=gdf_row.LINEWIDTH,
-            width=1.0,
-        )
-
-        id_ += 1
-        return roadline, id_
+        """Convert a LineString row and return its roadline and the next available ID."""
+        roadline = next(self._roadlines(LineString(gdf_row.geometry), id_))
+        return roadline, id_ + 1
 
     def load_lane(self, gdf_row, id_):
-        geometries = MultiLineString(gdf_row.geometry).geoms
-        roadlines = []
-
-        for geometry in geometries:
-            coords = self._project(geometry)
-            roadline = RoadLine(
-                str(id_),
-                LineString(coords),
-                # color=None if gdf_row.LINEWIDTH == 0.0 else "black",
-                color="black",
-                # width=gdf_row.LINEWIDTH
-                width=1.0,
-            )
-            roadlines.append(roadline)
-
-            id_ += 1
-
-        return roadlines, None, id_
+        """Return a MultiLineString row's roadlines, no lane, and the next available ID."""
+        roadlines = list(self._roadlines(MultiLineString(gdf_row.geometry), id_))
+        return roadlines, None, id_ + len(roadlines)
 
     def load_area(self, gef_row):
         return
 
     def parse(self, file_path, projector: Proj = None):
-        """_summary_
+        """Read line features, assigning IDs in file, feature, and part order.
 
         Args:
             file_path (str): The absolute path of a `.shp` file or a list of `.shp` files.
+            projector (Proj, optional): Retained for compatibility. Only the conversion
+                from feet to metres is applied.
+
+        Returns:
+            Map: Roadlines from LineString and MultiLineString features.
         """
         self.projector = projector
-
-        gdfs = []
-        if isinstance(file_path, str):
-            gdf = gpd.read_file(file_path)
-            gdfs.append(gdf)
-        else:
-            for f in file_path:
-                gdf = gpd.read_file(f)
-                gdfs.append(gdf)
-
+        paths = [file_path] if isinstance(file_path, str) else file_path
         map_ = Map()
-        id_ = 0
 
-        for gdf in gdfs:
-            for i, row in gdf.iterrows():
-                # TODO: handle Points in the future
-                if isinstance(row.geometry, Point):
-                    pass
-                elif isinstance(row.geometry, LineString):
-                    roadline, id_ = self.load_roadline(row, id_)
+        with map_.batch_load():
+            for path in paths:
+                geometries = gpd.read_file(path, columns=[]).geometry.to_numpy()
+                types = shapely.get_type_id(geometries)
+                is_line = (types == GeometryType.LINESTRING) | (
+                    types == GeometryType.MULTILINESTRING
+                )
+                for roadline in self._roadlines(geometries[is_line], len(map_.roadlines)):
                     map_.add_roadline(roadline)
-                elif isinstance(row.geometry, MultiLineString):
-                    roadlines, lane, id_ = self.load_lane(row, id_)
-                    for roadline in roadlines:
-                        map_.add_roadline(roadline)
 
         return map_

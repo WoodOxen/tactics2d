@@ -479,49 +479,41 @@ def test_rrt_connect_search(grid_map_fixture):
 
 
 @pytest.mark.search
-def test_hybrid_a_star(grid_map_fixture):
-    """Test Hybrid A* algorithm on a grid map."""
-    grid_map, start, goal, boundary, grid_resolution = grid_map_fixture
-
-    # Convert 2D start and goal to 3D states with heading = 0
-    start_3d = [start[0], start[1], 0.0]  # [x, y, heading]
-    goal_3d = [goal[0], goal[1], 0.0]  # [x, y, heading]
-
-    # Extract obstacles from grid map (inf indicates obstacle)
-    obstacles = extract_obstacles_from_grid(grid_map)
-    collide_fn = create_grid_collision_checker(obstacles)
-
-    # Run Hybrid A* planning
+@pytest.mark.parametrize(
+    "goal_y, obstacle", [(4, (4, 5)), (6, (4, 5)), (5, (1, 5))], ids=["right", "left", "blocked"]
+)
+def test_hybrid_a_star(goal_y, obstacle):
+    """Check signed turns around a grid obstacle and a blocked first step."""
+    start, goal = [0, 5, 0], [8, goal_y, 0]
+    boundary = [0, 8, 4, 6]
+    obstacles = [obstacle]
+    collides = create_grid_collision_checker(obstacles)
+    steering, wheelbase = 0.5, 2.5
     path = HybridAStar.plan(
-        start=start_3d,
-        target=goal_3d,
-        boundary=boundary,
-        obstacles=obstacles,
-        collide_fn=collide_fn,
+        start,
+        goal,
+        boundary,
+        obstacles,
+        collides,
         step_size=1.0,
-        max_iter=50000,
-        steering_angles=[-0.5, 0, 0.5],  # radians
-        velocity=1.0,
-        wheelbase=2.5,
+        steering_angles=[-steering, 0, steering],
+        wheelbase=wheelbase,
     )
+    if obstacle == (1, 5):
+        assert path == []
+        return
 
-    # Basic validation: if path is found, check its properties
-    if path:
-        assert len(path) > 0
-        assert isinstance(path, list)
-        # Path should be a list of [x, y, heading] states
-        # Check that first state matches start (position only, heading may differ)
-        assert np.allclose(path[0][:2], start_3d[:2], atol=0.5)
-        # Check that last state matches goal (position only)
-        assert np.allclose(path[-1][:2], goal_3d[:2], atol=0.5)
-        # Path should be within boundary
-        for state in path:
-            x, y, heading = state
-            assert boundary[0] - 1e-9 <= x <= boundary[1] + 1e-9
-            assert boundary[2] - 1e-9 <= y <= boundary[3] + 1e-9
-            # Heading should be in valid range [0, 2π)
-            assert 0.0 <= heading < 2 * np.pi or np.isclose(heading, 2 * np.pi)
-    # If no path found, that's acceptable (obstacles may block)
+    assert isinstance(path, list) and path
+    np.testing.assert_allclose(path[0], start)
+    np.testing.assert_allclose(path[-1][:2], goal[:2], atol=0.5)
+    x, y, heading = np.asarray(path).T
+    assert np.all((boundary[0] <= x) & (x <= boundary[1]))
+    assert np.all((boundary[2] <= y) & (y <= boundary[3]))
+    assert not any(collides(a[:2], b[:2], obstacles) for a, b in zip(path, path[1:]))
+
+    # Returned headings are signed. Each one-metre step turns by tan(steer) / wheelbase.
+    assert np.any((goal_y - start[1]) * heading > 0)
+    assert np.all(np.abs(np.diff(heading)) <= np.tan(steering) / wheelbase + 1e-12)
 
 
 @pytest.mark.search

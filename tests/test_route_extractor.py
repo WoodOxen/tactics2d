@@ -26,7 +26,7 @@ def _lane(lane_id, x, y_start, y_end):
         id_=lane_id,
         left_side=LineString([(x + HALF_WIDTH, y_start), (x + HALF_WIDTH, y_end)]),
         right_side=LineString([(x - HALF_WIDTH, y_start), (x - HALF_WIDTH, y_end)]),
-        custom_tags={"centerline": np.array([[x, y_start], [x, y_end]], dtype=float)},
+        centerline=LineString([(x, y_start), (x, y_end)]),
     )
 
 
@@ -45,8 +45,7 @@ def _two_way_map():
     map_ = Map(name="two_way")
     map_.add_lane(_lane("up", 0.0, 0.0, 50.0))
     reversed_lane = _lane("down", 0.0, 0.0, 50.0)
-    reversed_lane.custom_tags = {"centerline": np.array([[0.0, 50.0], [0.0, 0.0]])}
-    reversed_lane._centerline = {}
+    reversed_lane.set_centerline(LineString([(0.0, 50.0), (0.0, 0.0)]))
     map_.add_lane(reversed_lane)
     return map_
 
@@ -128,8 +127,7 @@ def test_match_lane_for_state_defaults_the_heading_error_without_a_heading():
     """A lane whose centerline has no direction is scored on distance alone."""
     map_ = Map(name="degenerate")
     lane = _lane("Z", 0.0, 0.0, 50.0)
-    lane.custom_tags = {"centerline": np.array([[0.0, 0.0], [0.0, 0.0]], dtype=float)}
-    lane._centerline = {}
+    lane.set_centerline(LineString([(0.0, 0.0), (0.0, 0.0)]))
     map_.add_lane(lane)
 
     assert match_lane_for_state(map_, 0.0, 0.0, UP) == "Z"
@@ -235,10 +233,9 @@ def test_extract_all_lane_sequences_falls_back_without_a_takeover_lane():
     participants = {0: _corridor_vehicle()}
     map_ = _corridor_map()
     # Moving lane B away leaves frame 3000 (y = 60 m) unmatched, so there is no lane to trim to.
-    map_.lanes["B"].custom_tags = {"centerline": np.array([[9.0, 50.0], [9.0, 100.0]])}
+    map_.lanes["B"].set_centerline(LineString([(9.0, 50.0), (9.0, 100.0)]))
     map_.lanes["B"].left_side = LineString([(10.75, 50.0), (10.75, 100.0)])
     map_.lanes["B"].right_side = LineString([(7.25, 50.0), (7.25, 100.0)])
-    map_.lanes["B"]._centerline = {}
 
     assert match_lane_for_state(map_, 0.0, 60.0, UP) is None
     assert extract_all_lane_sequences(participants, map_, 3000) == {0: ("A",)}

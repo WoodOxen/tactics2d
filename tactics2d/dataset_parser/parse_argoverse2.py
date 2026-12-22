@@ -4,12 +4,13 @@
 """Argoverse 2 parser implementation."""
 
 
-import json
 from pathlib import Path
 from typing import Tuple
 
 import numpy as np
+import orjson
 import pandas as pd
+import shapely
 from shapely.geometry import LineString, Polygon
 
 from tactics2d.map.element import Area, Lane, LaneRelationship, Map, RoadLine
@@ -71,10 +72,10 @@ class Argoverse2Parser:
         "SOLID_BLUE": ["line_thin", "solid", "blue"],
         "DASHED_WHITE": ["line_thin", "dashed", "white"],
         "DASHED_YELLOW": ["line_thin", "dashed", "yellow"],
-        "SOLID_DASH_WHITE": ["line_thin", "solid_dash", "white"],
-        "SOLID_DASH_YELLOW": ["line_thin", "solid_dash", "yellow"],
-        "DASH_SOLID_WHITE": ["line_thin", "dash_solid", "white"],
-        "DASH_SOLID_YELLOW": ["line_thin", "dash_solid", "yellow"],
+        "SOLID_DASH_WHITE": ["line_thin", "solid_dashed", "white"],
+        "SOLID_DASH_YELLOW": ["line_thin", "solid_dashed", "yellow"],
+        "DASH_SOLID_WHITE": ["line_thin", "dashed_solid", "white"],
+        "DASH_SOLID_YELLOW": ["line_thin", "dashed_solid", "yellow"],
         "DOUBLE_SOLID_WHITE": ["line_thick", "solid", "white"],
         "DOUBLE_SOLID_YELLOW": ["line_thick", "solid", "yellow"],
         "DOUBLE_DASH_WHITE": ["line_thick", "dashed", "white"],
@@ -82,6 +83,8 @@ class Argoverse2Parser:
         "NONE": ["virtual", None, None],
         "UNKNOWN": ["virtual", None, None],
     }
+
+    _REVERSED_MARKINGS = {"solid_dashed": "dashed_solid", "dashed_solid": "solid_dashed"}
 
     def parse_trajectory(self, file: str, folder: str) -> Tuple[dict, Tuple[int, int]]:
         """This function parses trajectories from a single Argoverse parquet file. Because the duration of the scenario has been well articulated, the parser will not provide an option to select time range within a single scenario. The states were collected at 10Hz.
@@ -132,8 +135,77 @@ class Argoverse2Parser:
 
         return participants, actual_stamp_range
 
+    @staticmethod
+    def _boundary_geometries(segments) -> np.ndarray:
+        """Build XY lines in left/right pairs, preserving each boundary's sample count."""
+        boundaries = [
+            boundary
+            for segment in segments
+            for boundary in (segment["left_lane_boundary"], segment["right_lane_boundary"])
+        ]
+        counts = np.fromiter(map(len, boundaries), dtype=np.intp)
+        indices = np.repeat(np.arange(len(boundaries)), counts)
+
+        def coordinates(axis):
+            # Reject null coordinates as LineString does, before NumPy turns them into NaN.
+            return np.fromiter(
+                (float(point[axis]) for boundary in boundaries for point in boundary),
+                dtype=float,
+                count=len(indices),
+            )
+
+        # An empty boundary has no indices but must still occupy its original slot.
+        lines = np.full(len(boundaries), LineString(), dtype=object)
+        shapely.linestrings(coordinates("x"), coordinates("y"), indices=indices, out=lines)
+        return lines
+
+    def _parse_boundary(
+        self, segment: dict, side: str, line_id: int, geometry: LineString
+    ) -> RoadLine:
+        type_, subtype, color = self._ROADLINE_TYPE_MAPPING[segment[f"{side}_lane_mark_type"]]
+        # AV2 lists the stripe nearest this lane first. RoadLine reads left to right
+        # along the direction of travel, so only the left boundary reverses the order.
+        if side == "left":
+            subtype = self._REVERSED_MARKINGS.get(subtype, subtype)
+        return RoadLine(
+            id_=f"{line_id:05d}", geometry=geometry, type_=type_, subtype=subtype, color=color
+        )
+
+    def _load_lanes(self, map_: Map, segments) -> None:
+        geometries = self._boundary_geometries(segments)
+        lane_ids = {segment["id"]: str(segment["id"]) for segment in segments}
+        for index, segment in enumerate(segments):
+            left_id = 2 * index
+            right_id = left_id + 1
+            left = self._parse_boundary(segment, "left", left_id, geometries[left_id])
+            right = self._parse_boundary(segment, "right", right_id, geometries[right_id])
+            lane = Lane(
+                id_=lane_ids[segment["id"]],
+                left_side=left.geometry,
+                right_side=right.geometry,
+                line_ids={"left": [left.id_], "right": [right.id_]},
+                subtype=self._LANE_TYPE_MAPPING[segment["lane_type"]],
+                location="urban",
+                custom_tags={"is_intersection": segment["is_intersection"]},
+            )
+            for relation, references in (
+                (LaneRelationship.PREDECESSOR, segment["predecessors"]),
+                (LaneRelationship.SUCCESSOR, segment["successors"]),
+                (LaneRelationship.LEFT_NEIGHBOR, [segment["left_neighbor_id"]]),
+                (LaneRelationship.RIGHT_NEIGHBOR, [segment["right_neighbor_id"]]),
+            ):
+                related_ids = [lane_ids[ref] for ref in references if ref in lane_ids]
+                lane.add_related_lane(related_ids, relation)
+
+            map_.add_roadline(left)
+            map_.add_roadline(right)
+            map_.add_lane(lane)
+
     def parse_map(self, file: str, folder: str) -> Map:
-        """This function parses a map from a single Argoverse json file.
+        """Parse an Argoverse map, keeping only lane references within the local map.
+
+        Left and right boundaries retain their original XY samples in travel order.
+        Each lane receives two consecutive roadline IDs in input order.
 
         Args:
             file (str): The name of the map file. The file is expected to be a json file (.json).
@@ -142,15 +214,10 @@ class Argoverse2Parser:
         Returns:
             map_ (Map): A map object.
         """
-        file_path = Path(folder) / file
-
-        with open(file_path) as f:
-            map_data = json.load(f)
-
+        map_data = orjson.loads((Path(folder) / file).read_bytes())
         map_ = Map(name="argoverse_" + file.split(".")[0])
-
-        if "drivable_areas" in map_data:
-            for road_element in map_data["drivable_areas"].values():
+        with map_.batch_load():
+            for road_element in map_data.get("drivable_areas", {}).values():
                 map_.add_area(
                     Area(
                         id_=str(road_element["id"]),
@@ -161,63 +228,9 @@ class Argoverse2Parser:
                     )
                 )
 
-        roadline_id_counter = 0
-        if "lane_segments" in map_data:
-            for road_element in map_data["lane_segments"].values():
-                left_type, left_subtype, left_color = self._ROADLINE_TYPE_MAPPING[
-                    road_element["left_lane_mark_type"]
-                ]
-                left_road_line = RoadLine(
-                    id_="%05d" % roadline_id_counter,
-                    geometry=LineString(
-                        [[point["x"], point["y"]] for point in road_element["left_lane_boundary"]]
-                    ),
-                    type_=left_type,
-                    subtype=left_subtype,
-                    color=left_color,
-                )
+            self._load_lanes(map_, map_data.get("lane_segments", {}).values())
 
-                roadline_id_counter += 1
-
-                right_type, right_subtype, right_color = self._ROADLINE_TYPE_MAPPING[
-                    road_element["right_lane_mark_type"]
-                ]
-                right_road_line = RoadLine(
-                    id_="%05d" % roadline_id_counter,
-                    geometry=LineString(
-                        [[point["x"], point["y"]] for point in road_element["right_lane_boundary"]]
-                    ),
-                    type_=right_type,
-                    subtype=right_subtype,
-                    color=right_color,
-                )
-
-                roadline_id_counter += 1
-
-                lane = Lane(
-                    id_=str(road_element["id"]),
-                    left_side=left_road_line.geometry,
-                    right_side=right_road_line.geometry,
-                    line_ids={left_road_line.id_, right_road_line.id_},
-                    subtype=self._LANE_TYPE_MAPPING[road_element["lane_type"]],
-                    location="urban",
-                    custom_tags={"is_intersection": road_element["is_intersection"]},
-                )
-                lane.add_related_lane(road_element["predecessors"], LaneRelationship.PREDECESSOR)
-                lane.add_related_lane(road_element["successors"], LaneRelationship.SUCCESSOR)
-                lane.add_related_lane(
-                    road_element["left_neighbor_id"], LaneRelationship.LEFT_NEIGHBOR
-                )
-                lane.add_related_lane(
-                    road_element["right_neighbor_id"], LaneRelationship.RIGHT_NEIGHBOR
-                )
-
-                map_.add_roadline(left_road_line)
-                map_.add_roadline(right_road_line)
-                map_.add_lane(lane)
-
-        if "pedestrian_crossings" in map_data:
-            for road_element in map_data["pedestrian_crossings"].values():
+            for road_element in map_data.get("pedestrian_crossings", {}).values():
                 edge1 = [[point["x"], point["y"]] for point in road_element["edge1"]]
                 edge2 = [[point["x"], point["y"]] for point in road_element["edge2"]]
 

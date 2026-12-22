@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import xml.etree.ElementTree as ET
+from typing import NamedTuple
 
 import numpy as np
 from pyproj import CRS
@@ -15,107 +16,15 @@ from shapely.affinity import affine_transform, rotate
 from shapely.geometry import LineString, Polygon
 from shapely.validation import make_valid
 
-from tactics2d.geometry import circle
+from tactics2d.geometry import circle, polyline
 from tactics2d.interpolator import ParamPoly3, Spiral
 from tactics2d.map.element import Area, Junction, Lane, Map, RoadLine
 
-
-def _unit_left_normals(points: np.ndarray) -> np.ndarray:
-    """Return the unit left-pointing normal at every sample of a polyline.
-
-    Uses central finite differences in the interior and one-sided differences
-    at the endpoints, giving O(h^2) accuracy in the interior.
-
-    Args:
-        points (np.ndarray): Input polyline samples. Shape is (N, 2).
-
-    Returns:
-        np.ndarray: Unit left-pointing normals. Shape is (N, 2). Each row is a
-            unit vector perpendicular to the polyline tangent, rotated 90 degrees
-            counter-clockwise (pointing to the left of travel).
-    """
-    pts = np.asarray(points, dtype=np.float64)
-    n = len(pts)
-    if n == 0:
-        return np.empty((0, 2))
-    if n == 1:
-        return np.zeros((1, 2))
-
-    tangents = np.empty_like(pts)
-    tangents[1:-1] = pts[2:] - pts[:-2]
-    tangents[0] = pts[1] - pts[0]
-    tangents[-1] = pts[-1] - pts[-2]
-
-    norms = np.linalg.norm(tangents, axis=1, keepdims=True)
-    norms = np.where(norms < 1e-12, 1.0, norms)
-    tangents /= norms
-
-    normals = np.column_stack([-tangents[:, 1], tangents[:, 0]])
-    return normals
+from .xodr_topology import link_road_lanes, link_roads
 
 
-def _signed_curvature(points: np.ndarray, s_vals: np.ndarray) -> np.ndarray:
-    """Estimate the signed curvature kappa(s) of a polyline at every sample.
-
-    Uses the cross-product formula with central finite differences. This is
-    used as a fallback when analytic curvature is not available.
-
-    Args:
-        points (np.ndarray): Input polyline samples. Shape is (N, 2).
-        s_vals (np.ndarray): Arc-length parameter values. Shape is (N,).
-
-    Returns:
-        np.ndarray: Signed curvature at each sample. Shape is (N,).
-    """
-    pts = np.asarray(points, dtype=np.float64)
-    s = np.asarray(s_vals, dtype=np.float64)
-    n = len(pts)
-    if n < 3:
-        return np.zeros(n)
-
-    ds2 = np.maximum(s[2:] - s[:-2], 1e-12)
-    dx = np.empty(n)
-    dy = np.empty(n)
-    dx[1:-1] = (pts[2:, 0] - pts[:-2, 0]) / ds2
-    dy[1:-1] = (pts[2:, 1] - pts[:-2, 1]) / ds2
-    dx[0] = dx[1]
-    dy[0] = dy[1]
-    dx[-1] = dx[-2]
-    dy[-1] = dy[-2]
-
-    ds_vec = np.maximum(np.gradient(s), 1e-12)
-    d2x = np.gradient(dx) / ds_vec
-    d2y = np.gradient(dy) / ds_vec
-
-    speed_sq = np.maximum(dx**2 + dy**2, 1e-12)
-    return (dx * d2y - dy * d2x) / speed_sq**1.5
-
-
-def _eval_cubic_poly(records: list, s: float, s_key: str = "s") -> float:
-    """Evaluate a piecewise cubic polynomial at arc-length s.
-
-    Args:
-        records (list): List of dicts with keys s_key, a, b, c, d.
-        s (float): Arc-length value at which to evaluate.
-        s_key (str): Key for the segment start value. Defaults to "s".
-
-    Returns:
-        float: Evaluated polynomial value. Returns 0.0 when records is empty.
-    """
-    if not records:
-        return 0.0
-    active = records[0]
-    for rec in records:
-        if s >= rec[s_key]:
-            active = rec
-        else:
-            break
-    ds = s - active[s_key]
-    return active["a"] + active["b"] * ds + active["c"] * ds**2 + active["d"] * ds**3
-
-
-def _eval_cubic_poly_vec(records: list, s_arr, s_key: str = "s") -> np.ndarray:
-    """Vectorized ``_eval_cubic_poly`` over an array of arc-lengths.
+def _eval_cubic_poly(records: list, s_arr, s_key: str = "s") -> np.ndarray:
+    """Evaluate piecewise cubic records at each arc-length sample.
 
     The piecewise segments must be sorted ascending by ``s_key`` (as produced
     by the XODR parsers). Returns an array of evaluated polynomial values, one
@@ -132,53 +41,31 @@ def _eval_cubic_poly_vec(records: list, s_arr, s_key: str = "s") -> np.ndarray:
     s_arr = np.asarray(s_arr, dtype=float)
     if not records or len(s_arr) == 0:
         return np.zeros(len(s_arr), dtype=float)
-    s_start = np.array([rec[s_key] for rec in records], dtype=float)
-    coeff = np.array([[rec["a"], rec["b"], rec["c"], rec["d"]] for rec in records], dtype=float)
-    idx = np.searchsorted(s_start, s_arr, side="right") - 1
-    idx = np.clip(idx, 0, len(records) - 1)  # match scalar fallback to records[0]
-    ds = s_arr - s_start[idx]
-    a, b, c, d = coeff[idx].T
+    if len(records) == 1:
+        rec = records[0]
+        a, b, c, d = rec["a"], rec["b"], rec["c"], rec["d"]
+        if b == c == d == 0.0:
+            return np.full(len(s_arr), a, dtype=float)
+        ds = s_arr - rec[s_key]
+    else:
+        s_start = np.array([rec[s_key] for rec in records], dtype=float)
+        coeff = np.array([[rec["a"], rec["b"], rec["c"], rec["d"]] for rec in records], dtype=float)
+        idx = np.searchsorted(s_start, s_arr, side="right") - 1
+        idx = np.clip(idx, 0, len(records) - 1)
+        ds = s_arr - s_start[idx]
+        a, b, c, d = coeff[idx].T
     return a + b * ds + c * ds**2 + d * ds**3
 
 
 def _build_offset_polyline(
-    ref_pts: np.ndarray,
-    ref_s: np.ndarray,
-    ref_normals: np.ndarray,
-    t_vals: np.ndarray,
-    ref_kappa: np.ndarray = None,
+    ref_pts: np.ndarray, ref_normals: np.ndarray, t_vals: np.ndarray, kappa: np.ndarray
 ) -> np.ndarray:
     """Build an offset polyline with curvature-aware clamping.
 
-    The offset satisfies P_out = P_ref + t_effective * n_ref, where
-    t_effective is clamped so that the arc-length scaling factor
-    (1 - kappa * t) stays strictly positive, preventing swallowtail
-    self-intersection on tight curves.
-
-    The clamping boundary is derived analytically: setting
-    1 - kappa * t = epsilon gives t_limit = (1 - epsilon) / kappa.
-    A safety margin of epsilon = 0.01 is used (1% of the collapse
-    boundary), which is tight enough to preserve geometry fidelity
-    while guaranteeing no self-intersection.
-
-    When ref_kappa is provided (analytic curvature computed directly
-    from geometry coefficients), it is used in preference to the
-    finite-difference estimate from _signed_curvature, eliminating
-    numerical noise at segment boundaries.
-
-    Args:
-        ref_pts (np.ndarray): Reference-line sample points. Shape is (N, 2).
-        ref_s (np.ndarray): Arc-length values along the reference line. Shape is (N,).
-        ref_normals (np.ndarray): Unit left-pointing normals. Shape is (N, 2).
-        t_vals (np.ndarray): Signed lateral offset at each sample. Shape is (N,).
-            Positive values are left of the reference line.
-        ref_kappa (np.ndarray, optional): Analytic signed curvature at each
-            sample. Shape is (N,). When provided, skips numerical estimation.
-
-    Returns:
-        np.ndarray: Offset polyline points in world coordinates. Shape is (N, 2).
+    Clamp offsets where the arc-length scale (1 - kappa * t) would become
+    nonpositive, leaving one percent of the original scale at those samples.
+    Normals and analytic curvature follow increasing road station.
     """
-    kappa = ref_kappa if ref_kappa is not None else _signed_curvature(ref_pts, ref_s)
     correction = 1.0 - kappa * t_vals
     collapsed = correction <= 0.0
 
@@ -192,49 +79,120 @@ def _build_offset_polyline(
     return ref_pts + t_effective[:, np.newaxis] * ref_normals
 
 
-def _sanitise_linestring(pts: np.ndarray, dedup_tolerance: float = 0.02) -> np.ndarray:
-    """Remove near-duplicate consecutive points and repair self-intersections.
+def _sanitise_linestring(pts: np.ndarray, dedup_tolerance: float = 0.02) -> LineString:
+    """Remove near-duplicate points and sharp reversals before validating a boundary.
 
     Args:
         pts (np.ndarray): Input polyline points. Shape is (N, 2).
-        dedup_tolerance (float): Minimum chord length to retain a point.
+        dedup_tolerance (float): Minimum chord length in metres to retain an interior point.
 
     Returns:
-        np.ndarray: Cleaned polyline points. Shape is (M, 2) where M <= N.
+        LineString: Cleaned boundary in increasing road station order.
     """
-    if len(pts) < 2:
-        return pts
-
-    dists = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-    keep = np.concatenate([[True], dists > dedup_tolerance])
-    pts = pts[keep]
-
-    if len(pts) < 2:
-        return pts
-
     if len(pts) >= 3:
-        vecs = np.diff(pts, axis=0)
-        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
-        norms = np.where(norms < 1e-12, 1.0, norms)
-        vecs = vecs / norms
-        dots = np.sum(vecs[:-1] * vecs[1:], axis=1)
-        keep = np.concatenate([[True], dots > 0.0, [True]])
-        pts = pts[keep]
+        vecs = pts[1:] - pts[:-1]
+        # Keep both endpoints even for a sub-centimetre connector with a lane link.
+        lengths = np.sqrt(np.einsum("ij,ij->i", vecs, vecs))
+        keep = lengths[:-1] > dedup_tolerance
+        if not keep.all():
+            pts = pts[np.concatenate(([True], keep, [True]))]
+            vecs = pts[1:] - pts[:-1]
+            lengths = np.sqrt(np.einsum("ij,ij->i", vecs, vecs))
 
-    if len(pts) < 2:
-        return pts
+        # Normalize before testing the sign to keep the same rounding at right angles.
+        lengths[lengths < 1e-12] = 1.0
+        vecs /= lengths[:, None]
+        keep = np.einsum("ij,ij->i", vecs[:-1], vecs[1:]) > 0.0
+        if not keep.all():
+            pts = pts[np.concatenate(([True], keep, [True]))]
 
-    ls = LineString(pts)
-    if not ls.is_valid:
-        fixed = make_valid(ls)
-        if fixed.geom_type == "LineString":
-            pts = np.array(fixed.coords, dtype=np.float64)
-        elif fixed.geom_type == "MultiLineString":
-            longest = max(fixed.geoms, key=lambda g: g.length)
-            if longest.length >= 0.8 * ls.length:
-                pts = np.array(longest.coords, dtype=np.float64)
+    line = LineString(pts)
+    if line.is_valid:
+        return line
+    fixed = make_valid(line)
+    if fixed.geom_type == "LineString":
+        return fixed
+    if fixed.geom_type == "MultiLineString":
+        longest = max(fixed.geoms, key=lambda g: g.length)
+        if longest.length >= 0.8 * line.length:
+            return longest
+    return line
 
-    return pts
+
+_ROAD_USERS = {
+    "passengerCar": "car",
+    "bus": "bus",
+    "emergency": "emergency",
+    "bicycle": "bicycle",
+    "pedestrian": "pedestrian",
+}
+
+
+class _Boundary(NamedTuple):
+    geometry: LineString
+    markings: dict[float, RoadLine]
+
+
+def _travel_directions(node: ET.Element, left_hand: bool) -> tuple[bool, ...]:
+    """Return whether each directed lane follows increasing reference s."""
+    direction = node.get("direction")
+    if direction == "both" or (direction is None and node.get("type") == "bidirectional"):
+        return True, False
+    forward = (int(node.attrib["id"]) > 0) == left_hand
+    return (not forward if direction == "reversed" else forward,)
+
+
+def _access_rules(node: ET.Element) -> dict[float, list[str] | None]:
+    """Group pre-1.8 and nested OpenDRIVE restrictions by section offset."""
+    groups = {}
+    for access in node.findall("access"):
+        offset = float(access.get("sOffset", 0))
+        rule = access.get("rule", "allow")
+        previous, users = groups.setdefault(offset, (rule, set()))
+        if rule not in ("allow", "deny") or rule != previous:
+            raise ValueError(
+                f"Expected one access rule at sOffset={offset}, got {previous} and {rule}."
+            )
+        if "restriction" in access.attrib:
+            users.add(access.attrib["restriction"])
+        users.update(item.attrib["type"] for item in access.findall("restriction"))
+
+    result = {}
+    for offset, (rule, users) in groups.items():
+        if rule == "deny" and users == {"none"}:
+            result[offset] = None
+        else:
+            result[offset] = [
+                participant
+                for name, participant in _ROAD_USERS.items()
+                if (name in users) == (rule == "allow")
+            ]
+    return result
+
+
+def _segments(records: dict, offsets: np.ndarray, distances: np.ndarray, key: str) -> list[dict]:
+    """Map section offsets to metres along the lane, retaining reference order."""
+    starts = sorted(records)
+    local = np.interp(starts + [offsets[-1]], offsets, distances)
+    segments = []
+    for start, a, b in zip(starts, local, local[1:]):
+        if a == b:
+            continue
+        segment = {"start_s": min(a, b), "end_s": max(a, b), key: records[start]}
+        # The next record owns the transition point, even in reverse travel.
+        if b != local[-1]:
+            segment["exclusive_s"] = b
+        segments.append(segment)
+    return segments
+
+
+def _section_samples(points, s, curvature, starts):
+    """Keep exact section endpoints, including sections shorter than the sample step."""
+    grid = np.union1d(s, starts)
+    if np.array_equal(grid, s):
+        return points, s, curvature
+    points = np.column_stack([np.interp(grid, s, values) for values in points.T])
+    return points, grid, np.interp(grid, s, curvature)
 
 
 class XODRParser:
@@ -242,6 +200,10 @@ class XODRParser:
 
     Converts an OpenDRIVE file into a Tactics2D Map object containing lanes,
     road-mark lines, junctions, and optional area objects (crosswalks, etc.).
+    Each lane follows travel direction, with separate directed lanes for
+    two-way traffic. Lane links, road contacts and junction connections
+    determine topology. Positions for access and lane-change queries are
+    distances in metres from the directed lane's start.
 
     The parser follows the canonical offset-curve approach used by libopendrive
     and esmini:
@@ -283,15 +245,14 @@ class XODRParser:
         self._id_counter += 1
         return uid
 
-    def _sample_line(self, node: ET.Element) -> tuple[list, list]:
+    def _sample_line(self, node: ET.Element) -> tuple[np.ndarray, np.ndarray]:
         """Sample a straight-line geometry at 0.1 m intervals.
 
         Args:
             node (ET.Element): A ``<geometry>`` element whose child is ``<line>``.
 
         Returns:
-            tuple[list, list]: World-coordinate point list and curvature list
-                (all zeros for a straight line).
+            tuple[np.ndarray, np.ndarray]: World-coordinate samples and zero curvature.
         """
         x0 = float(node.attrib["x"])
         y0 = float(node.attrib["y"])
@@ -299,17 +260,16 @@ class XODRParser:
         L = float(node.attrib["length"])
 
         if L <= 0.0:
-            return [(x0, y0)], [0.0]
+            return np.array([[x0, y0]]), np.zeros(1)
 
         n = max(2, int(L / 0.1) + 1)
         s_arr = np.linspace(0.0, L, n)
         cos_hdg, sin_hdg = np.cos(hdg), np.sin(hdg)
-        pts = np.column_stack((x0 + s_arr * cos_hdg, y0 + s_arr * sin_hdg)).tolist()
-        kappas = [0.0] * len(pts)
-        return pts, kappas
+        pts = np.column_stack((x0 + s_arr * cos_hdg, y0 + s_arr * sin_hdg))
+        return pts, np.zeros(n)
 
-    def _sample_spiral(self, node: ET.Element) -> tuple[list, list]:
-        """Sample a Euler spiral geometry using the Spiral integrator.
+    def _sample_spiral(self, node: ET.Element) -> tuple[np.ndarray, np.ndarray]:
+        """Sample an Euler spiral geometry using the Spiral integrator.
 
         Curvature varies linearly from curvStart to curvEnd along the arc.
 
@@ -317,7 +277,7 @@ class XODRParser:
             node (ET.Element): A ``<geometry>`` element whose child is ``<spiral>``.
 
         Returns:
-            tuple[list, list]: World-coordinate point list and analytic curvature list.
+            tuple[np.ndarray, np.ndarray]: World-coordinate samples and analytic curvature.
         """
         x0 = float(node.attrib["x"])
         y0 = float(node.attrib["y"])
@@ -327,15 +287,15 @@ class XODRParser:
         k1 = float(node.find("spiral").attrib["curvEnd"])
 
         if L < 1e-6:
-            return [(x0, y0)], [k0]
+            return np.array([[x0, y0]]), np.array([k0])
 
         gamma = (k1 - k0) / L
-        pts_arr = Spiral.get_curve(L, [x0, y0], hdg, k0, gamma)
-        pts = [(x, y) for x, y in pts_arr]
-        kappas = np.linspace(k0, k1, len(pts)).tolist()
-        return pts, kappas
+        pts = Spiral.get_curve(
+            L, [x0, y0], hdg, k0, gamma, n_interpolation=max(2, int(np.ceil(L / 0.1)) + 1)
+        )
+        return pts, np.linspace(k0, k1, len(pts))
 
-    def _sample_arc(self, node: ET.Element) -> tuple[list, list]:
+    def _sample_arc(self, node: ET.Element) -> tuple[np.ndarray, np.ndarray]:
         """Sample a constant-curvature arc geometry at 0.1 m intervals.
 
         Falls back to straight-line sampling when curvature is negligible.
@@ -344,8 +304,7 @@ class XODRParser:
             node (ET.Element): A ``<geometry>`` element whose child is ``<arc>``.
 
         Returns:
-            tuple[list, list]: World-coordinate point list and analytic curvature list
-                (constant value equal to the arc curvature).
+            tuple[np.ndarray, np.ndarray]: World-coordinate samples and constant curvature.
         """
         x0 = float(node.attrib["x"])
         y0 = float(node.attrib["y"])
@@ -367,7 +326,7 @@ class XODRParser:
         start_angle = hdg - np.pi / 2.0 * np.sign(k)
         clockwise = k < 0
 
-        pts_arr = circle.Circle.get_arc(
+        pts = circle.Circle.get_arc(
             center_point=center,
             radius=radius,
             delta_angle=arc_angle,
@@ -375,11 +334,9 @@ class XODRParser:
             clockwise=clockwise,
             step_size=0.1,
         )
-        pts = [(x, y) for x, y in pts_arr.tolist()]
-        kappas = [k] * len(pts)
-        return pts, kappas
+        return pts, np.full(len(pts), k)
 
-    def _sample_poly3(self, node: ET.Element) -> tuple[list, list]:
+    def _sample_poly3(self, node: ET.Element) -> tuple[np.ndarray, np.ndarray]:
         """Sample a cubic polynomial geometry (local u/v frame) at 0.1 m intervals.
 
         Analytic curvature is computed from the polynomial coefficients using
@@ -390,7 +347,7 @@ class XODRParser:
             node (ET.Element): A ``<geometry>`` element whose child is ``<poly3>``.
 
         Returns:
-            tuple[list, list]: World-coordinate point list and analytic curvature list.
+            tuple[np.ndarray, np.ndarray]: World-coordinate samples and analytic curvature.
         """
         x0 = float(node.attrib["x"])
         y0 = float(node.attrib["y"])
@@ -406,16 +363,15 @@ class XODRParser:
         cos_h, sin_h = np.cos(hdg), np.sin(hdg)
         xs = x0 + u * cos_h - v * sin_h
         ys = y0 + u * sin_h + v * cos_h
-        pts = list(zip(xs.tolist(), ys.tolist()))
+        pts = np.column_stack((xs, ys))
 
         # In local frame: U'=1, U''=0, V'=dv/du, V''=d²v/du²
         dv = b + 2 * c * u + 3 * d * u**2
         d2v = 2 * c + 6 * d * u
         speed_sq = np.maximum(1.0 + dv**2, 1e-12)
-        kappas = (d2v / speed_sq**1.5).tolist()
-        return pts, kappas
+        return pts, d2v / speed_sq**1.5
 
-    def _sample_param_poly3(self, node: ET.Element) -> tuple[list, list]:
+    def _sample_param_poly3(self, node: ET.Element) -> tuple[np.ndarray, np.ndarray]:
         """Sample a parametric cubic polynomial geometry.
 
         Analytic curvature is computed directly from the polynomial
@@ -433,7 +389,7 @@ class XODRParser:
                 ``<paramPoly3>``.
 
         Returns:
-            tuple[list, list]: World-coordinate point list and analytic curvature list.
+            tuple[np.ndarray, np.ndarray]: World-coordinate samples and analytic curvature.
         """
         x0 = float(node.attrib["x"])
         y0 = float(node.attrib["y"])
@@ -443,7 +399,7 @@ class XODRParser:
         p_range = p.attrib.get("pRange", "normalized")
         c = {k: float(p.attrib[k]) for k in ("aU", "bU", "cU", "dU", "aV", "bV", "cV", "dV")}
 
-        pts_arr = ParamPoly3.get_curve(
+        pts = ParamPoly3.get_curve(
             L,
             (x0, y0),
             hdg,
@@ -456,8 +412,8 @@ class XODRParser:
             c["cV"],
             c["dV"],
             p_range,
+            n_interpolation=max(2, int(np.ceil(L / 0.1)) + 1),
         )
-        pts = [(x, y) for x, y in pts_arr]
 
         p_max = L if p_range == "arcLength" else 1.0
         n = len(pts)
@@ -472,18 +428,17 @@ class XODRParser:
         speed_sq = np.maximum(dU**2 + dV**2, 1e-12)
         # Curvature in local (U, V) frame; rotation to world frame preserves
         # curvature magnitude and sign.
-        kappas = ((dU * d2V - dV * d2U) / speed_sq**1.5).tolist()
-        return pts, kappas
+        return pts, (dU * d2V - dV * d2U) / speed_sq**1.5
 
-    def _sample_geometry(self, node: ET.Element) -> tuple[list, list]:
+    def _sample_geometry(self, node: ET.Element) -> tuple[np.ndarray, np.ndarray]:
         """Dispatch to the appropriate sampler and remove trailing duplicate.
 
         Args:
             node (ET.Element): A ``<geometry>`` element from ``<planView>``.
 
         Returns:
-            tuple[list, list]: World-coordinate point list and curvature list.
-                Both lists are empty for unknown geometry types.
+            tuple[np.ndarray, np.ndarray]: World coordinates in metres (N, 2) and signed
+                curvature in inverse metres (N,). Unknown geometries have no samples.
         """
         if node.find("line") is not None:
             pts, kappas = self._sample_line(node)
@@ -497,11 +452,10 @@ class XODRParser:
             pts, kappas = self._sample_param_poly3(node)
         else:
             logging.warning("Unknown geometry type in planView; skipping.")
-            return [], []
+            return np.empty((0, 2)), np.empty(0)
 
-        if len(pts) >= 2 and pts[-1] == pts[-2]:
-            pts.pop()
-            kappas.pop()
+        if len(pts) >= 2 and np.array_equal(pts[-1], pts[-2]):
+            return pts[:-1], kappas[:-1]
         return pts, kappas
 
     def load_header(self, node: ET.Element) -> tuple:
@@ -541,11 +495,13 @@ class XODRParser:
 
         return info, projector
 
-    def _make_roadline(self, geometry: list | LineString, rm_node: ET.Element) -> RoadLine:
+    def _make_roadline(
+        self, geometry: np.ndarray | LineString, rm_node: ET.Element | None
+    ) -> RoadLine:
         """Construct a RoadLine from coordinate geometry and a ``<roadMark>`` node.
 
         Args:
-            geometry (list or LineString): Coordinate sequence for the line.
+            geometry (np.ndarray or LineString): Coordinate sequence for the line.
             rm_node (ET.Element or None): The ``<roadMark>`` XML element.
 
         Returns:
@@ -578,10 +534,11 @@ class XODRParser:
 
         lc_str = rm.attrib.get("laneChange", "both") if rm is not None else "both"
         lc_map = {
-            "none": None,
+            # Signed lane IDs increase to the left of the road reference line.
+            "none": (False, False),
             "both": (True, True),
-            "increase": (True, False),
-            "decrease": (False, True),
+            "increase": (False, True),
+            "decrease": (True, False),
         }
         lane_change = lc_map.get(lc_str, (True, True))
 
@@ -619,107 +576,132 @@ class XODRParser:
         records.sort(key=lambda r: r["sOffset"])
         return records
 
-    def _load_lane(
-        self,
-        lane_node: ET.Element,
-        type_node: ET.Element,
-        ref_pts: np.ndarray,
-        ref_s: np.ndarray,
-        ref_normals: np.ndarray,
-        inner_t: np.ndarray,
-        inner_line_id: int,
-        road_id: str = "",
-        ref_kappa: np.ndarray = None,
-    ):
-        """Build one lane and its outer boundary from the shared reference line.
+    def _boundary(
+        self, node: ET.Element | None, points: np.ndarray, offsets: np.ndarray
+    ) -> _Boundary:
+        """Build one shared boundary and split its markings at their exact offsets."""
+        geometry = _sanitise_linestring(points)
+        marks = {0.0: None}
+        if node is not None:
+            for mark in node.findall("roadMark"):
+                offset = float(mark.get("sOffset", 0))
+                if offset < offsets[-1]:
+                    marks[offset] = mark
+        if len(marks) == 1:
+            return _Boundary(geometry, {0.0: self._make_roadline(geometry, marks[0.0])})
 
-        Args:
-            lane_node (ET.Element): The ``<lane>`` XML element to parse.
-            type_node (ET.Element): The ``<type>`` XML element of the parent road.
-            ref_pts (np.ndarray): Reference-line sample points. Shape is (N, 2).
-            ref_s (np.ndarray): Arc-length values along the reference line. Shape is (N,).
-            ref_normals (np.ndarray): Unit left-pointing normals. Shape is (N, 2).
-            inner_t (np.ndarray): Signed lateral offset of this lane's inner boundary. Shape is (N,).
-            inner_line_id (int): ID of the RoadLine for the inner boundary.
-            road_id (str): OpenDRIVE road id stored in custom_tags. Defaults to "".
-            ref_kappa (np.ndarray, optional): Analytic curvature at each sample.
-                Shape is (N,). When provided, used directly in offset computation.
+        starts = sorted(marks)
+        cuts = np.array(
+            [np.interp(starts + [offsets[-1]], offsets, column) for column in points.T]
+        ).T
+        lines = {}
+        for i, start in enumerate(starts):
+            end = starts[i + 1] if i + 1 < len(starts) else offsets[-1]
+            first = np.searchsorted(offsets, start, side="right")
+            last = np.searchsorted(offsets, end)
+            coords = np.vstack((cuts[i], points[first:last], cuts[i + 1]))
+            lines[start] = self._make_roadline(coords, marks[start])
+        return _Boundary(geometry, lines)
 
-        Returns:
-            tuple:
-                lane (Lane): The constructed Lane object.
-                roadline (RoadLine): The RoadLine for the outer boundary.
-                outer_t (np.ndarray): Cumulative signed offset for the next lane outward.
-        """
-        sign = np.sign(int(lane_node.attrib["id"]))
-        if sign == 0:
-            raise ValueError(
-                "Lane id 0 is reserved for the centre lane and cannot appear "
-                "in the left/right lane list."
-            )
-
-        location = type_node.attrib.get("type") if type_node is not None else None
-
-        speed_node = lane_node.find("speed")
-        speed_limit = (
-            float(speed_node.attrib["max"])
-            if speed_node is not None and "max" in speed_node.attrib
-            else None
-        )
-        speed_limit_unit = (
-            speed_node.attrib["unit"]
-            if speed_node is not None and "unit" in speed_node.attrib
-            else None
-        )
-
-        width_records = self._parse_width_records(lane_node)
-
-        ls_s0 = float(ref_s[0])
-        width_at_s = _eval_cubic_poly_vec(width_records, ref_s - ls_s0, s_key="sOffset")
-
-        outer_t = inner_t + sign * width_at_s
-
-        inner_pts = _build_offset_polyline(ref_pts, ref_s, ref_normals, inner_t, ref_kappa)
-        outer_pts = _build_offset_polyline(ref_pts, ref_s, ref_normals, outer_t, ref_kappa)
-
-        inner_pts = _sanitise_linestring(inner_pts)
-        outer_pts = _sanitise_linestring(outer_pts)
-        if len(outer_pts) < 2:
-            outer_pts = _build_offset_polyline(ref_pts, ref_s, ref_normals, outer_t, ref_kappa)
-
-        inner_coords = inner_pts.tolist()
-        outer_coords = outer_pts.tolist()
-
-        if sign > 0:
-            left_geom = LineString(outer_coords)
-            right_geom = LineString(inner_coords)
+    def _directed_lane(self, node, forward, inner, outer, centers, offsets, tags, location):
+        """Orient boundaries and local permissions along the direction of travel."""
+        if tags["xodr_lane_id"] > 0:
+            left, right = outer, inner
         else:
-            left_geom = LineString(inner_coords)
-            right_geom = LineString(outer_coords)
+            left, right = inner, outer
+        if not forward:
+            left, right = right, left
+        tags = dict(tags, xodr_forward=forward)
+        line_ids = {}
+        access = _access_rules(node)
+        if access or len(left.markings) > 1 or len(right.markings) > 1:
+            distances = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(centers, axis=0), axis=1))]
+            if not forward:
+                distances = distances[-1] - distances
+            if access:
+                access.setdefault(0.0, None)
+                tags["access_segments"] = _segments(access, offsets, distances, "participants")
 
-        roadline = self._make_roadline(outer_coords, lane_node.find("roadMark"))
+        for side, boundary in (("left", left), ("right", right)):
+            ids = {s: line.id_ for s, line in boundary.markings.items()}
+            ordered = [ids[s] for s in sorted(ids, reverse=not forward)]
+            line_ids[side] = ordered
+            if len(ids) > 1:
+                tags.setdefault("boundary_segments", {})[side] = _segments(
+                    ids, offsets, distances, "roadline_id"
+                )
+        # RoadLine geometry remains in increasing road s so it can be shared.
+        if not forward:
+            tags["reversed_roadline_ids"] = line_ids["left"] + line_ids["right"]
 
-        line_ids = (
-            {"left": [roadline.id_], "right": [inner_line_id]}
-            if sign > 0
-            else {"left": [inner_line_id], "right": [roadline.id_]}
-        )
-
-        lane = Lane(
+        speed = node.find("speed")
+        return Lane(
             id_=self._next_id(),
-            left_side=left_geom,
-            right_side=right_geom,
-            subtype=lane_node.attrib.get("type"),
+            left_side=left.geometry if forward else left.geometry.reverse(),
+            right_side=right.geometry if forward else right.geometry.reverse(),
+            centerline=LineString(centers if forward else centers[::-1]),
+            subtype=node.get("type"),
             line_ids=line_ids,
-            speed_limit=speed_limit,
-            speed_limit_unit=speed_limit_unit,
+            speed_limit=(
+                float(speed.attrib["max"]) if speed is not None and "max" in speed.attrib else None
+            ),
+            speed_limit_unit=speed.get("unit", "m/s") if speed is not None else "m/s",
             location=location,
-            custom_tags={"xodr_road_id": road_id},
+            custom_tags=tags,
         )
 
-        return lane, roadline, outer_t
+    def _load_section(self, road, section, section_index, points, s, normals, kappa, lane_offset):
+        """Build each physical boundary once, from the center outwards."""
+        lanes = []
+        offsets = s - s[0]
+        center_pts = _build_offset_polyline(points, normals, lane_offset, kappa)
+        center = self._boundary(section.find("center/lane"), center_pts, offsets)
+        roadlines = list(center.markings.values())
+        left_hand = road.get("rule") == "LHT"
+        type_node = road.find("type")
+        location = type_node.get("type") if type_node is not None else None
+        tags = {
+            "xodr_road_id": road.get("id", ""),
+            "xodr_section_index": section_index,
+            "explicit_topology": True,
+        }
+        if road.get("junction", "-1") != "-1":
+            tags["junction"] = road.get("junction")
 
-    def _load_object(self, ref_pts: list, s_vals: np.ndarray, headings: list, obj_node: ET.Element):
+        for side, sign in (("left", 1), ("right", -1)):
+            inner_t, inner_pts, inner = lane_offset, center_pts, center
+            for node in sorted(
+                section.findall(f"{side}/lane"), key=lambda n: abs(int(n.attrib["id"]))
+            ):
+                lane_id = int(node.attrib["id"])
+                if lane_id * sign <= 0:
+                    raise ValueError(
+                        f"Invalid OpenDRIVE {side} lane ID {lane_id} on road {road.get('id')}."
+                    )
+                tags["xodr_lane_id"] = lane_id
+                widths = _eval_cubic_poly(self._parse_width_records(node), offsets, "sOffset")
+                outer_t = inner_t + sign * widths
+                outer_pts = _build_offset_polyline(points, normals, outer_t, kappa)
+                outer = self._boundary(node, outer_pts, offsets)
+                roadlines.extend(outer.markings.values())
+                centers = (inner_pts + outer_pts) * 0.5
+                directed = [
+                    self._directed_lane(
+                        node, forward, inner, outer, centers, offsets, tags, location
+                    )
+                    for forward in _travel_directions(node, left_hand)
+                ]
+                if len(directed) == 2:
+                    a, b = directed
+                    a.custom_tags["opposite_lane_id"] = b.id_
+                    b.custom_tags["opposite_lane_id"] = a.id_
+                lanes.extend(directed)
+                inner_t, inner_pts, inner = outer_t, outer_pts, outer
+        return lanes, roadlines
+
+    def _load_object(
+        self, ref_pts: np.ndarray, s_vals: np.ndarray, headings: list, obj_node: ET.Element
+    ):
         """Parse a <object> element and return an Area, or None if skipped."""
         obj_type = obj_node.attrib.get("type", "none").lower()
         allowed_types = {"crosswalk", "stopline", "parkingspace", "pedestriancrossing"}
@@ -796,48 +778,43 @@ class XODRParser:
                 objects (list[Area]): List of parsed Area objects.
         """
         lanes, roadlines, objects = [], [], []
-        type_node = road_node.find("type")
-        road_id = road_node.attrib.get("id", "")
 
-        raw_pts: list = []
-        raw_s: list = []
-        raw_kappas: list = []
+        raw_pts: list[np.ndarray] = []
+        raw_s: list[np.ndarray] = []
+        raw_kappas: list[np.ndarray] = []
 
         for geom_node in road_node.find("planView").findall("geometry"):
             new_pts, new_kappas = self._sample_geometry(geom_node)
-            if not new_pts:
+            if len(new_pts) == 0:
                 continue
 
             s0 = float(geom_node.attrib["s"])
             sL = float(geom_node.attrib["length"])
-            new_s = np.linspace(s0, s0 + sL, len(new_pts)).tolist()
-
             if raw_pts:
-                gap = np.linalg.norm(np.array(new_pts[0]) - np.array(raw_pts[-1]))
+                gap = np.linalg.norm(new_pts[0] - raw_pts[-1][-1])
                 if gap > 0.1:
                     logging.warning("planView discontinuity of %.3f m at s=%.3f.", gap, s0)
 
-            raw_pts.extend(new_pts)
-            raw_s.extend(new_s)
-            raw_kappas.extend(new_kappas)
+            raw_pts.append(new_pts)
+            raw_s.append(np.linspace(s0, s0 + sL, len(new_pts)))
+            raw_kappas.append(new_kappas)
 
         if not raw_pts:
             return lanes, roadlines, objects
 
-        pts_arr = np.array(raw_pts, dtype=np.float64)
-        s_arr = np.array(raw_s, dtype=np.float64)
-        kappa_arr = np.array(raw_kappas, dtype=np.float64)
+        pts_arr = np.concatenate(raw_pts)
+        s_arr = np.concatenate(raw_s)
+        kappa_arr = np.concatenate(raw_kappas)
 
         dists = np.linalg.norm(np.diff(pts_arr, axis=0), axis=1)
-        keep = np.concatenate([[True], dists > 0.02])
-        pts_arr = pts_arr[keep]
-        s_arr = s_arr[keep]
-        kappa_arr = kappa_arr[keep]
+        keep = np.concatenate([[True], (dists > 0) & (np.diff(s_arr) > 0)])
+        if not keep.all():
+            pts_arr = pts_arr[keep]
+            s_arr = s_arr[keep]
+            kappa_arr = kappa_arr[keep]
 
         if len(pts_arr) < 2:
             return lanes, roadlines, objects
-
-        ref_normals = _unit_left_normals(pts_arr)
 
         lanes_node = road_node.find("lanes")
         if lanes_node is None:
@@ -857,118 +834,56 @@ class XODRParser:
             key=lambda r: r["s"],
         )
 
-        lane_offset_t = _eval_cubic_poly_vec(lane_offset_records, s_arr, s_key="s")
+        sections = lanes_node.findall("laneSection")
+        starts = [float(section.attrib["s"]) for section in sections]
+        pts_arr, s_arr, kappa_arr = _section_samples(pts_arr, s_arr, kappa_arr, starts)
+        ref_normals = polyline.left_normals(pts_arr)
+        lane_offset_t = _eval_cubic_poly(lane_offset_records, s_arr)
+        # A section change can renumber lanes and shift the reference offset
+        # at the same station. Finish the old section with its own polynomial.
+        end_offsets = {}
+        for previous, new in zip(lane_offset_records, lane_offset_records[1:]):
+            ds = new["s"] - previous["s"]
+            end_offsets[new["s"]] = (
+                previous["a"] + previous["b"] * ds + previous["c"] * ds**2 + previous["d"] * ds**3
+            )
+        cuts = np.searchsorted(s_arr, starts + [s_arr[-1]])
 
-        center_pts = pts_arr + lane_offset_t[:, np.newaxis] * ref_normals
-
-        ls_nodes = lanes_node.findall("laneSection")
-        ls_s_starts = [float(ls.attrib["s"]) for ls in ls_nodes]
-        ls_s_ends = ls_s_starts[1:] + [float(s_arr[-1])]
-
-        eps = 1e-6
-
-        for ls_idx, ls_node in enumerate(ls_nodes):
-            ls_s0 = ls_s_starts[ls_idx]
-            ls_s1 = ls_s_ends[ls_idx]
-
-            if ls_idx == 0:
-                mask = (s_arr >= ls_s0) & (s_arr <= ls_s1 + eps)
-            else:
-                mask = (s_arr > ls_s0 - eps) & (s_arr <= ls_s1 + eps)
-
-            if not np.any(mask):
+        for i, section in enumerate(sections):
+            interval = slice(cuts[i], cuts[i + 1] + 1)
+            if cuts[i] == cuts[i + 1]:
                 continue
+            offsets = lane_offset_t[interval].copy()
+            end = s_arr[cuts[i + 1]]
+            offsets[-1] = end_offsets.get(end, offsets[-1])
+            section_lanes, lines = self._load_section(
+                road_node,
+                section,
+                i,
+                pts_arr[interval],
+                s_arr[interval],
+                ref_normals[interval],
+                kappa_arr[interval],
+                offsets,
+            )
+            lanes.extend(section_lanes)
+            roadlines.extend(lines)
 
-            seg_ref_pts = pts_arr[mask]
-            seg_ref_s = s_arr[mask]
-            seg_ref_n = ref_normals[mask]
-            seg_lo_t = lane_offset_t[mask]
-            seg_center = center_pts[mask]
-            seg_kappa = kappa_arr[mask]
-
-            if len(seg_center) < 2:
-                continue
-
-            center_line = RoadLine(id_=self._next_id(), geometry=LineString(seg_center.tolist()))
-
-            center_lane_node = ls_node.find("center").find("lane")
-            rm_nodes = center_lane_node.findall("roadMark")
-            rm_s_abs_starts = [ls_s0 + float(rm.attrib["sOffset"]) for rm in rm_nodes]
-            rm_s_abs_ends = rm_s_abs_starts[1:] + [float(seg_ref_s[-1])]
-
-            for rm_i, rm_node in enumerate(rm_nodes):
-                rm_abs_s0 = rm_s_abs_starts[rm_i]
-                rm_abs_s1 = rm_s_abs_ends[rm_i]
-                rm_mask = (seg_ref_s >= rm_abs_s0 - eps) & (seg_ref_s <= rm_abs_s1 + eps)
-                if not np.any(rm_mask):
-                    continue
-                rm_pts = seg_center[rm_mask].tolist()
-                if len(rm_pts) < 2:
-                    rm_pts = rm_pts + rm_pts
-                roadlines.append(self._make_roadline(rm_pts, rm_node))
-
-            left_node = ls_node.find("left")
-            if left_node is not None:
-                left_lane_nodes = sorted(
-                    left_node.findall("lane"), key=lambda n: int(n.attrib["id"])
-                )
-                cumulative_t = seg_lo_t.copy()
-                prev_id = center_line.id_
-
-                for ln in left_lane_nodes:
-                    lane, roadline, cumulative_t = self._load_lane(
-                        ln,
-                        type_node,
-                        seg_ref_pts,
-                        seg_ref_s,
-                        seg_ref_n,
-                        cumulative_t,
-                        prev_id,
-                        road_id=road_id,
-                        ref_kappa=seg_kappa,
-                    )
-                    lanes.append(lane)
-                    roadlines.append(roadline)
-                    prev_id = roadline.id_
-
-            right_node = ls_node.find("right")
-            if right_node is not None:
-                right_lane_nodes = sorted(
-                    right_node.findall("lane"), key=lambda n: abs(int(n.attrib["id"]))
-                )
-                cumulative_t = seg_lo_t.copy()
-                prev_id = center_line.id_
-
-                for ln in right_lane_nodes:
-                    lane, roadline, cumulative_t = self._load_lane(
-                        ln,
-                        type_node,
-                        seg_ref_pts,
-                        seg_ref_s,
-                        seg_ref_n,
-                        cumulative_t,
-                        prev_id,
-                        road_id=road_id,
-                        ref_kappa=seg_kappa,
-                    )
-                    lanes.append(lane)
-                    roadlines.append(roadline)
-                    prev_id = roadline.id_
-
+        link_road_lanes(road_node, lanes)
         objects_node = road_node.find("objects")
         if objects_node is not None:
-            headings = self._compute_headings(pts_arr.tolist())
+            headings = self._compute_headings(pts_arr)
             for obj_node in objects_node.findall("object"):
-                area = self._load_object(pts_arr.tolist(), s_arr, headings, obj_node)
+                area = self._load_object(pts_arr, s_arr, headings, obj_node)
                 if area is not None:
                     objects.append(area)
 
         return lanes, roadlines, objects
 
     @staticmethod
-    def _compute_headings(points: list) -> list:
+    def _compute_headings(points: np.ndarray) -> list:
         """Return the forward heading (radians) at each point of a polyline."""
-        diff = np.diff(np.array(points), axis=0)
+        diff = np.diff(points, axis=0)
         hdgs = np.arctan2(diff[:, 1], diff[:, 0]).tolist()
         hdgs.append(hdgs[-1])
         return hdgs
@@ -994,13 +909,15 @@ class XODRParser:
         junction = parser.load_junction(junction_node)
         ```
         """
-        junction = Junction(id_=self._next_id())
+        junction = Junction(
+            id_=self._next_id(), custom_tags={"xodr_junction_id": junction_node.get("id")}
+        )
 
         for conn_node in junction_node.findall("connection"):
             connection = Junction(
                 id_=self._next_id(),
                 incoming_road=conn_node.attrib["incomingRoad"],
-                connecting_road=conn_node.attrib["connectingRoad"],
+                connecting_road=conn_node.get("connectingRoad", conn_node.get("linkedRoad")),
                 contact_point=conn_node.attrib["contactPoint"],
             )
             for ll in conn_node.findall("laneLink"):
@@ -1028,17 +945,20 @@ class XODRParser:
 
         map_ = Map(header_info.get("name") or None)
 
-        for road_node in xml_root.findall("road"):
-            lanes, roadlines, objects = self.load_road(road_node)
-            for lane in lanes:
-                map_.add_lane(lane)
-            for roadline in roadlines:
-                map_.add_roadline(roadline)
-            for obj in objects:
-                map_.add_area(obj)
+        roads = xml_root.findall("road")
+        with map_.batch_load():
+            for road_node in roads:
+                lanes, roadlines, objects = self.load_road(road_node)
+                for lane in lanes:
+                    map_.add_lane(lane)
+                for roadline in roadlines:
+                    map_.add_roadline(roadline)
+                for obj in objects:
+                    map_.add_area(obj)
 
-        for junction_node in xml_root.findall("junction"):
-            map_.add_junction(self.load_junction(junction_node))
+            for junction_node in xml_root.findall("junction"):
+                map_.add_junction(self.load_junction(junction_node))
 
+        link_roads(roads, map_.junctions.values(), map_.lanes.values())
         self._id_counter = 0
         return map_

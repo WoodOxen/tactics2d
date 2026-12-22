@@ -4,15 +4,18 @@
 """Tests for map element."""
 
 import logging
+import pickle
 
+import numpy as np
 import pytest
 from shapely.geometry import LineString, Point, Polygon
 
 import tactics2d.map.element as map_element
 from tactics2d.map.generator import ParkingLotGenerator
 
+pytestmark = pytest.mark.map_element
 
-@pytest.mark.map_element
+
 def test_node():
     node1 = map_element.Node(0, 1, 2)
     node2 = map_element.Node(1, 3, 4)
@@ -28,60 +31,85 @@ def test_node():
     assert node4.y == -2
 
 
-@pytest.mark.map_element
-def test_lane():
-    lane1 = map_element.Lane(
-        id_="1",
-        left_side=LineString([(0, 0), (0, 1), (0, 2)]),
-        right_side=LineString([(1, 0), (1, 1), (1, 2)]),
-        line_ids=None,
-        regulatory_ids=None,
-        type_="lanelet",
-        subtype=None,
-        color=None,
-        location=None,
-        inferred_participants=None,
-        speed_limit=20,
-        speed_limit_unit="km/h",
-        speed_limit_mandatory=True,
-        custom_tags=None,
-    )
-    logging.info(f"start: {lane1.starts}")
-    logging.info(f"end: {lane1.ends}")
-    logging.info(f"shape: {lane1.shape}")
+def test_lane_outline_and_relationships():
+    left = [(1, 3, 8), (2, 4, 9), (5, 3, 10)]
+    right = [(1, 0, 7), (5, 0, 9)]
+    lane = map_element.Lane("1", LineString(left), LineString(right), speed_limit=20)
+    assert lane.starts == [left[0], right[0]]
+    assert lane.ends == [left[-1], right[-1]]
+    assert lane.shape == left + right[::-1] + [left[0]]
+    assert list(lane.right_side.coords) == right
+    assert map_element.Lane("outline", geometry=lane.geometry).geometry is lane.geometry
 
-    lane1.add_related_lane(id_="2", relationship=1)
-    lane1.add_related_lane(id_="3", relationship=map_element.LaneRelationship.LEFT_NEIGHBOR)
-
-    logging.info(f"related lanes: {lane1.predecessors}")
-    logging.info(f"related lanes: {lane1.successors}")
-    logging.info(f"related lanes: {lane1.left_neighbors}")
-    logging.info(f"related lanes: {lane1.right_neighbors}")
-
-    assert lane1.is_related("2") == map_element.LaneRelationship.PREDECESSOR
-    assert lane1.is_related("3") == 3
-    assert not lane1.is_related("4")
+    lane.add_related_lane("2", 1)
+    lane.add_related_lane("3", map_element.LaneRelationship.LEFT_NEIGHBOR)
+    assert lane.is_related("2") == map_element.LaneRelationship.PREDECESSOR
+    assert lane.is_related("3") == 3
+    assert not lane.is_related("4")
 
 
-@pytest.mark.map_element
-def test_lane_centerline_sampling_spacing():
-    lane = map_element.Lane(
-        id_="sampling",
-        left_side=LineString([(0.0, 1.0), (105.0, 1.0)]),
-        right_side=LineString([(0.0, -1.0), (105.0, -1.0)]),
-    )
-
-    metric_centerline = lane.centerline()
-    legacy_centerline = lane.centerline(sample_spacing_m=None)
-
-    assert len(metric_centerline.coords) == 12
-    assert len(legacy_centerline.coords) == 10
-    assert lane.length == pytest.approx(105.0)
+def test_centerline_sampling_and_cache_invalidation():
+    left = LineString([(0, 2), (50, 2), (105, 2)])
+    lane = map_element.Lane("A", left, LineString([(0, 0), (105, 0)]))
+    original = lane.centerline()
+    assert lane.explicit_centerline is None
+    assert len(original.coords) == 12
+    assert len(lane.centerline(None).coords) == 10
+    assert lane.centerline() is original
+    assert lane.length == pytest.approx(105)
     with pytest.raises(ValueError, match="positive or None"):
-        lane.centerline(sample_spacing_m=0.0)
+        lane.centerline(0)
+
+    supplied = LineString([(0, 1), (5, 1.2), (105, 1)])
+    lane.set_centerline(supplied)
+    assert lane.centerline(None) is lane.centerline(2.0) is supplied
+    assert lane.length == supplied.length
+    lane.set_centerline(None)
+    assert lane.centerline() is not original
+    assert lane.centerline().equals_exact(original, 0.0)
+
+    lane.left_side = LineString([(0, 6), (105, 6)])
+    assert lane.centerline().coords[0] == (0, 3)
 
 
-@pytest.mark.map_element
+@pytest.mark.parametrize("source", ["tags", "saved-lane"])
+def test_legacy_centerline_preserves_source_order_and_tags(source):
+    points = [[0, 1], [1, 2], [9, 3]]
+    tags = {"centerline": np.array(points, dtype=float)[::-1], "turn": "left"}
+    if source == "tags":
+        lane = map_element.Lane("reverse", custom_tags=tags)
+    else:
+        lane = map_element.Lane("saved")
+        stale = {10.0: LineString([(0, 0), (10, 0)])}
+        lane.__setstate__((None, {"custom_tags": tags, "_centerline": stale}))
+        lane = pickle.loads(pickle.dumps(lane))
+
+    assert lane.centerline() is lane.explicit_centerline
+    np.testing.assert_array_equal(lane.centerline().coords, points[::-1])
+    lane.set_centerline(None)
+    assert lane.centerline() is None
+    assert lane.custom_tags == {"turn": "left"}
+    np.testing.assert_array_equal(tags["centerline"], points[::-1])
+
+
+@pytest.mark.parametrize(
+    "invalid, error, message",
+    [
+        ([(0, 1), (1, 1)], TypeError, "LineString"),
+        (LineString([(0, 0, 1), (1, 0, 2)]), ValueError, "XY"),
+        (LineString(), ValueError, "nonempty"),
+    ],
+)
+def test_invalid_updates_preserve_projection_on_a_centerline_only_lane(invalid, error, message):
+    line = LineString([(2, 1), (1, 2), (0, 1)])
+    lane = map_element.Lane("A", centerline=line)
+    with pytest.raises(error, match=message):
+        lane.set_centerline(invalid)
+    assert lane.geometry is None
+    assert lane.centerline() is lane.centerline(None) is line
+    assert lane.project_point((1, 2)).s == pytest.approx(line.length / 2)
+
+
 def test_junction():
     connection1 = map_element.Junction(
         id_="1", incoming_road="2", connecting_road="3", contact_point="start", lane_links=[]
@@ -94,7 +122,6 @@ def test_junction():
     assert len(junction.connections) == 2
 
 
-@pytest.mark.map_element
 def test_regulatory_semantic_helpers():
     traffic_light = map_element.Regulatory(
         id_="tl_A",
@@ -120,7 +147,6 @@ def test_regulatory_semantic_helpers():
     assert stop_sign.is_stop_sign()
 
 
-@pytest.mark.map_element
 def test_area():
     area = map_element.Area(
         id_="1",
@@ -141,12 +167,12 @@ def test_area():
     logging.info(f"shape: {area.shape}")
 
 
-@pytest.mark.map_element
-def test_map():
+def test_map_resets_generated_areas(monkeypatch):
+    # A flipped parallel target is registered in the map's ID index.
+    monkeypatch.setattr(np, "random", np.random.RandomState(0))
     map_ = map_element.Map(name="test_map", scenario_type="test_scenario", country="test_country")
-    generator = ParkingLotGenerator()
-    generator.generate(map_)
-
-    logging.info(f"map boundary: {map_.boundary}")
-    _ = map_.get_by_id(0)
+    _, target, _ = ParkingLotGenerator(type_proportion=0).generate(map_)
+    assert map_.get_by_id(target.id_) is target
+    assert map_.boundary[0] < map_.boundary[1]
     map_.reset()
+    assert not map_.areas and not map_.ids

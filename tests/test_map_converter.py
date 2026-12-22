@@ -11,6 +11,7 @@ sys.path.append(".")
 sys.path.append("..")
 
 import pytest
+from shapely.geometry import LineString
 
 from tactics2d.display.renderers import MatplotlibRenderer
 from tactics2d.display.sensor import BEVCamera
@@ -22,7 +23,9 @@ from tactics2d.map.converter import (
     Xodr2NetConverter,
     Xodr2OsmConverter,
 )
+from tactics2d.map.element import Lane, Map
 from tactics2d.map.parser import NetXMLParser, OSMParser, XODRParser
+from tactics2d.map.writer import SumoWriter
 from tactics2d.utils.common import get_absolute_path
 
 logging.disable(logging.WARNING)
@@ -36,6 +39,28 @@ def _make_resolution(boundary):
     h = (boundary[3] - boundary[2]) * _PX_PER_METRE
     scale = min(1.0, _MAX_RENDER_PX / max(w, h, 1))
     return (max(1, int(w * scale)), max(1, int(h * scale)))
+
+
+@pytest.mark.map_parser
+def test_sumo_writer_preserves_centerline_sampling():
+    map_ = Map()
+    left = LineString([(0, 1), (1, 1), (4, 1)])
+    right = LineString([(0, -1), (1, -1), (4, -1)])
+    center = LineString([(0, 0), (2, 0.5), (4, 0)])
+    map_.add_lane(Lane("explicit", left, right, centerline=center))
+    map_.add_lane(Lane("paired", left, right))
+    map_.add_lane(Lane("uneven", left, LineString([(0, -1), (4, -1)])))
+    map_.add_lane(Lane("missing"))
+    # Warming the runtime cache must not affect the exported samples.
+    for lane in map_.lanes.values():
+        lane.centerline()
+
+    root = SumoWriter().build(map_)
+    shapes = {lane.get("id"): lane.get("shape").split() for lane in root.findall("edge/lane")}
+    assert shapes["explicit_0"] == ["0.00,0.00", "2.00,0.50", "4.00,0.00"]
+    assert shapes["paired_0"] == ["0.00,0.00", "1.00,0.00", "4.00,0.00"]
+    assert shapes["uneven_0"] == [f"{4 * i / 7:.2f},0.00" for i in range(8)]
+    assert "missing_0" not in shapes
 
 
 @pytest.mark.map_converter
