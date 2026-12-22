@@ -15,7 +15,7 @@ from tactics2d.routing.graph_builder import GraphBuilder
 pytestmark = pytest.mark.dataset_parser
 
 
-def _segment(lane_id, x, y, **fields):
+def _segment(lane_id, *, x=0, y=0, **fields):
     """Build an eastbound lane with its right boundary at y."""
     return {
         "id": lane_id,
@@ -40,54 +40,40 @@ def _parse_map(tmp_path, *segments):
     return Argoverse2Parser().parse_map(path.name, tmp_path)
 
 
-def test_variable_length_boundaries_keep_order_and_xy_samples(tmp_path):
-    first = _segment(23, 0, 0)
+def test_boundary_samples_and_lane_references_stay_aligned(tmp_path):
+    first = _segment(0, predecessors=[98], successors=[7, 99], left_neighbor_id=97)
     first["left_lane_boundary"].insert(1, {"x": 4, "y": 4, "z": 8})
-    empty = _segment(1, 10, 0, left_lane_boundary=[], right_lane_boundary=[])
-    last = _segment(7, 20, 0)
-    last["right_lane_boundary"].insert(1, {"x": 26, "y": -1, "z": 3})
-
+    empty = _segment(23, left_lane_boundary=[], right_lane_boundary=[])
+    last = _segment(7, x=10, predecessors=[0], right_neighbor_id=96)
+    last["right_lane_boundary"].insert(1, {"x": 16, "y": -1, "z": 3})
     map_ = _parse_map(tmp_path, first, empty, last)
 
-    assert list(map_.lanes) == ["23", "1", "7"]
-    assert list(map_.roadlines) == ["00000", "00001", "00002", "00003", "00004", "00005"]
-    assert list(map_.lanes["23"].left_side.coords) == [(0, 3), (4, 4), (10, 3)]
-    assert map_.roadlines["00002"].geometry.is_empty
-    assert map_.roadlines["00003"].geometry.is_empty
-    assert map_.lanes["7"].line_ids == {"left": ["00004"], "right": ["00005"]}
-    assert list(map_.lanes["7"].right_side.coords) == [(20, 0), (26, -1), (30, 0)]
-    assert map_.boundary == (0, 30, -1, 4)
+    assert list(map_.lanes) == ["0", "23", "7"]
+    assert list(map_.roadlines) == [f"{i:05d}" for i in range(6)]
+    start, end = map_.lanes["0"], map_.lanes["7"]
+    assert list(start.left_side.coords) == [(0, 3), (4, 4), (10, 3)]
+    assert all(map_.roadlines[key].geometry.is_empty for key in ("00002", "00003"))
+    assert end.line_ids == {"left": ["00004"], "right": ["00005"]}
+    assert list(end.right_side.coords) == [(10, 0), (16, -1), (20, 0)]
+    assert map_.boundary == (0, 20, -1, 4)
 
-
-def test_single_point_boundary_is_invalid(tmp_path):
-    segment = _segment(1, 0, 0, right_lane_boundary=[{"x": 1, "y": 2}])
-    with pytest.raises(GEOSException):
-        _parse_map(tmp_path, segment)
-
-
-def test_null_boundary_coordinate_is_invalid(tmp_path):
-    segment = _segment(1, 0, 0)
-    segment["left_lane_boundary"][0]["x"] = None
-    with pytest.raises(TypeError):
-        _parse_map(tmp_path, segment)
-
-
-def test_lane_references_within_local_map(tmp_path):
-    first = _segment(0, 0, 0, predecessors=[98], successors=[1, 99], left_neighbor_id=97)
-    second = _segment(1, 10, 0, predecessors=[0], right_neighbor_id=96)
-    map_ = _parse_map(tmp_path, first, second)
-
-    assert map_.lanes["0"].successors == {"1"}
-    assert map_.lanes["1"].predecessors == {"0"}
-    assert not map_.lanes["0"].predecessors
-    assert not map_.lanes["1"].successors
-    for lane in map_.lanes.values():
-        assert not lane.left_neighbors
-        assert not lane.right_neighbors
-
+    # Discard references outside the local map but retain the link to lane zero.
+    assert start.successors == {"7"}
+    assert end.predecessors == {"0"}
+    assert not start.predecessors and not end.successors
+    assert not any(lane.left_neighbors or lane.right_neighbors for lane in map_.lanes.values())
     graph = GraphBuilder().build(map_)
-    edge = (graph.lane_id_to_index["0"], graph.lane_id_to_index["1"])
-    assert graph.edge_relations == {edge: "successor"}
+    ids = graph.lane_id_to_index
+    assert graph.edge_relations == {(ids["0"], ids["7"]): "successor"}
+
+
+@pytest.mark.parametrize(
+    "boundary, error",
+    [([{"x": 1, "y": 2}], GEOSException), ([{"x": None, "y": 2}, {"x": 1, "y": 2}], TypeError)],
+)
+def test_invalid_boundary(tmp_path, boundary, error):
+    with pytest.raises(error):
+        _parse_map(tmp_path, _segment(1, right_lane_boundary=boundary))
 
 
 @pytest.mark.parametrize(
@@ -104,14 +90,15 @@ def test_lane_references_within_local_map(tmp_path):
     ],
 )
 def test_shared_boundary_permissions(tmp_path, from_left, from_right, allow_right, allow_left):
-    left = _segment(0, 0, 3, right_neighbor_id=1, right_lane_mark_type=from_left)
-    right = _segment(1, 0, 0, left_neighbor_id=0, left_lane_mark_type=from_right)
+    left = _segment(0, y=3, right_neighbor_id=1, right_lane_mark_type=from_left)
+    right = _segment(1, left_neighbor_id=0, left_lane_mark_type=from_right)
     map_ = _parse_map(tmp_path, left, right)
 
-    assert map_.lanes["0"].right_neighbors == {"1"}
-    assert map_.lanes["1"].left_neighbors == {"0"}
-    left_line = map_.roadlines[map_.lanes["0"].line_ids["right"][0]]
-    right_line = map_.roadlines[map_.lanes["1"].line_ids["left"][0]]
+    left, right = map_.lanes["0"], map_.lanes["1"]
+    assert left.right_neighbors == {"1"}
+    assert right.left_neighbors == {"0"}
+    left_line = map_.roadlines[left.line_ids["right"][0]]
+    right_line = map_.roadlines[right.line_ids["left"][0]]
     assert left_line.geometry.equals(right_line.geometry)
     assert left_line.subtype == right_line.subtype
 

@@ -970,7 +970,7 @@ def test_resolve_nuplan_maps_root_official_layout(monkeypatch, tmp_path):
         preview.resolve_nuplan_maps_root(empty)
 
 
-def test_shift_map_origin_keeps_nodes_and_stop_lines_in_local_coordinates():
+def test_shift_map_origin_translates_map_and_participants():
     from shapely.geometry import Point, box
 
     from tactics2d.map.element import Node, Regulatory
@@ -985,25 +985,19 @@ def test_shift_map_origin_keeps_nodes_and_stop_lines_in_local_coordinates():
     )
     map_.add_regulatory(stop)
     assert "n" in map_.query_point((365010, 143020))
-    preview._shift_map_origin(map_)
 
+    origin = preview._shift_map_origin(map_)
+
+    assert origin == (365000.0, 143000.0)
+    assert map_.boundary == (-100.0, 100.0, -100.0, 100.0)
+    assert map_.roadlines["1"].geometry.coords[0] == (-100.0, -50.0)
+    assert map_.junctions["3"].custom_tags["shape"][0] == (-50.0, -50.0)
     assert "n" in map_.query_point((10, 20))
     assert "n" not in map_.query_point((365010, 143020))
     assert stop.position.equals(Point(10, 20))
     assert stop.custom_tags["geometry"].equals(box(9, 18, 11, 22))
     map_.add_node(Node("extra", -101, 0))
     assert map_.boundary == (-101, 100, -100, 100)
-
-
-def test_shift_map_origin_translates_map_and_participants():
-    map_ = _fake_nuplan_map()
-
-    origin = preview._shift_map_origin(map_)
-
-    assert origin == (365000.0, 143000.0)
-    assert map_.boundary == (-100.0, 100.0, -100.0, 100.0)
-    assert list(map_.roadlines["1"].geometry.coords)[0] == (-100.0, -50.0)
-    assert map_.junctions["3"].custom_tags["shape"][0] == (-50.0, -50.0)
 
     from tactics2d.participant.element import Vehicle
     from tactics2d.participant.trajectory import State, Trajectory
@@ -1023,13 +1017,14 @@ def test_shift_map_origin_keeps_centerline_in_lane_frame(explicit, cached):
     from tactics2d.map.element import Lane
 
     map_ = _fake_nuplan_map()
-    center = LineString([(365000, 143000), (365005, 143001), (365010, 143000)])
-    lane = Lane(
-        "lane",
-        left_side=LineString([(365000, 143002), (365010, 143002)]),
-        right_side=LineString([(365000, 142998), (365010, 142998)]),
-        centerline=center if explicit else None,
+
+    def boundary(y):
+        return LineString([(365000, y), (365010, y)])
+
+    center = (
+        LineString([(365000, 143000), (365005, 143001), (365010, 143000)]) if explicit else None
     )
+    lane = Lane("lane", boundary(143002), boundary(142998), centerline=center)
     map_.add_lane(lane)
     if cached:
         lane.centerline()

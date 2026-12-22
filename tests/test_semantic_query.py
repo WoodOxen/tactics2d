@@ -166,9 +166,8 @@ def test_route_hints_stop_at_the_first_inaccessible_or_disconnected_lane():
 @pytest.mark.map_element
 def test_pose_matching_and_lane_changes_share_accessible_candidates():
     map_ = Map()
-    map_.add_lane(_lane(0, 0, 0, 50, subtype="bus_lane"))
-    map_.add_lane(_lane(1, 3, 0, 50, subtype="road"))
-    map_.add_lane(_lane(2, 6, 0, 50, subtype="road"))
+    for i, subtype in enumerate(("bus_lane", "road", "road")):
+        map_.add_lane(_lane(i, 3 * i, 0, 50, subtype=subtype))
     map_.lanes[0].right_neighbors.add(1)
     map_.lanes[2].left_neighbors.update([0, 1])
     query = SemanticMapQuery(map_)
@@ -177,6 +176,13 @@ def test_pose_matching_and_lane_changes_share_accessible_candidates():
 
     assert query.get_passable_neighbors(2, "left", "car") == {1}
     assert query.get_passable_neighbors(2, "left", "bus") == {0, 1}
+    change = query.get_lane_change_permission
+    assert change(2, "left", participant="car")
+    assert not change(2, "left", participant="car", target_lane_id=0)
+    assert change(2, "left", participant="bus", target_lane_id=0)
+    assert not change(0, "right", participant="car", target_lane_id=1)
+    assert not change(2, "right", participant="car", target_lane_id=1)
+
     assert map_.find_lane_at_pose(*pose, candidate_lane_ids=candidates) == (1, 20)
     matched = map_.match_lane(
         *pose, preferred_lane_ids=[0], off_route_penalty=10, candidate_lane_ids=candidates
@@ -588,8 +594,8 @@ def test_get_conflict_points_handles_overlapping_and_multiple_crossings():
     assert sorted(point.x for point in crossings) == pytest.approx([25.0, 75.0])
 
     mixed = query.get_conflict_points("long", "mixed")
-    assert sorted(tuple(point.coords[0]) for point in mixed) == pytest.approx(
-        [(80.0, 0.0), (85.0, 0.0)]
+    np.testing.assert_allclose(
+        sorted(tuple(point.coords[0]) for point in mixed), [(80.0, 0.0), (85.0, 0.0)]
     )
 
 

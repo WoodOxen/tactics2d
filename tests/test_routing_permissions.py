@@ -3,6 +3,8 @@
 
 """Tests for routing permissions."""
 
+from unittest.mock import Mock
+
 import pytest
 from shapely.geometry import LineString
 
@@ -54,9 +56,8 @@ def test_default_lane_access(subtype, allowed):
 
 def test_connector_inherits_access_from_both_lanes():
     map_ = Map()
-    map_.add_lane(Lane(1, subtype="road"))
-    map_.add_lane(Lane(2, subtype="lane_connector"))
-    map_.add_lane(Lane(3, subtype="bicycle_lane"))
+    for i, subtype in enumerate(("road", "lane_connector", "bicycle_lane"), 1):
+        map_.add_lane(Lane(i, subtype=subtype))
     map_.lanes[2].predecessors.add(1)
     map_.lanes[2].successors.add(3)
     query = SemanticMapQuery(map_)
@@ -68,47 +69,27 @@ def test_connector_inherits_access_from_both_lanes():
         query.can_pass(2, "unknown")
 
 
-def test_change_requires_access_to_the_selected_neighbor_and_source():
+@pytest.mark.parametrize("segmented", [False, True])
+def test_gap_closing_cannot_bypass_a_solid_boundary(segmented):
     map_ = Map()
-    for lane_id, subtype in [(0, "road"), (1, "bicycle_lane"), (2, "road")]:
-        map_.add_lane(Lane(lane_id, subtype=subtype))
-    map_.lanes[0].left_neighbors.update([1, 2])
-    map_.lanes[1].right_neighbors.add(0)
-    query = SemanticMapQuery(map_)
-
-    assert query.get_lane_change_permission(0, "left", participant="car")
-    assert not query.get_lane_change_permission(0, "left", participant="car", target_lane_id=1)
-    assert query.get_lane_change_permission(0, "left", participant="bicycle", target_lane_id=1)
-    assert not query.get_lane_change_permission(1, "right", participant="car", target_lane_id=0)
-    assert not query.get_lane_change_permission(0, "right", participant="car", target_lane_id=2)
-
-
-def test_missing_boundary_and_gap_closing_do_not_bypass_solid_line():
-    map_ = Map()
-    a = _add_lane(map_, "a", [(0, 0), (1, 0)])
-    b = _add_lane(map_, "b", [(0, 2), (1, 2)])
+    # The short lanes are close enough for gap closing to mistake a neighbor for a successor.
+    end = 10 if segmented else 1
+    a = _add_lane(map_, "a", [(0, 0), (end, 0)])
+    b = _add_lane(map_, "b", [(0, 2), (end, 2)])
     map_.build_lane_topology()
-    map_.add_roadline(RoadLine("solid", a.left_side, subtype="solid"))
-    a.line_ids = {"left": ["missing", "solid"]}
+    geometry = LineString([(0, 1), (4, 1)]) if segmented else a.left_side
+    map_.add_roadline(RoadLine("solid", geometry, subtype="solid"))
     b.line_ids = {"right": ["solid"]}
-
-    assert not SemanticMapQuery(map_).get_lane_change_permission("a", "left")
-    assert not GraphBuilder(participant="car", close_gaps=True).build(map_).edge_relations
-
-
-def test_whole_lane_change_checks_position_specific_markings():
-    map_ = Map()
-    a = _add_lane(map_, "a", [(0, 0), (10, 0)])
-    _add_lane(map_, "b", [(0, 2), (10, 2)])
-    a.left_neighbors.add("b")
-    map_.add_roadline(RoadLine("solid", LineString([(0, 1), (4, 1)]), subtype="solid"))
-    solid = {"roadline_id": "solid", "start_s": 0, "end_s": 4}
-    a.custom_tags = {"boundary_segments": {"left": [solid]}}
     query = SemanticMapQuery(map_)
-
-    assert not query.get_lane_change_permission("a", "left", s=2)
-    assert query.get_lane_change_permission("a", "left", s=6)
-    assert not GraphBuilder(participant="car").build(map_).edge_relations
+    if segmented:
+        solid = {"roadline_id": "solid", "start_s": 0, "end_s": 4}
+        a.custom_tags = {"boundary_segments": {"left": [solid]}}
+        assert not query.get_lane_change_permission("a", "left", s=2)
+        assert query.get_lane_change_permission("a", "left", s=6)
+    else:
+        a.line_ids = {"left": ["missing", "solid"]}
+    assert not query.get_lane_change_permission("a", "left")
+    assert not GraphBuilder(participant="car", close_gaps=True).build(map_).edge_relations
 
 
 @pytest.mark.parametrize("algorithm", ["dijkstra", "a_star"])
@@ -171,20 +152,15 @@ def test_candidate_distance_limit_is_opt_in():
 def test_cost_callback_only_sees_permitted_lane_changes_and_successors():
     map_ = Map()
     source = _add_lane(map_, "source", [(0, 0), (10, 0)])
-    _add_lane(map_, "left", [(0, 2), (10, 2)])
+    left = _add_lane(map_, "left", [(0, 2), (10, 2)])
     right = _add_lane(map_, "right", [(0, -2), (10, -2)], "bicycle_lane")
     _add_lane(map_, "path", [(10, 0), (20, 0)], "walkway")
     source.left_neighbors.add("left")
     source.right_neighbors.add("right")
     right.left_neighbors.add("source")
     source.successors.add("path")
-    calls = []
-
-    def cost(map_, from_lane, to_lane, relation):
-        calls.append((from_lane.id_, to_lane.id_, relation))
-        return 1.0
-
+    cost = Mock(return_value=1.0)
     graph = GraphBuilder(participant="car", cost_fn=cost).build(map_)
 
     assert set(graph.lane_ids) == {"source", "left"}
-    assert calls == [("source", "left", "neighbor")]
+    cost.assert_called_once_with(map_, source, left, "neighbor")

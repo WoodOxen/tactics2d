@@ -1,7 +1,7 @@
 # Copyright (C) 2026, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Tests for OpenDRIVE travel direction and lane topology."""
+"""Tests for OpenDRIVE geometry, topology, and lane access."""
 
 from math import cos, pi, sin
 from pathlib import Path
@@ -15,11 +15,13 @@ from tactics2d.routing.graph_builder import augment_lane_successors
 
 pytestmark = pytest.mark.map_parser
 
+SAMPLES = Path(__file__).parent / "cases" / "XodrSamples"
 
-def _lane(id_, links="", direction="standard"):
+
+def _lane(id_, links="", direction="standard", rules=""):
     return f"""<lane id="{id_}" type="driving" level="false" direction="{direction}">
         <link>{links}</link>
-        <width sOffset="0" a="3" b="0" c="0" d="0"/>
+        <width sOffset="0" a="3" b="0" c="0" d="0"/>{rules}
     </lane>"""
 
 
@@ -31,11 +33,11 @@ def _section(s, *, left="", right=""):
     return f'<laneSection s="{s}">{sides}</laneSection>'
 
 
-def _road(id_, sections, links="", *, rule="RHT", x=0, heading=0, junction=-1):
-    return f"""<road id="{id_}" length="20" junction="{junction}" rule="{rule}">
+def _road(id_, sections, links="", *, rule="RHT", x=0, heading=0, junction=-1, length=20):
+    return f"""<road id="{id_}" length="{length}" junction="{junction}" rule="{rule}">
         <link>{links}</link>
         <planView>
-            <geometry s="0" x="{x}" y="0" hdg="{heading}" length="20"><line/></geometry>
+            <geometry s="0" x="{x}" y="0" hdg="{heading}" length="{length}"><line/></geometry>
         </planView>
         <lanes>{sections}</lanes>
     </road>"""
@@ -58,7 +60,8 @@ def _network(tmp_path, elements):
 
 @pytest.mark.parametrize("rule, forward", [("RHT", -1), ("LHT", 1)])
 def test_lane_geometry_and_neighbors_follow_travel(tmp_path, rule, forward):
-    section = _section(0, left=_lane(2) + _lane(1), right=_lane(-1) + _lane(-2))
+    right_lanes = _lane(-1) + _lane(-2) + _lane(-3, direction="reversed")
+    section = _section(0, left=_lane(2) + _lane(1), right=right_lanes)
     _, lanes = _network(tmp_path, _road(1, section, rule=rule))
 
     for side, start, end in [(forward, 0, 20), (-forward, 20, 0)]:
@@ -76,16 +79,12 @@ def test_lane_geometry_and_neighbors_follow_travel(tmp_path, rule, forward):
         assert right.left_neighbors == {left.id_}
         assert not left.left_neighbors and not right.right_neighbors
 
-
-def test_reversed_lane_is_not_a_neighbor_of_opposing_traffic(tmp_path):
-    section = _section(0, right=_lane(-1) + _lane(-2, direction="reversed"))
-    _, lanes = _network(tmp_path, _road(1, section))
-    inner, outer = lanes["1", 0, -1], lanes["1", 0, -2]
-
-    assert outer.centerline().coords[0] == pytest.approx((20, -4.5))
-    assert outer.centerline().coords[-1] == pytest.approx((0, -4.5))
-    assert not inner.right_neighbors
-    assert not outer.left_neighbors and not outer.right_neighbors
+    # Opposing lanes are not lane-change neighbors.
+    reversed_lane = lanes["1", 0, -3]
+    start, end = (20, 0) if rule == "RHT" else (0, 20)
+    assert reversed_lane.centerline().coords[0] == pytest.approx((start, -7.5))
+    assert reversed_lane.centerline().coords[-1] == pytest.approx((end, -7.5))
+    assert not reversed_lane.left_neighbors and not reversed_lane.right_neighbors
 
 
 def test_section_links_follow_ids_and_reverse_against_reference_line(tmp_path):
@@ -152,8 +151,7 @@ def test_end_to_end_connection_selects_the_last_section(tmp_path, connection):
 
 
 def test_four_way_stop_supports_routes_in_both_directions():
-    path = Path(__file__).parent / "cases" / "XodrSamples" / "FourWayStop.xodr"
-    map_, lanes = _parse(path)
+    map_, lanes = _parse(SAMPLES / "FourWayStop.xodr")
     router = Router(participant="car", include_neighbors=False, close_gaps=False)
     for lane_id, roads in [(-1, ("0", "24", "1")), (1, ("1", "25", "0"))]:
         entry, connector, exit_ = (lanes[road, 0, lane_id] for road in roads)
@@ -179,10 +177,9 @@ def test_bidirectional_lane_can_be_routed_from_either_end(tmp_path, algorithm):
 
 
 def test_short_connector_and_non_sampled_section_boundaries(tmp_path):
-    first = _section(0, right=_lane(-1, '<successor id="-1"/>'))
-    short = _section(10.03, right=_lane(-1, '<successor id="-1"/>'))
-    last = _section(10.05, right=_lane(-1))
-    map_, lanes = _network(tmp_path, _road(1, first + short + last))
+    through = _lane(-1, '<successor id="-1"/>')
+    sections = _section(0, right=through) + _section(10.03, right=through)
+    map_, lanes = _network(tmp_path, _road(1, sections + _section(10.05, right=_lane(-1))))
     entry, connector, exit_ = (lanes["1", i, -1] for i in range(3))
     assert connector.length == pytest.approx(0.02)
     assert entry.ends == connector.starts
@@ -193,24 +190,20 @@ def test_short_connector_and_non_sampled_section_boundaries(tmp_path):
 
 def test_mixed_plan_view_preserves_stations_when_cleaning_boundaries(tmp_path):
     section = _section(0, right=_lane(-1))
+    parts = [
+        (0, 1, "<line/>"),
+        (1, 0.01, "<line/>"),
+        (1.01, 1, '<poly3 a="0" b="0" c="0" d="0"/>'),
+        (2.01, 1, '<paramPoly3 aU="0" bU="1" cU="0" dU="0" aV="0" bV="0" cV="0" dV="0"/>'),
+        (3.01, 1, '<spiral curvStart="0" curvEnd="0"/>'),
+        (4.01, 1, '<arc curvature="0.5"/>'),
+    ]
+    plan = "".join(
+        f'<geometry s="{s}" x="{s}" y="0" hdg="0" length="{length}">{curve}</geometry>'
+        for s, length, curve in parts
+    )
     road = f"""<road id="1" length="5.01" junction="-1">
-        <planView>
-            <geometry s="0" x="0" y="0" hdg="0" length="1"><line/></geometry>
-            <geometry s="1" x="1" y="0" hdg="0" length="0.01"><line/></geometry>
-            <geometry s="1.01" x="1.01" y="0" hdg="0" length="1">
-                <poly3 a="0" b="0" c="0" d="0"/>
-            </geometry>
-            <geometry s="2.01" x="2.01" y="0" hdg="0" length="1">
-                <paramPoly3 aU="0" bU="1" cU="0" dU="0" aV="0" bV="0" cV="0" dV="0"/>
-            </geometry>
-            <geometry s="3.01" x="3.01" y="0" hdg="0" length="1">
-                <spiral curvStart="0" curvEnd="0"/>
-            </geometry>
-            <geometry s="4.01" x="4.01" y="0" hdg="0" length="1">
-                <arc curvature="0.5"/>
-            </geometry>
-        </planView>
-        <lanes>{section}</lanes>
+        <planView>{plan}</planView><lanes>{section}</lanes>
     </road>"""
     _, lanes = _network(tmp_path, road)
     lane = lanes["1", 0, -1]
@@ -226,8 +219,97 @@ def test_mixed_plan_view_preserves_stations_when_cleaning_boundaries(tmp_path):
 
 def test_section_offset_jump_preserves_the_through_lane():
     # Road 33 shifts its reference offset by 4 m when the through lane becomes -2.
-    path = Path(__file__).parent / "cases" / "XodrSamples" / "T_Intersection.xodr"
-    _, lanes = _parse(path)
+    _, lanes = _parse(SAMPLES / "T_Intersection.xodr")
     before, after = lanes["33", 0, -1], lanes["33", 1, -2]
     assert before.successors == {after.id_}
     assert before.centerline().coords[-1] == pytest.approx(after.centerline().coords[0])
+
+
+def _permissions(tmp_path, sign, *, changes=(), access=""):
+    """Build a 30 m lane and its outer neighbor when testing lane changes."""
+    marks = "".join(
+        f'<roadMark sOffset="{s}" type="broken" color="white" laneChange="{change}"/>'
+        for s, change in changes
+    )
+    inner = _lane(sign, rules=marks + access)
+    outer = _lane(2 * sign) if changes else ""
+    section = _section(0, left=outer + inner) if sign > 0 else _section(0, right=inner + outer)
+    header = '<header revMajor="1" revMinor="8"/>'
+    map_, lanes = _network(tmp_path, header + _road(1, section, length=30))
+    neighbor = lanes["1", 0, 2 * sign].id_ if changes else None
+    return SemanticMapQuery(map_), lanes["1", 0, sign].id_, neighbor
+
+
+@pytest.mark.parametrize("lane_change, allowed", [("none", False), ("both", True)])
+def test_explicit_lane_change_on_broken_line(tmp_path, lane_change, allowed):
+    query, inner, outer = _permissions(tmp_path, -1, changes=[(0, lane_change)])
+    assert query.get_lane_change_permission(inner, "right", participant="car") == allowed
+    assert query.get_lane_change_permission(outer, "left", participant="car") == allowed
+    route = Router(participant="car").plan(query.map, (5, -1.5), (25, -4.5))
+    assert route.lane_ids == ([inner, outer] if allowed else [])
+
+
+@pytest.mark.parametrize("sign, outward, inward", [(-1, 15, 4), (1, 26, 15)])
+def test_markings_follow_signed_lane_ids_and_travel_distance(tmp_path, sign, outward, inward):
+    changes = [(0, "increase"), (8, "decrease"), (20, "none")]
+    query, inner, outer = _permissions(tmp_path, sign, changes=changes)
+    # Both inner lanes have a right neighbor. Positive IDs travel towards decreasing road s.
+    for s in (4, 15, 26, None):
+        assert query.get_lane_change_permission(inner, "right", s) == (s == outward)
+        assert query.get_lane_change_permission(outer, "left", s) == (s == inward)
+
+
+@pytest.mark.parametrize(
+    "rule, restrictions, allowed",
+    [
+        ("allow", ["passengerCar", "bus"], {"car", "bus"}),
+        ("allow", ["truck"], set()),
+        ("deny", ["passengerCar"], {"bus", "emergency"}),
+    ],
+)
+def test_access_rules_apply_to_vehicle_classes(tmp_path, rule, restrictions, allowed):
+    access = "".join(
+        f'<access sOffset="0" rule="{rule}" restriction="{kind}"/>' for kind in restrictions
+    )
+    query, lane, _ = _permissions(tmp_path, -1, access=access)
+    vehicles = ("car", "bus", "emergency")
+
+    assert {kind for kind in vehicles if query.can_pass(lane, kind)} == allowed
+    assert query.can_pass(lane)
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_access_changes_along_travel_and_routing_requires_the_whole_lane(tmp_path, sign):
+    access = """<access sOffset="0" rule="allow">
+        <restriction type="bus"/><restriction type="bicycle"/>
+    </access>
+    <access sOffset="12" rule="deny"><restriction type="bicycle"/></access>
+    <access sOffset="20" rule="deny"><restriction type="none"/></access>"""
+    query, lane_id, _ = _permissions(tmp_path, sign, access=access)
+    distances = (5, 15, 25) if sign < 0 else (25, 15, 5)
+    assert [query.can_pass(lane_id, "car", s=s) for s in distances] == [False, True, True]
+    assert [query.can_pass(lane_id, "bicycle", s=s) for s in distances] == [True, False, True]
+    assert not query.can_pass(lane_id, "car")
+    assert not query.can_pass(lane_id, "bicycle")
+    assert query.can_pass(lane_id, "bus")
+
+    start, goal = ((5, -1.5), (25, -1.5)) if sign < 0 else ((25, 1.5), (5, 1.5))
+    for participant, expected in [("car", []), ("bus", [lane_id]), (None, [lane_id])]:
+        assert Router(participant=participant).plan(query.map, start, goal).lane_ids == expected
+
+
+@pytest.mark.parametrize("sign, cut, before, after", [(-1, 12, 10, 15), (1, 18, 20, 15)])
+def test_both_lanes_at_access_transition(tmp_path, sign, cut, before, after):
+    query, inner, outer = _permissions(
+        tmp_path,
+        sign,
+        changes=[(0, "none"), (12, "both")],
+        access='<access sOffset="12" rule="allow" restriction="bus"/>',
+    )
+    assert query.can_pass(inner, "car", s=before)
+    assert not query.can_pass(inner, "car", s=cut)
+    assert not query.get_passable_neighbors(inner, "right", "bus", s=before)
+    assert query.get_passable_neighbors(inner, "right", "bus", s=cut) == {outer}
+    assert not query.get_passable_neighbors(inner, "right", "car", s=after)
+    assert not query.get_passable_neighbors(outer, "left", "car", s=after)
+    assert query.get_passable_neighbors(outer, "left", "bus", s=after) == {inner}

@@ -16,6 +16,7 @@ import pickle
 import struct
 import time
 from pathlib import Path
+from unittest.mock import Mock
 from zipfile import ZipFile
 
 import geopandas as gpd
@@ -23,7 +24,7 @@ import pandas as pd
 import pyogrio
 import pytest
 import shapely
-from shapely.geometry import LineString, Point, box
+from shapely.geometry import LineString, Point, Polygon, box
 
 from tactics2d.dataset_parser import (
     Argoverse2Parser,
@@ -286,212 +287,150 @@ def test_nuplan_parser(file_name: str, stamp_range: tuple, expected: dict):
     logging.info(f"The time needed to parse the map for a NuPlan scenario: {t3 - t2}s")
 
 
-@pytest.mark.dataset_parser
-def test_nuplan_baseline_centerlines(monkeypatch):
-    """Lane and connector baselines retain the first matching path in travel order."""
-    polygon = {
-        "left_boundary_fid": 11,
-        "right_boundary_fid": 12,
-        "from_edge_fid": 13,
-        "to_edge_fid": 14,
-        "geometry": box(0, -1, 10, 1),
-    }
-    connector = {"exit_lane_fid": 1, "entry_lane_fid": 2, "intersection_fid": 4, "turn_type_fid": 0}
-    layers = {
-        "lanes_polygons": pd.DataFrame(
-            [dict(polygon, lane_group_fid=5, lane_index=i) for i in (0, 1)], index=[1, 2]
-        ),
-        # Connector 4 has no polygon and must not introduce a dangling link.
-        "lane_connectors": pd.DataFrame([connector, connector], index=[3, 4]),
-        "gen_lane_connectors_scaled_width_polygons": pd.DataFrame(
-            [dict(polygon, lane_connector_fid=3)]
-        ),
-        "baseline_paths": pd.DataFrame(
-            {
-                "lane_fid": [1, 1, None],
-                "lane_connector_fid": [None, None, 3],
-                "geometry": [
-                    LineString([(10, 0, 9), (7, 0, 8), (5, 0, 7)]),
-                    LineString([(10, 0), (5, 0)]),
-                    LineString([(5, 0), (0, 0)]),
-                ],
-            }
-        ),
-    }
-    parser = NuPlanParser()
-    monkeypatch.setattr(
-        parser,
-        "_load_lane_attributes",
-        lambda path: (
-            "EPSG:32648",
-            layers["lanes_polygons"],
-            layers["lane_connectors"],
-            layers["gen_lane_connectors_scaled_width_polygons"],
-        ),
-    )
-    monkeypatch.setattr(
-        parser, "_load_layer", lambda path, name, *args, **kwargs: layers.get(name, pd.DataFrame())
-    )
-    map_ = parser.parse_map("map.gpkg")
-
-    assert list(map_.lanes["1"].explicit_centerline.coords) == [(10, 0), (7, 0), (5, 0)]
-    assert map_.lanes["2"].explicit_centerline is None
-    assert list(map_.lanes["3"].explicit_centerline.coords) == [(5, 0), (0, 0)]
-    assert set(map_.lanes) == {"1", "2", "3"}
-    assert map_.lanes["1"].right_neighbors == {"2"}
-    assert map_.lanes["2"].left_neighbors == {"1"}
-    assert map_.lanes["1"].successors == {"3"}
-    assert map_.lanes["3"].predecessors == {"1"}
-    assert map_.lanes["3"].successors == {"2"}
-    assert map_.lanes["2"].predecessors == {"3"}
-    assert map_.lanes["3"].geometry.equals(polygon["geometry"].exterior)
+_NUPLAN_LINK_POLYGONS = "gen_lane_connectors_scaled_width_polygons"
+_NUPLAN_LINK_SHAPE = Polygon([(10, -5), (10, 5), (15, 3), (15, -3)])
 
 
-@pytest.fixture
-def nuplan_geopackage(tmp_path):
-    path = tmp_path / "map.gpkg"
+def _write_nuplan(path, missing, *, invalid_outline=False):
+    """Build a projected map with sparse polygon FIDs and a partial connector network."""
     meta = pd.DataFrame({"key": ["projectedCoordSystem"], "value": ["EPSG:3857"]})
     pyogrio.write_dataframe(meta, path, layer="meta")
 
     def write(layer, geometry, crs="EPSG:3857", **fields):
         frame = gpd.GeoDataFrame(geometry=geometry, crs=crs).assign(**fields)
+        if layer in ("lanes_polygons", _NUPLAN_LINK_POLYGONS):
+            frame = frame.to_crs("EPSG:4326")
+        elif layer == "baseline_paths" and missing == "none":
+            frame.geometry = shapely.force_2d(frame.geometry)
+        elif missing == "all" and layer in ("stop_polygons", "traffic_lights"):
+            frame = frame.iloc[:0]
         pyogrio.write_dataframe(frame, path, layer=layer)
 
     sides = [LineString([(0, y), (10, y)]) for y in (1, -1)]
     write("boundaries", sides, fid=[11, 12], boundary_type_fid=[0, 2])
-    polygon = box(0, -2, 10, 2)
-    edges = dict(left_boundary_fid=11, right_boundary_fid=12, from_edge_fid=1, to_edge_fid=2)
-    write("lanes_polygons", [polygon], lane_fid=21, lane_index=0, lane_group_fid=1, **edges)
-    center = LineString([(10, 0), (15, 0)])
-    write("baseline_paths", [center], lane_fid=None, lane_connector_fid=31)
-    write(
-        "lane_connectors",
-        [center],
-        fid=31,
-        exit_lane_fid=21,
-        entry_lane_fid=99,
-        intersection_fid=41,
-        turn_type_fid=0,
-        traffic_light_stop_line_fids="51",
-    )
-    connector = box(10, -1, 15, 1)
-    write(
-        "gen_lane_connectors_scaled_width_polygons",
-        [connector],
-        lane_connector_fid=31,
-        **dict(edges, right_boundary_fid=13),
-    )
-    layers = [
-        "intersections",
-        "generic_drivable_areas",
-        "carpark_areas",
-        "walkways",
-        "road_segments",
-    ]
-    for fid, layer in enumerate(layers, 41):
-        write(layer, [polygon], fid=fid)
-    write("crosswalks", [polygon], fid=46, lane_fids="21, 99", is_marked=True)
-    write("stop_polygons", [polygon], fid=51, lane_fids="21", lane_connector_fids="31")
-    write("traffic_lights", [Point(0.0001, 0, 5), Point(0, 0, 2)], fid=[52, 53], crs="EPSG:4326")
-    return path
-
-
-@pytest.mark.dataset_parser
-def test_nuplan_geopackage_preserves_ids_and_projected_features(nuplan_geopackage):
-    map_ = NuPlanParser().parse_map(nuplan_geopackage.name, str(nuplan_geopackage.parent))
-
-    lane, link = map_.lanes["21"], map_.lanes["31"]
-    assert lane.geometry.bounds == (0, -1, 10, 1)
-    assert lane.subtype == "road"
-    assert lane.speed_limit is None
-    assert lane.successors == {"31"}
-    assert not link.successors
-    assert link.right_side is None
-    assert link.geometry.equals(box(10, -1, 15, 1).exterior)
-    assert link.explicit_centerline.equals(LineString([(10, 0), (15, 0)]))
-    assert link.custom_tags["traffic_light_stop_line_fids"] == ["51"]
-    assert map_.areas["46"].custom_tags["lane_ids"] == ["21", "99"]
-    assert map_.junctions["41"].custom_tags["intersection_type_fid"] == -1
-    assert map_.regulations["51"].ways == {"21": "refers", "31": "refers"}
-    assert map_.regulations["52"].position.coords[0] == pytest.approx((11.132, 0), abs=0.001)
-
-
-@pytest.mark.dataset_parser
-@pytest.mark.parametrize("missing", ["none", "some", "all"])
-def test_nuplan_reads_only_required_polygon_fids(nuplan_geopackage, monkeypatch, missing):
-    lane_layer = "lanes_polygons"
-    connector_layer = "gen_lane_connectors_scaled_width_polygons"
     left, right = {
         "none": ([11, 11, 11], [12, 12, 12]),
         "some": ([11, 99, 11], [12, 12, 98]),
         "all": ([99, 99, 99], [98, 98, 98]),
     }[missing]
-    lanes = gpd.GeoDataFrame(
-        geometry=[box(0, -y, 10, y) for y in (2, 3, 4)], crs="EPSG:3857"
-    ).assign(
-        fid=[101, 205, 307],
-        lane_fid=[21, 22, 23],
-        lane_group_fid=1,
+    keys = dict(fid=[21, 22, 23])
+    if missing != "none":
+        keys = dict(fid=[101, 205, 307], lane_fid=[21, 22, 23])
+    write(
+        "lanes_polygons",
+        [box(0, -y, 10, y) for y in (2, 3, 4)],
         lane_index=[0, 1, 2],
+        lane_group_fid=1,
         left_boundary_fid=left,
         right_boundary_fid=right,
         from_edge_fid=1,
         to_edge_fid=2,
+        **keys,
     )
-    # Only the last polygon for connector 31 is used. Connector 32 is absent.
-    links = gpd.GeoDataFrame(
-        geometry=[box(10, -y, 15, y) for y in (2, 3, 5)], crs="EPSG:3857"
-    ).assign(
-        fid=[401, 503, 607],
-        lane_connector_fid=[31, 32, 31],
-        left_boundary_fid=[None, None, left[-1]],
-        right_boundary_fid=[98, 98, right[-1]],
+    center = LineString([(5, 0, 7), (0, 0, 6)])
+    write(
+        "baseline_paths",
+        [LineString([(10, 0, 9), (7, 0, 8), (5, 0, 7)]), center, center],
+        lane_fid=[21, 21, None],
+        lane_connector_fid=[None, None, 31],
+    )
+    write(
+        "lane_connectors",
+        [center] * 3,
+        fid=[31, 33, 34],
+        exit_lane_fid=[21, 21, 23],
+        entry_lane_fid=[22, 22, 99],
+        intersection_fid=41,
+        turn_type_fid=0,
+        traffic_light_stop_line_fids="51",
+    )
+    # Both polygons for 31 have the same bounds but only the last shape applies.
+    # 32 has no connector, 33 has no polygon.
+    polygon = box(0, -2, 10, 2)
+    outline = None if invalid_outline else _NUPLAN_LINK_SHAPE
+    write(
+        _NUPLAN_LINK_POLYGONS,
+        [_NUPLAN_LINK_SHAPE.envelope, polygon, outline, polygon],
+        fid=[401, 503, 607, 701],
+        lane_connector_fid=[31, 32, 31, 34],
+        left_boundary_fid=[None, None, left[-1], 11],
+        right_boundary_fid=[98, 98, right[-1], 12],
         from_edge_fid=2,
         to_edge_fid=3,
     )
-    for name, frame in [(lane_layer, lanes), (connector_layer, links)]:
-        pyogrio.write_dataframe(frame.to_crs("EPSG:4326"), nuplan_geopackage, layer=name)
+    write("intersections", [polygon], fid=41)
+    areas = ("generic_drivable_areas", "carpark_areas", "walkways", "road_segments")
+    for fid, layer in enumerate(areas, 42):
+        write(layer, [polygon], fid=fid)
+    write("crosswalks", [polygon], fid=46, lane_fids="21, 99", is_marked=True)
+    write("stop_polygons", [polygon], fid=51, lane_fids="21", lane_connector_fids="31")
+    write("traffic_lights", [Point(0.0001, 0, 5)], fid=52, crs="EPSG:4326")
 
+
+@pytest.mark.dataset_parser
+@pytest.mark.parametrize(
+    "missing, fids", [("none", []), ("some", [205, 307]), ("all", [101, 205, 307])]
+)
+def test_nuplan_projected_outlines_and_lane_links(tmp_path, monkeypatch, missing, fids):
+    path = tmp_path / "map.gpkg"
+    _write_nuplan(path, missing)
     reads = []
     read = pyogrio.read_dataframe
 
     def record_polygons(path, **kwargs):
         frame = read(path, **kwargs)
-        if kwargs["layer"] in (lane_layer, connector_layer) and kwargs.get("read_geometry", True):
-            reads.append((kwargs["layer"], sorted(frame.index)))
-            return frame.iloc[::-1]
+        layer = kwargs["layer"]
+        if layer in ("lanes_polygons", _NUPLAN_LINK_POLYGONS):
+            reads.append((layer, sorted(frame.index)))
+            return frame.iloc[::-1]  # Match by polygon FID even if GDAL reorders rows.
         return frame
 
     monkeypatch.setattr(pyogrio, "read_dataframe", record_polygons)
-    map_ = NuPlanParser().parse_map(str(nuplan_geopackage))
-    expected_fids = {"none": [], "some": [205, 307], "all": [101, 205, 307]}[missing]
-    assert reads == (
-        [(lane_layer, expected_fids), (connector_layer, [607])] if expected_fids else []
-    )
-    for i, fid in enumerate(lanes.fid):
-        lane = map_.lanes[str(21 + i)]
-        height = i + 2 if fid in expected_fids else 1
-        assert lane.geometry.bounds == pytest.approx((0, -height, 10, height), abs=1e-8)
-    link = map_.lanes["31"]
-    expected = (10, -5, 15, 5) if expected_fids else (0, -1, 10, 1)
-    assert link.geometry.bounds == pytest.approx(expected, abs=1e-8)
-    assert map_.lanes["21"].successors == {"31"}
+    map_ = NuPlanParser().parse_map(path.name, str(tmp_path))
+    expected = [("lanes_polygons", fids), (_NUPLAN_LINK_POLYGONS, [607])]
+    assert reads == (expected if fids else [])
+    for i, fid in enumerate((101, 205, 307)):
+        height = i + 2 if fid in fids else 1
+        bounds = map_.lanes[str(21 + i)].geometry.bounds
+        assert bounds == pytest.approx((0, -height, 10, height), abs=1e-8)
+
+    assert set(map_.lanes) == {"21", "22", "23", "31", "34"}
+    lane, right, link = (map_.lanes[key] for key in ("21", "22", "31"))
+    expected_shape = _NUPLAN_LINK_SHAPE if fids else box(0, -1, 10, 1)
+    assert link.geometry.hausdorff_distance(expected_shape.exterior) < 1e-8
+    assert (link.right_side is None) == bool(fids)
+    assert lane.subtype == "road"
+    assert lane.speed_limit is None
+    assert list(lane.explicit_centerline.coords) == [(10, 0), (7, 0), (5, 0)]
+    assert right.explicit_centerline is None
+    assert list(link.explicit_centerline.coords) == [(5, 0), (0, 0)]
+    assert lane.right_neighbors == {"22"}
+    assert right.left_neighbors == {"21"}
+    assert lane.successors == {"31"}
+    assert link.predecessors == {"21"}
+    assert link.successors == {"22"}
+    assert right.predecessors == {"31"}
+    assert not map_.lanes["34"].successors
+    assert link.custom_tags["traffic_light_stop_line_fids"] == ["51"]
+    assert map_.areas["46"].custom_tags["lane_ids"] == ["21", "99"]
+    assert map_.junctions["41"].custom_tags["intersection_type_fid"] == -1
+    if missing == "all":
+        assert not map_.regulations
+    else:
+        assert map_.regulations["51"].ways == {"21": "refers", "31": "refers"}
+        assert map_.regulations["52"].position.coords[0] == pytest.approx((11.132, 0), abs=0.001)
 
 
 @pytest.mark.dataset_parser
-def test_nuplan_requires_an_exterior_for_a_missing_boundary(nuplan_geopackage):
-    layer = "gen_lane_connectors_scaled_width_polygons"
-    frame = gpd.GeoDataFrame(geometry=[None], crs="EPSG:3857").assign(
-        fid=609,
-        lane_connector_fid=31,
-        left_boundary_fid=11,
-        right_boundary_fid=98,
-        from_edge_fid=2,
-        to_edge_fid=3,
-    )
-    pyogrio.write_dataframe(frame, nuplan_geopackage, layer=layer, geometry_type="Polygon")
-    with pytest.raises(ValueError, match="Missing polygon exterior.*FID 609"):
-        NuPlanParser().parse_map(str(nuplan_geopackage))
+def test_nuplan_requires_an_exterior_for_a_missing_boundary(tmp_path):
+    path = tmp_path / "map.gpkg"
+    _write_nuplan(path, "some", invalid_outline=True)
+    with pytest.raises(ValueError, match="Missing polygon exterior.*FID 607"):
+        NuPlanParser().parse_map(str(path))
+
+
+def _womd_records(names):
+    return [scenario_pb.Scenario(scenario_id=name).SerializeToString() for name in names]
 
 
 @pytest.mark.dataset_parser
@@ -500,134 +439,126 @@ def test_nuplan_requires_an_exterior_for_a_missing_boundary(nuplan_geopackage):
     [(None, "a", 1), ("b", "b", 2), ("missing", "a", 3), (1, "b", 2), (-1, "c", 3), (4, "b", 3)],
 )
 def test_womd_lookup_consumes_only_the_required_records(selection, expected, consumed):
-    records = [
-        memoryview(scenario_pb.Scenario(scenario_id=name).SerializeToString()) for name in "abc"
-    ]
-    dataset = iter(records)
-    map_ = WOMDParser().parse_map(selection, dataset=dataset)
-    assert map_.name == f"womd_{expected}"
+    records = _womd_records("abc")
+    dataset = map(memoryview, records)
+    assert WOMDParser().parse_map(selection, dataset=dataset).name == f"womd_{expected}"
     assert list(dataset) == records[consumed:]
 
 
 @pytest.mark.dataset_parser
 def test_womd_scenario_ids_preserve_order_and_optional_bytes():
     names = ["b", "a", "b"]
-    records = [scenario_pb.Scenario(scenario_id=name).SerializeToString() for name in names]
+    records = _womd_records(names)
     parser = WOMDParser()
     assert parser.get_scenario_ids(map(memoryview, records)) == names
     assert parser.get_scenario_ids(map(memoryview, records), cache_data=True) == (names, records)
 
 
-def _womd_record(name, line_id):
+def _polyline(feature, coords):
+    for x, y in coords:
+        feature.polyline.add(x=x, y=y, z=5)
+    return feature
+
+
+def _womd_record(name, line_id=1):
     from tfrecord.writer import TFRecordWriter
 
     scenario = scenario_pb.Scenario(scenario_id=name)
-    line = scenario.map_features.add(id=line_id).road_line
-    line.polyline.add(x=0, y=0)
-    line.polyline.add(x=1, y=0)
+    _polyline(scenario.map_features.add(id=line_id).road_line, [(0, 0), (1, 0)])
     data = scenario.SerializeToString()
     size = struct.pack("<Q", len(data))
     return size + TFRecordWriter.masked_crc(size) + data + TFRecordWriter.masked_crc(data)
 
 
+@pytest.fixture
+def womd_shard(tmp_path, monkeypatch):
+    monkeypatch.setattr("tactics2d.dataset_parser.parse_womd._OFFSET_CACHE_DIR", tmp_path / "cache")
+    path = tmp_path / "scenes.tfrecord"
+    return path, dict(file=path.name, folder=path.parent)
+
+
 @pytest.mark.dataset_parser
-def test_womd_reuses_selected_record_and_indexes_first_occurrence(tmp_path, monkeypatch):
-    monkeypatch.setattr("tactics2d.dataset_parser.parse_womd._OFFSET_CACHE_DIR", str(tmp_path))
-    shard = tmp_path / "scenes.tfrecord"
-    shard.write_bytes(_womd_record("a", 1) + _womd_record("b", 2) + _womd_record("b", 3))
-    source = dict(file=shard.name, folder=tmp_path)
+def test_womd_reuses_selected_record_and_indexes_first_occurrence(womd_shard, monkeypatch):
+    shard, source = womd_shard
+    shard.write_bytes(_womd_record("a") + _womd_record("b", 2) + _womd_record("b", 3))
     parser = WOMDParser()
-    decoded = []
-    from_string = scenario_pb.Scenario.FromString
-
-    def decode(data):
-        scenario = from_string(data)
-        decoded.append(scenario.scenario_id)
-        return scenario
-
-    monkeypatch.setattr(scenario_pb.Scenario, "FromString", staticmethod(decode))
+    decode = Mock(wraps=scenario_pb.Scenario.FromString)
+    monkeypatch.setattr(scenario_pb.Scenario, "FromString", decode)
     assert parser.parse_map(**source).name == "womd_a"
-    assert decoded == ["a"]
+    assert decode.call_count == 1
     parser.parse_trajectory("b", **source)
     assert parser.last_scenario_id == "b"
-    selected = parser.parse_map("b", **source)
-    assert list(selected.roadlines) == ["00002"]
-    assert decoded == ["a", "b"]
+    assert list(parser.parse_map("b", **source).roadlines) == ["00002"]
+    assert decode.call_count == 2
 
-    # A parser sent to another worker can reuse the index without the protobuf.
+    # A worker can reuse the index without the protobuf, including duplicate IDs.
     parser = pickle.loads(pickle.dumps(parser))
     assert list(parser.parse_map(-1, **source).roadlines) == ["00003"]
     assert list(parser.parse_map("b", **source).roadlines) == ["00002"]
     assert parser.parse_map("unknown", **source).name == "womd_a"
-    assert decoded == ["a", "b", "b", "b", "a"]
-
-    shard.write_bytes(_womd_record("replacement", 4))
-    assert parser.parse_map("b", **source).name == "womd_replacement"
-    assert parser.parse_map(4, **source).name == "womd_replacement"
+    assert decode.call_count == 5
 
 
 @pytest.mark.dataset_parser
-def test_womd_empty_and_truncated_shards(tmp_path):
-    shard = tmp_path / "scenes.tfrecord"
+def test_womd_empty_and_truncated_shards(womd_shard):
+    shard, source = womd_shard
     shard.touch()
-    source = dict(file=shard.name, folder=tmp_path)
     parser = WOMDParser()
     assert parser.parse_map(**source) is None
     assert parser.parse_trajectory("a", **source)[0] == {}
-    shard.write_bytes(_womd_record("a", 1) + _womd_record("b", 2)[:-1])
+    shard.write_bytes(_womd_record("a") + _womd_record("b")[:-1])
     assert parser.parse_map("a", **source).name == "womd_a"
     with pytest.raises(RuntimeError, match="Incomplete TFRecord"):
         parser.parse_map("b", **source)
 
 
-@pytest.mark.dataset_parser
-def test_womd_centerline_preserves_boundary_indices():
-    scenario = scenario_pb.Scenario()
-    source = scenario.map_features.add(id=42).lane
-    points = [(9, 0), (6, 0), (2, 3)]
-    for x, y in points:
-        source.polyline.add(x=x, y=y, z=5)
-    source.left_boundaries.add(lane_start_index=1, lane_end_index=2, boundary_feature_id=7)
+def _womd_map(scenario, parser=None):
+    return (parser or WOMDParser()).parse_map(dataset=[memoryview(scenario.SerializeToString())])
 
-    map_ = WOMDParser().parse_map(dataset=[memoryview(scenario.SerializeToString())])
-    lane = map_.lanes["00042"]
-    assert list(lane.explicit_centerline.coords) == points
-    segment = lane.custom_tags["boundary_segments"]["left"][0]
+
+@pytest.mark.dataset_parser
+def test_womd_centerlines_and_widths_without_measured_boundaries():
+    scenario = scenario_pb.Scenario()
+    points = [(9, 0), (6, 0), (2, 3)]
+    lane = _polyline(scenario.map_features.add(id=42).lane, points)
+    lane.left_boundaries.add(lane_start_index=1, lane_end_index=2, boundary_feature_id=7)
+    bike = _polyline(scenario.map_features.add(id=43).lane, [(0, 0), (10, 0)])
+    bike.type = bike.TYPE_BIKE_LANE
+
+    lanes = _womd_map(scenario).lanes
+    assert list(lanes["00042"].explicit_centerline.coords) == points
+    segment = lanes["00042"].custom_tags["boundary_segments"]["left"][0]
     assert (segment["lane_start_index"], segment["lane_end_index"]) == (1, 2)
-    assert (segment["start_s"], segment["end_s"]) == pytest.approx((3.0, 8.0))
+    assert (segment["start_s"], segment["end_s"]) == pytest.approx((3, 8))
+    bike = lanes["00043"]
+    assert bike.left_side.xy[1] == pytest.approx([0.9, 0.9])
+    assert bike.right_side.xy[1] == pytest.approx([-0.9, -0.9])
+    assert bike.custom_tags["boundary_segments"] == {"left": [], "right": []}
 
 
 @pytest.mark.dataset_parser
 @pytest.mark.parametrize("right_y", [None, -2.5])
 def test_womd_segmented_boundaries_use_the_nearest_line_in_each_range(right_y):
     scenario = scenario_pb.Scenario()
-    source = scenario.map_features.add(id=42).lane
-    for x in (0, 2, 3, 8, 12):
-        source.polyline.add(x=x, y=0)
-
+    add = scenario.map_features.add
+    lane = _polyline(add(id=42).lane, [(x, 0) for x in (0, 2, 3, 8, 12)])
     # The nearer line comes first at index 1 and last at index 3.
     for id_, y, start, end in [(7, 1, 1, -2), (8, 4, 1, 1), (9, 5, 3, 99), (10, 3, 3, 3)]:
-        line = scenario.map_features.add(id=id_).road_line
-        line.polyline.add(x=0, y=y)
-        line.polyline.add(x=12, y=y)
-        source.left_boundaries.add(
+        _polyline(add(id=id_).road_line, [(0, y), (12, y)])
+        lane.left_boundaries.add(
             lane_start_index=start, lane_end_index=end, boundary_feature_id=id_
         )
-    source.right_boundaries.add(lane_start_index=1, lane_end_index=3, boundary_feature_id=11)
+    lane.right_boundaries.add(lane_start_index=1, lane_end_index=3, boundary_feature_id=11)
     if right_y is not None:
-        edge = scenario.map_features.add(id=11).road_edge
-        edge.polyline.add(x=0, y=right_y)
-        edge.polyline.add(x=12, y=right_y)
+        _polyline(add(id=11).road_edge, [(0, right_y), (12, right_y)])
 
-    map_ = WOMDParser().parse_map(dataset=[memoryview(scenario.SerializeToString())])
-    lane = map_.lanes["00042"]
-
+    parsed = _womd_map(scenario).lanes["00042"]
     # The gap at x=3 is halfway between indices 1 and 3, irrespective of arc length.
-    assert lane.left_side.xy[1] == pytest.approx([1, 1, 2, 3, 5])
+    assert parsed.left_side.xy[1] == pytest.approx([1, 1, 2, 3, 5])
     expected_right = [-1, -1, -2, -3, -5] if right_y is None else [right_y] * 5
-    assert lane.right_side.xy[1] == pytest.approx(expected_right)
-    assert lane.line_ids == {"left": ["00007", "00008", "00009", "00010"], "right": ["00011"]}
-    segments = lane.custom_tags["boundary_segments"]
+    assert parsed.right_side.xy[1] == pytest.approx(expected_right)
+    assert parsed.line_ids == {"left": ["00007", "00008", "00009", "00010"], "right": ["00011"]}
+    segments = parsed.custom_tags["boundary_segments"]
     ranges = [(s["lane_start_index"], s["lane_end_index"]) for s in segments["left"]]
     assert ranges == [(0, 1), (1, 1), (3, 4), (3, 3)]
     right = segments["right"][0]
@@ -636,77 +567,39 @@ def test_womd_segmented_boundaries_use_the_nearest_line_in_each_range(right_y):
 
 
 @pytest.mark.dataset_parser
-def test_womd_long_boundary_measures_whole_segments_and_folded_tail():
-    scenario = scenario_pb.Scenario()
-    lane = scenario.map_features.add(id=42).lane
-    xs = (0, 7.5, 20, 30, 55, 80, 122, 124)
-    for x in xs:
-        lane.polyline.add(x=x, y=0)
-    lane.left_boundaries.add(lane_start_index=0, lane_end_index=7, boundary_feature_id=7)
-    lane.left_boundaries.add(lane_start_index=3, lane_end_index=5, boundary_feature_id=8)
-
-    # Fold back along a long final segment. Several nearest points lie between vertices.
-    coords = [(x, 8) for x in range(125)] + [(124, 8)] * 8 + [(122, 6), (122, 3), (30, 1)]
-    edge = scenario.map_features.add(id=7).road_edge
-    for x, y in coords:
-        edge.polyline.add(x=x, y=y)
-    line = scenario.map_features.add(id=8).road_line
-    line.polyline.add(x=0, y=1.75)
-    line.polyline.add(x=124, y=1.75)
-
-    map_ = WOMDParser().parse_map(dataset=[memoryview(scenario.SerializeToString())])
-    reference = LineString(coords)
-    expected = [reference.distance(Point(x, 0)) for x in xs]
-    expected[3:6] = [min(value, 1.75) for value in expected[3:6]]
-    parsed = map_.lanes["00042"]
-    assert parsed.left_side.xy[1] == pytest.approx(expected, abs=1e-12)
-    assert parsed.right_side.xy[1] == pytest.approx([-d for d in expected], abs=1e-12)
-    assert map_.roadlines["00007"].geometry.equals_exact(reference, 0)
-
-
-@pytest.mark.dataset_parser
-def test_womd_boundary_index_is_shared_only_within_one_map(monkeypatch):
-    tree_type = shapely.STRtree
-    builds = 0
-
-    def build_tree(*args, **kwargs):
-        nonlocal builds
-        builds += 1
-        return tree_type(*args, **kwargs)
-
-    monkeypatch.setattr(shapely, "STRtree", build_tree)
+def test_womd_long_boundary_index_is_exact_and_shared_within_one_map(monkeypatch):
+    build = Mock(wraps=shapely.STRtree)
+    monkeypatch.setattr(shapely, "STRtree", build)
     parser = WOMDParser()
-    for y in (2, 4):
+    xs = (0, 7.5, 20, 30, 55, 80, 122, 124)
+    for height in (8, 10):
         scenario = scenario_pb.Scenario()
-        for id_, height in [(7, y), (8, 6)]:
-            line = scenario.map_features.add(id=id_).road_line
-            for x in range(129):
-                line.polyline.add(x=x, y=height)
-        for id_, height in [(41, 0), (42, 1)]:
-            lane = scenario.map_features.add(id=id_).lane
-            for x in (0, 64, 128):
-                lane.polyline.add(x=x, y=height)
-            lane.left_boundaries.add(lane_start_index=0, lane_end_index=2, boundary_feature_id=7)
+        add = scenario.map_features.add
+        # The folded tail has repeated vertices and nearest points inside segments.
+        coords = [(x, height) for x in range(125)] + [(124, height)] * 8
+        coords.extend([(122, 6), (122, 3), (30, 1)])
+        _polyline(add(id=7).road_edge, coords)
+        _polyline(add(id=8).road_line, [(0, 1.75), (124, 1.75)])
+        _polyline(add(id=9).road_line, [(x, 6) for x in range(129)])  # Unreferenced.
+        for id_, y in ((41, 1), (42, 0)):
+            lane = _polyline(add(id=id_).lane, [(x, y) for x in xs])
+            lane.left_boundaries.add(lane_start_index=0, lane_end_index=7, boundary_feature_id=7)
+            if id_ == 42:
+                lane.left_boundaries.add(
+                    lane_start_index=3, lane_end_index=5, boundary_feature_id=8
+                )
 
-        map_ = parser.parse_map(dataset=[memoryview(scenario.SerializeToString())])
-        for lane in map_.lanes.values():
-            assert lane.left_side.xy[1] == pytest.approx([y, y, y])
-    assert builds == 2  # One per map, none for the unreferenced boundary.
-
-
-@pytest.mark.dataset_parser
-def test_womd_bike_lane_without_boundaries_uses_default_width():
-    scenario = scenario_pb.Scenario()
-    source = scenario.map_features.add(id=42).lane
-    source.type = source.TYPE_BIKE_LANE
-    source.polyline.add(x=0, y=0)
-    source.polyline.add(x=10, y=0)
-
-    map_ = WOMDParser().parse_map(dataset=[memoryview(scenario.SerializeToString())])
-    lane = map_.lanes["00042"]
-    assert lane.left_side.xy[1] == pytest.approx([0.9, 0.9])
-    assert lane.right_side.xy[1] == pytest.approx([-0.9, -0.9])
-    assert lane.custom_tags["boundary_segments"] == {"left": [], "right": []}
+        map_ = _womd_map(scenario, parser)
+        reference = LineString(coords)
+        assert map_.roadlines["00007"].geometry.equals_exact(reference, 0)
+        upper = [1 + reference.distance(Point(x, 1)) for x in xs]
+        assert map_.lanes["00041"].left_side.xy[1] == pytest.approx(upper, abs=1e-12)
+        expected = [reference.distance(Point(x, 0)) for x in xs]
+        expected[3:6] = [min(value, 1.75) for value in expected[3:6]]
+        parsed = map_.lanes["00042"]
+        assert parsed.left_side.xy[1] == pytest.approx(expected, abs=1e-12)
+        assert parsed.right_side.xy[1] == pytest.approx([-d for d in expected], abs=1e-12)
+    assert build.call_count == 2  # One per map, none for the unreferenced boundary.
 
 
 @pytest.mark.dataset_parser
@@ -721,8 +614,7 @@ def test_womd_light_keeps_first_known_position_and_per_frame_stop_points():
     go.state = go.LANE_STATE_GO
     go.stop_point.x, go.stop_point.y = 5, 6
 
-    map_ = WOMDParser().parse_map(dataset=[memoryview(scenario.SerializeToString())])
-    light = map_.regulations["traffic_light_00042"]
+    light = _womd_map(scenario).regulations["traffic_light_00042"]
     assert light.position.coords[0] == (3, 4)
     assert light.custom_tags["states"] == [
         {"time_ms": 0, "state": "unknown"},
@@ -880,40 +772,38 @@ def test_womd_parse_trajectory_by_record_index_matches_the_scenario_id():
 
 
 @pytest.mark.dataset_parser
-def test_womd_distinguishes_same_named_shards_and_replacements(tmp_path, monkeypatch):
-    monkeypatch.setattr("tactics2d.dataset_parser.parse_womd._OFFSET_CACHE_DIR", tmp_path / "cache")
-    shard = tmp_path / "scenes.tfrecord"
-    other = tmp_path / "other" / shard.name
+def test_womd_distinguishes_same_named_shards_and_replacements(womd_shard):
+    shard, source = womd_shard
+    other = shard.parent / "other" / shard.name
     other.parent.mkdir()
-    # Equal size and timestamp, but the second record starts at a different offset.
-    shard.write_bytes(_womd_record("a", 1) + _womd_record("bb", 2))
-    other.write_bytes(_womd_record("cc", 3) + _womd_record("d", 4))
+    # Equal size and timestamp, different offset for the second record.
+    shard.write_bytes(_womd_record("a") + _womd_record("bb"))
+    other.write_bytes(_womd_record("cc") + _womd_record("d"))
     stat = shard.stat()
     assert other.stat().st_size == stat.st_size
     timestamps = (stat.st_atime_ns, stat.st_mtime_ns)
     os.utime(other, ns=timestamps)
 
     parser = WOMDParser()
-    source = dict(file=shard.name, folder=tmp_path)
     assert parser.parse_map(1, **source).name == "womd_bb"
     assert WOMDParser().parse_map(1, file=other.name, folder=other.parent).name == "womd_d"
-
-    # A replacement must also invalidate the decoded scenario at the same path.
+    # Replace the shard, then truncate in place, keeping the timestamp.
     assert parser.parse_map(0, **source).name == "womd_a"
     other.replace(shard)
     assert parser.parse_map(0, **source).name == "womd_cc"
     assert parser.parse_map(1, **source).name == "womd_d"
-    shard.write_bytes(_womd_record("e", 5))
+    shard.write_bytes(_womd_record("e"))
     os.utime(shard, ns=timestamps)
     assert parser.scenario_count(**source) == 1
+    assert parser.parse_map("cc", **source).name == "womd_e"
+    assert parser.parse_map(4, **source).name == "womd_e"
 
 
 @pytest.mark.dataset_parser
-def test_womd_failed_cache_write_leaves_no_partial_index(tmp_path, monkeypatch):
-    cache = tmp_path / "cache"
-    monkeypatch.setattr("tactics2d.dataset_parser.parse_womd._OFFSET_CACHE_DIR", cache)
-    shard = tmp_path / "scenes.tfrecord"
-    shard.write_bytes(_womd_record("a", 1))
+def test_womd_failed_cache_write_leaves_no_partial_index(womd_shard, monkeypatch):
+    shard, source = womd_shard
+    cache = shard.parent / "cache"
+    shard.write_bytes(_womd_record("a"))
 
     def interrupt_write(offsets, handle):
         handle.write(b"partial")
@@ -924,9 +814,9 @@ def test_womd_failed_cache_write_leaves_no_partial_index(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(pickle, "dump", interrupt_write)
         with pytest.raises(OSError, match="interrupted write"):
-            WOMDParser().scenario_count(shard.name, tmp_path)
+            WOMDParser().scenario_count(**source)
     assert not list(cache.iterdir())
-    assert WOMDParser().scenario_count(shard.name, tmp_path) == 1
+    assert WOMDParser().scenario_count(**source) == 1
 
 
 @pytest.mark.dataset_parser
