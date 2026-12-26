@@ -5,6 +5,18 @@
 
 ### Added
 
+- Export independent scenarios with an optional process pool and configurable gzip level.
+  Load ordered batches and measure storage and warm batch throughput.
+- Screen scenario windows by per-track continuity, motion, lane coverage and sustained
+  proximity. Record decisions and rejection reasons without shifting time windows.
+- Replay complete, single-lane vehicle tracks with the optional SUMO/TraCI tutorial.
+- Search scenario manifests locally and package selected, verified samples in a portable ZIP.
+- Include coverage and sample sizes in scenario manifests and benchmark bounded exports.
+- Inspect standalone scenarios offline with frame playback, per-actor timelines and
+  separate measures of original observations, interpolation and gaps.
+- Build standalone traffic scenarios with typed participant IDs, disjoint time windows,
+  local maps and annotations. Export to `.tactics` or `.pt` and audit manifests across batches.
+
 - Infer missing Lanelet2 connections and neighbors from geometry with `Map.build_lane_topology()`.
 - Parse directed SUMO and OpenDRIVE lane links, turns, markings and access rules.
   Use `Router(participant=...)` to restrict endpoint matching and routing to eligible lanes.

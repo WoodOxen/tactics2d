@@ -1,0 +1,761 @@
+# Copyright (C) 2026, Tactics2D Authors. Released under the GNU GPLv3.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Offline regression tests for typed IDs, isolated sampling, maps and standalone IO."""
+
+import csv
+import gzip
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from shapely.geometry import LinearRing, LineString, box
+
+from tactics2d.map.element import Area, Junction, Lane, Map, Node, Regulatory, RoadLine
+from tactics2d.map.parser import XODRParser
+from tactics2d.participant.element import Cyclist, Obstacle, Other, Pedestrian, Vehicle
+from tactics2d.participant.trajectory import State, Trajectory
+from tactics2d.routing import Router
+from tactics2d.scenario import (
+    MapFilter,
+    ParticipantFilter,
+    QualityRules,
+    Region,
+    Scenario,
+    ScenarioBuilder,
+    ScenarioCatalog,
+    validate_manifests,
+)
+
+pytestmark = pytest.mark.dataset_parser
+
+
+def actor(key="AV", frames=range(0, 8000, 40), fps=25, kind=Vehicle, x=0):
+    trajectory = Trajectory(key, fps, stable_freq=False)
+    for t in frames:
+        trajectory.add_state(State(t, x + t / 1000, 0, vx=1, vy=0, heading=0))
+    return kind(key, trajectory=trajectory, length=4, width=2)
+
+
+def road():
+    m = Map("test")
+    for i in range(3):
+
+        def line(y):
+            return LineString([(i * 10, y), (i * 10 + 10, y)])
+
+        lane = Lane(
+            i,
+            line(2),
+            line(-2),
+            centerline=line(0),
+            speed_limit=36,
+            line_ids={"left": [f"L{i}"], "right": []},
+            regulatory_ids={"signal"} if i == 1 else set(),
+        )
+        if i:
+            lane.predecessors.add(i - 1)
+            m.lanes[i - 1].successors.add(i)
+        m.add_roadline(RoadLine(f"L{i}", line(2)))
+        m.add_lane(lane)
+    m.add_area(Area("cross", box(14, -2, 16, 2)))
+    m.add_node(Node("point", 15, 0))
+    m.add_regulatory(
+        Regulatory(
+            "signal",
+            subtype="traffic_light",
+            dynamic=True,
+            ways={1: "refers"},
+            custom_tags={"lane_id": 1, "states": [{"time_ms": t} for t in [0, 3900, 4000, 7999]]},
+        )
+    )
+    m.add_junction(Junction("junction", lane_links=[(0, 1), (1, 2)]))
+    return m
+
+
+def test_disjoint_grid_and_no_aliasing():
+    p = actor()
+    builder = ScenarioBuilder({"AV": p})
+    a, b = builder.windows(duration_s=4, fps=10, ego_id="AV")
+    assert a.time_range == (0, 4000) and b.time_range == (4000, 8000)
+    assert a.frames == list(range(0, 4000, 100)) == a.ego.trajectory.frames
+    assert b.frames == list(range(4000, 8000, 100)) == b.ego.trajectory.frames
+    assert set(a.frames).isdisjoint(b.frames)
+    assert a.interpolated_frames["AV"] == list(range(100, 4000, 200))
+    assert a.ego.get_state(100).x == pytest.approx(0.1)
+    a.ego.get_state(0).x = 9
+    assert p.get_state(0).x == 0
+    assert p.trajectory.last_frame == 7960
+
+
+@pytest.mark.parametrize("stride", [0, -1, 2, 3.999])
+def test_reject_overlap_before_export(tmp_path, stride):
+    with pytest.raises(ValueError):
+        ScenarioBuilder({"AV": actor()}).export(tmp_path, duration_s=4, fps=10, stride_s=stride)
+    assert not list(tmp_path.iterdir())
+
+
+def test_guard_interpolation_at_both_boundaries():
+    p = actor(frames=[0, 80, 180, 220, 320, 380], fps=5)
+    a, b = ScenarioBuilder({"AV": p}).windows(duration_s=0.2, fps=20, ego_id="AV")
+    assert 200 not in b.ego.trajectory.frames
+    assert 150 in a.ego.trajectory.frames
+    p = actor(frames=[0, 100, 200, 300, 400], fps=10)
+    a, b = ScenarioBuilder({"AV": p}).windows(duration_s=0.2, fps=20, ego_id="AV")
+    assert 150 not in a.ego.trajectory.frames
+    assert b.ego.trajectory.first_frame == 200
+
+
+def test_skip_tail_and_gapped_stride():
+    times = range(50, 10600, 100)
+    b = ScenarioBuilder({"AV": actor(frames=times, fps=10)})
+    assert [s.time_range for s in b.windows(duration_s=4, stride_s=5, fps=10)] == [
+        (50, 4050),
+        (5050, 9050),
+    ]
+
+
+def test_fractional_period_and_shortest_rotation():
+    times = [i * 1000 // 30 for i in range(60)]
+    p = actor(frames=times, fps=30)
+    a, b = ScenarioBuilder({"AV": p}).windows(duration_s=1, fps=30)
+    assert a.frames + b.frames == times
+    p = actor(frames=[0, 100, 300], fps=10)
+    p.get_state(0).heading = math.radians(179)
+    p.get_state(100).heading = math.radians(-179)
+    s = ScenarioBuilder({"AV": p}).build(start_time_ms=0, duration_s=0.3, fps=20, ego_id="AV")
+    assert s.ego.get_state(50).heading == pytest.approx(math.pi)
+    assert s.ego.trajectory.frames == [0, 50, 100]
+
+
+@pytest.mark.parametrize("suffix", [".tactics", ".pt"])
+def test_standalone_roundtrip_and_ids(tmp_path, suffix):
+    if suffix == ".pt":
+        pytest.importorskip("torch")
+    keys = ["AV", "001", 1, "1", 0]
+    participants = {
+        k: actor(k, kind=c) for k, c in zip(keys, [Vehicle, Other, Pedestrian, Cyclist, Obstacle])
+    }
+    m = road()
+    scene = ScenarioBuilder(
+        participants, m, metadata={"source": "AV2", "ids": {1: "one", "1": "text"}}
+    ).build(
+        start_time_ms=0,
+        duration_s=4,
+        fps=10,
+        ego_id="AV",
+        target_ids=["001", 1],
+        groups={"pair": ["1", 0]},
+    )
+    scene.add_group("all", keys)
+    scene.ego.tracks_to_predict = True
+    observation = scene.ego.get_state(0)
+    observation.length, observation.width, observation.height = 4.5, 1.8, 1.6
+    observation.confidence = None
+    path = tmp_path / ("one" + suffix)
+    scene.save(path)
+    assert list(tmp_path.iterdir()) == [path]
+    result = Scenario.load(path)
+    assert list(result.participants) == keys
+    assert result.ego.id_ == "AV" and result.ego.tracks_to_predict
+    observed = result.ego.get_state(0)
+    assert (observed.length, observed.width, observed.height) == (4.5, 1.8, 1.6)
+    assert observed.confidence is None
+    assert not hasattr(result.ego.get_state(100), "confidence")
+    assert [p.id_ for p in result.targets] == ["001", 1]
+    result.set_ego(0)
+    assert result.ego.id_ == 0
+    assert result.groups == scene.groups and result.metadata == scene.metadata
+    assert result.map_.lanes[1].speed_limit == 10
+    assert result.map_.lanes[1].successors == {2}
+    assert result.map_.junctions["junction"].lane_links == [(0, 1), (1, 2)]
+    assert result.map_.query_point((15, 0))
+    assert result.map_.regulations["signal"].custom_tags["states"] == [
+        {"time_ms": 0},
+        {"time_ms": 3900},
+    ]
+    assert len(m.regulations["signal"].custom_tags["states"]) == 4
+    for key in keys:
+        assert type(result.participants[key]) is type(participants[key])
+        assert result.participants[key].trajectory.frames == scene.frames
+
+
+def test_config_export(tmp_path):
+    config = {
+        "data_processing": {
+            "target_FPS": 10,
+            "target_frame_length": 100,
+            "scenario_time_length": 4000,
+        }
+    }
+    b = ScenarioBuilder({"AV": actor()}, recording_id="test")
+    path = b.export_config(tmp_path, config, workers=2, ego_id="AV")
+    with path.open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["start_ms"] for row in rows] == ["0", "4000"]
+    assert rows[0]["stop_ms_exclusive"] == rows[1]["start_ms"]
+    assert all(json.loads(row["ego"]) == "AV" for row in rows)
+    assert all(Scenario.load(tmp_path / row["file"]).num_frames == 40 for row in rows)
+    with pytest.raises(FileExistsError):
+        b.export_config(tmp_path, config)
+    config["data_processing"]["target_frame_length"] = 40
+    with pytest.raises(ValueError, match="target_frame_length"):
+        b.export_config(tmp_path, config)
+
+
+def test_window_local_filters_and_protected_annotations():
+    people = {
+        k: actor(k, x=x) for k, x in [("AV", 100), (1, 0), ("1", 10), ("group", 80), ("far", 150)]
+    }
+    b = ScenarioBuilder(people)
+    s = b.build(
+        start_time_ms=0,
+        duration_s=4,
+        fps=10,
+        ego_id="AV",
+        target_selector=lambda p: ["1"],
+        groups={"other": ["group"]},
+        region=Region.circle((0, 0), 1),
+        participant_filter=ParticipantFilter(max_count=4),
+    )
+    assert set(s.participants) == {"AV", 1, "1", "group"}
+    assert len(s.participants[1].trajectory) == 40
+    with pytest.raises(ValueError, match="exclude"):
+        b.build(
+            start_time_ms=0,
+            duration_s=4,
+            fps=10,
+            ego_id="AV",
+            participant_filter=ParticipantFilter(exclude_ids=["AV"]),
+        )
+    with pytest.raises(ValueError, match="Unknown"):
+        s.set_ego("unknown")
+    with pytest.raises(ValueError, match="collection"):
+        s.set_targets("AV")
+    with pytest.raises(ValueError, match="Duplicate"):
+        s.set_targets([1, 1])
+    s.set_ego(1)
+    assert s.ego.id_ == 1
+
+
+@pytest.mark.map_element
+def test_map_extraction_topology_and_boundary(tmp_path):
+    original = road()
+    s = ScenarioBuilder({"AV": actor(x=13)}, original).build(
+        start_time_ms=0,
+        duration_s=4,
+        fps=10,
+        region=Region.bbox(12, 18, -3, 3),
+        map_filter=MapFilter(mode="clip"),
+    )
+    lane = s.map_.lanes[1]
+    assert lane.left_side.bounds == (12, 2, 18, 2)
+    assert list(lane.explicit_centerline.coords) == [(12, 0), (18, 0)]
+    assert s.map_.roadlines["L1"].geometry.equals(lane.left_side)
+    assert lane.successors == lane.predecessors == set()
+    assert s.external_links == {1: {"predecessors": {0}, "successors": {2}}}
+    assert original.lanes[1].successors == {2}
+    assert original.lanes[1].left_side.length == 10
+    assert set(s.map_.regulations) == {"signal"} and set(s.map_.nodes) == {"point"}
+    s.save(tmp_path / "map.tactics")
+    assert Scenario.load(tmp_path / "map.tactics").external_links == s.external_links
+    expanded, removed = MapFilter(topology_depth=1).extract(original, Region.bbox(12, 18, -3, 3))
+    assert set(expanded.lanes) == {0, 1, 2} and not removed
+
+
+def test_invalid_window_and_geometry():
+    with pytest.raises(ValueError, match="clip"):
+        MapFilter(mode="clip").extract(road(), box(12, -1, 18, 1))
+    with pytest.raises(ValueError, match="duration"):
+        ScenarioBuilder({"AV": actor()}).build(start_time_ms=0, duration_s=0.123, fps=10)
+    with pytest.raises(ValueError, match="ID"):
+        ScenarioBuilder({True: actor(True)})
+
+
+def test_signal_membership_and_roundtrip_data_validation(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    s = ScenarioBuilder({"AV": actor()}).build(start_time_ms=0, fps=10, duration_s=4)
+    with pytest.raises(ImportError, match="PyTorch"):
+        s.save(tmp_path / "a.pt")
+    assert not list(tmp_path.iterdir())
+    s.save(tmp_path / "a.tactics")
+    with gzip.open(tmp_path / "a.tactics", "wt") as f:
+        json.dump({"schema": "unknown"}, f)
+    with pytest.raises(ValueError, match="schema"):
+        Scenario.load(tmp_path / "a.tactics")
+    s.participants["AV"].get_state(0).x = np.nan
+    with pytest.raises(ValueError, match="Invalid state"):
+        s.validate()
+
+
+def test_manifest_audit_across_batches(tmp_path):
+    people = {"AV": actor()}
+    original = ScenarioBuilder(people, recording_id="site:01")
+    a = original.export(tmp_path / "a", duration_s=4, fps=10)
+    b = original.export(tmp_path / "b", duration_s=4, start_time_ms=3900, fps=10)
+    other = ScenarioBuilder(people, recording_id="site:02")
+    c = other.export(tmp_path / "c", duration_s=8, fps=10)
+    assert validate_manifests(c, a) == 3
+    with pytest.raises(ValueError, match="Overlapping windows"):
+        validate_manifests(b, c, a)
+    bad = tmp_path / "bad.csv"
+    bad.write_text("recording_id,start_ms,stop_ms_exclusive\na,2,1\n")
+    with pytest.raises(ValueError, match="Invalid recording"):
+        validate_manifests(bad)
+
+
+def test_map_diagnostics_and_signal_isolation(tmp_path):
+    source = road()
+    lane = source.lanes[1]
+    lane.successors.add("missing")
+    lane.right_side = lane.right_side.reverse()
+
+    lane.geometry = LinearRing([*lane.left_side.coords, *reversed(lane.right_side.coords)])
+    b = ScenarioBuilder({"AV": actor()}, source)
+    manifest = b.export(tmp_path, duration_s=4, fps=10)
+    with manifest.open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert any("Invalid outline" in text for text in json.loads(rows[0]["warnings"]))
+    scene = Scenario.load(tmp_path / rows[1]["file"])
+    assert scene.external_links[1]["successors"] == {"missing"}
+    assert not scene.map_.lanes[1].geometry.is_valid
+    states = scene.map_.regulations["signal"].custom_tags["states"]
+    assert [s["time_ms"] for s in states] == [4000, 7999]
+    states.append({"time_ms": 3999})
+    with pytest.raises(ValueError, match="Out-of-window"):
+        scene.validate()
+    with pytest.raises(ValueError, match="invalid outline"):
+        MapFilter(mode="clip").extract(source, box(11, -3, 19, 3))
+
+
+def test_cropped_endpoints_and_junctions(tmp_path):
+    source = road()
+    for i, lane in source.lanes.items():
+        lane.custom_tags = {"xodr_road_id": str(i), "xodr_lane_id": -1}
+    child = Junction(
+        "c", incoming_road="0", connecting_road="1", lane_links=[("-1", "-1"), ("-1", "-2")]
+    )
+    source.add_junction(Junction("xodr", connections={"c": child}))
+    region = box(2, -3, 18, 3)
+    selected = ScenarioBuilder({"AV": actor(x=5)}, source).build(
+        start_time_ms=0, duration_s=4, fps=10, region=region, map_filter=MapFilter(mode="clip")
+    )
+    selected.save(tmp_path / "clip.tactics")
+    result = Scenario.load(tmp_path / "clip.tactics")
+    assert result.map_.junctions["xodr"].connections["c"].lane_links == [("-1", "-1")]
+    assert result.map_.junctions["junction"].lane_links == [(0, 1)]
+    assert result.map_.lanes[0].successors == {1}
+    separated, removed = MapFilter(mode="clip").extract(
+        source, box(2, -3, 8, 3).union(box(12, -3, 18, 3))
+    )
+    assert not separated.junctions
+    assert not separated.lanes[0].successors and not separated.lanes[1].predecessors
+    assert removed[0]["successors"] == {1}
+    assert child.lane_links == [("-1", "-1"), ("-1", "-2")]
+
+
+def test_recording_limit_and_unknown_rate():
+    p = actor(frames=[0, 80, 120], fps=None)
+    b = ScenarioBuilder({"AV": p}, time_range=(0, 100))
+    s = b.build(start_time_ms=0, duration_s=0.2, fps=10, max_gap_ms=100)
+    assert s.participants["AV"].trajectory.frames == [0]
+    s = ScenarioBuilder({"AV": p}).build(start_time_ms=0, duration_s=0.2, fps=10)
+    assert s.participants["AV"].trajectory.frames == [0]
+
+
+def test_partial_batch_not_published(tmp_path):
+    b = ScenarioBuilder({"AV": actor(frames=range(0, 4000, 100), fps=10)}, time_range=(0, 7900))
+    with pytest.raises(ValueError, match="No participants"):
+        b.export(tmp_path, duration_s=4, fps=10, workers=2)
+    assert not (tmp_path / "manifest.csv").exists()
+
+
+def test_render_groups():
+    plt = pytest.importorskip("matplotlib.pyplot")
+    scene = ScenarioBuilder({"AV": actor()}, road()).build(
+        start_time_ms=0, duration_s=4, fps=10, ego_id="AV", groups={"pair": ["AV"]}
+    )
+    ax = scene.visualize(labels=True)
+    assert ax.texts[0].get_text() == "'AV' pair"
+    plt.close(ax.figure)
+
+
+@pytest.mark.parametrize("history,future,count", [(10, 30, 2), (30, 50, 1)])
+def test_research_profile(tmp_path, history, future, count):
+    profile = {
+        "sample_rate_hz": 10,
+        "history_steps": history,
+        "future_steps": future,
+        "data_root": "unused",
+    }
+    manifest = ScenarioBuilder({"AV": actor()}).export_config(tmp_path, profile)
+    assert validate_manifests(manifest) == count
+    scene = Scenario.load(tmp_path / "scene_0.tactics")
+    assert scene.num_frames == history + future
+    assert "history_steps" not in scene.metadata
+
+
+def test_xodr_route_after_local_export(tmp_path):
+    path = Path(__file__).parent / "cases/XodrSamples/FourWayStop.xodr"
+    m = XODRParser().parse(str(path))
+    lanes = {
+        (lane.custom_tags["xodr_road_id"], lane.custom_tags["xodr_lane_id"]): lane
+        for lane in m.lanes.values()
+    }
+    route = [lanes[road_id, -1] for road_id in ("0", "24", "1")]
+    start, goal = (
+        lane.centerline().interpolate(0.5, normalized=True) for lane in (route[0], route[2])
+    )
+    region = LineString([start, goal]).buffer(5)
+    scene = ScenarioBuilder({"AV": actor()}, m).build(
+        start_time_ms=0, duration_s=4, fps=10, ego_id="AV", region=region
+    )
+    scene.save(tmp_path / "junction.tactics")
+    restored = Scenario.load(tmp_path / "junction.tactics")
+    assert restored.map_.junctions and len(restored.map_.lanes) < len(m.lanes)
+    router = Router(participant="car", include_neighbors=False, close_gaps=False)
+    planned = router.plan(restored.map_, (start.x, start.y), (goal.x, goal.y))
+    assert planned.lane_ids == [lane.id_ for lane in route]
+
+
+def test_filter_ids_are_typed():
+    b = ScenarioBuilder({1: actor(1), "1": actor("1")})
+    options = dict(duration_s=4, fps=10, start_time_ms=0)
+    s = b.build(**options, participant_filter=ParticipantFilter(exclude_ids=("1",)))
+    assert list(s.participants) == [1]
+    with pytest.raises(ValueError, match="ID"):
+        b.build(**options, participant_filter=ParticipantFilter(exclude_ids=(True,)))
+    with pytest.raises(ValueError, match="Required participants"):
+        b.build(**options, ego_id="AV", region=lambda actors: actors["AV"])
+
+
+def test_quality_separates_grid_and_state_counts():
+    people = {0: actor(0, frames=[0, 200], fps=5), "0": actor("0", frames=[100], fps=10)}
+    s = ScenarioBuilder(people, time_range=(0, 350)).build(
+        start_time_ms=0, duration_s=0.4, fps=20, ego_id=0
+    )
+    q = s.quality()
+    assert (q.frames, q.observed_frames, q.interpolated_only_frames, q.empty_frames) == (8, 3, 2, 3)
+    assert q.coverage == 5 / 8 and q.observed_coverage == 3 / 8
+    assert (q.states, q.interpolated_states, q.ego_observed_frames) == (6, 3, 2)
+    assert q.interpolation_fraction == 0.5
+    assert q.lanes is q.outside_bounds_states is None
+    assert q.complete_tracks == 0
+
+
+def test_quality_map_counts_and_roundtrip(tmp_path):
+    s = ScenarioBuilder({"AV": actor(x=13), 1: actor(1, x=100)}, road()).build(
+        start_time_ms=0, duration_s=4, fps=10, region=Region.bbox(12, 18, -3, 3), target_ids=[1]
+    )
+    q = s.quality()
+    assert (q.lanes, q.external_links, q.invalid_lane_outlines) == (1, 2, 0)
+    assert q.outside_bounds_states == 40
+    assert q.complete_tracks == 2 and q.ego_observed_frames is None
+    s.save(tmp_path / "local.tactics")
+    assert Scenario.load(tmp_path / "local.tactics").quality() == q
+
+
+def test_offline_inspection_escapes_labels_and_preserves_gaps(tmp_path):
+    key = "</script><script>alert(1)</script>"
+    s = ScenarioBuilder(
+        {key: actor(key, frames=[0, 200], fps=5)}, recording_id=key, time_range=(0, 300)
+    ).build(start_time_ms=0, duration_s=0.4, fps=10, ego_id=key, groups={"pair": [key]})
+    path = s.inspect_html(tmp_path / "inspection.html")
+    html = path.read_text(encoding="utf-8")
+    assert key not in html
+    raw = html.split('<script id="scene" type="application/json">')[1].split("</script>")[0]
+    payload = json.loads(raw)
+    assert payload["name"] == s.id_
+    entry = payload["actors"][0]
+    assert entry["ego"] and entry["groups"] == ["pair"]
+    assert entry["states"][1][-1] is True and entry["states"][3] is None
+    assert payload["quality"]["empty_frames"] == 1
+    with pytest.raises(ValueError, match="html"):
+        s.inspect_html(tmp_path / "inspection.pt")
+
+
+def test_export_metrics_and_limit(tmp_path):
+    b = ScenarioBuilder({"AV": actor()}, recording_id="metrics")
+    manifest = b.export(tmp_path, duration_s=4, fps=10, limit=1, workers=2, ego_id="AV")
+    with manifest.open() as stream:
+        (row,) = csv.DictReader(stream)
+    assert row["observed_frames"] == row["interpolated_only_frames"] == "20"
+    assert row["empty_frames"] == "0"
+    assert row["ego_observed_frames"] == "20"
+    assert row["states"] == "40" and row["interpolated_states"] == "20"
+    assert row["complete_tracks"] == "1" and row["lanes"] == ""
+    assert int(row["sample_bytes"]) == (tmp_path / row["file"]).stat().st_size
+    for limit in (False, 0, -1):
+        with pytest.raises(ValueError, match="limit"):
+            b.export(tmp_path / "bad", duration_s=4, fps=10, limit=limit)
+
+
+def test_benchmark_cleans_up_and_verifies_loads(tmp_path):
+    from tactics2d.scenario import benchmark_export
+
+    b = ScenarioBuilder({"AV": actor()}, recording_id="A")
+    keep = tmp_path / "keep"
+    keep.touch()
+    result = benchmark_export(b, directory=tmp_path, duration_s=4, fps=10, workers=2)
+    assert result.samples == 2 and result.sample_bytes > 0
+    assert 0 <= result.load_p50_ms <= result.load_p95_ms
+    assert result.interpolated_only_frames == 40 and result.empty_frames == 0
+    assert result.samples_per_second > 0 and result.read_seconds > 0
+    with pytest.raises(ValueError, match="Required"):
+        benchmark_export(b, directory=tmp_path, duration_s=4, fps=10, ego_id="missing")
+    assert list(tmp_path.iterdir()) == [keep]
+
+
+def test_catalog_filter_and_portable_zip(tmp_path):
+    from zipfile import ZipFile
+
+    manifests = []
+    for i, key in enumerate([0, "0"]):
+        b = ScenarioBuilder({key: actor(key)}, road(), recording_id=str(i))
+        manifests.append(b.export(tmp_path / str(i), duration_s=4, fps=10, ego_id=key))
+    catalog = ScenarioCatalog(*manifests)
+    assert len(catalog) == 4
+    assert [entry.ego_id for entry in catalog.search(ego_id=0)] == [0, 0]
+    assert [entry.ego_id for entry in catalog.search(ego_id="0")] == ["0", "0"]
+    assert not list(catalog.search(min_observed_coverage=0.51))
+    assert not list(catalog.search(min_participants=2))
+    with pytest.raises(ValueError, match="Overlapping"):
+        ScenarioCatalog(*manifests, manifests[0])
+    output = catalog.pack(tmp_path / "result.zip", require_lanes=True, min_observed_coverage=0.5)
+    with pytest.raises(FileExistsError):
+        catalog.pack(output)
+    with ZipFile(output) as archive:
+        assert len(archive.namelist()) == 5
+        archive.extractall(tmp_path / "restored")
+    restored = ScenarioCatalog(tmp_path / "restored/manifest.csv")
+    assert [entry.load().ego_id for entry in restored.search()] == [0, 0, "0", "0"]
+    assert len(list(restored.search(recording_id="1"))) == 2
+
+
+def test_catalog_metadata_only_and_reject_unsafe_paths(tmp_path):
+    b = ScenarioBuilder({"AV": actor()}, recording_id="a")
+    manifest = b.export(tmp_path, duration_s=4, fps=10)
+    first = tmp_path / "scene_0.tactics"
+    first.unlink()
+    catalog = ScenarioCatalog(manifest)
+    assert len(list(catalog.search())) == 2
+    with pytest.raises(FileNotFoundError):
+        catalog.pack(tmp_path / "missing.zip")
+    assert not (tmp_path / "missing.zip").exists()
+    with pytest.raises(ValueError, match="No matching"):
+        catalog.pack(tmp_path / "empty.zip", require_lanes=True)
+    assert not (tmp_path / "empty.zip").exists()
+    manifest.write_text(manifest.read_text().replace("scene_0.tactics", "../sample.tactics"))
+    with pytest.raises(ValueError, match="Unsafe"):
+        ScenarioCatalog(manifest)
+
+
+def test_catalog_rejects_stale_data(tmp_path):
+    b = ScenarioBuilder({"AV": actor()}, recording_id="a")
+    manifest = b.export(tmp_path, duration_s=4, fps=10)
+    catalog = ScenarioCatalog(manifest)
+    b.build(start_time_ms=4000, duration_s=4, fps=10).save(tmp_path / "scene_0.tactics")
+    with pytest.raises(ValueError, match="mismatch"):
+        catalog.pack(tmp_path / "stale.zip")
+    assert not (tmp_path / "stale.zip").exists()
+
+
+def test_sumo_example_front_bumper_and_typed_ids():
+    from runpy import run_path
+
+    commands = run_path(str(Path(__file__).parents[1] / "docs/tutorial/replay_scenario.py"))[
+        "commands"
+    ]
+    actors = {1: actor(1), "1": actor("1")}
+    actors["1"].get_state(0).heading = math.pi / 2
+    scene = ScenarioBuilder(actors).build(start_time_ms=0, duration_s=4, fps=10)
+    tracks = commands(scene, [[1, "west", 0], ["1", "north", 1]], (10, 20))
+    assert tracks[1][2][0] == pytest.approx((12, 20, 90, 1))
+    assert tracks["1"][2][0] == pytest.approx((10, 22, 0, 1))
+    with pytest.raises(ValueError, match="duplicate"):
+        commands(scene, [[1, "west", 0], [1, "north", 0]], (0, 0))
+    scene.participants[1].get_state(0).heading = None
+    with pytest.raises(ValueError, match="heading"):
+        commands(scene, [[1, "west", 0]], (0, 0))
+
+
+def test_target_screening_separates_typed_ids_observations_and_gaps():
+    people = {0: actor(0, frames=[0, 100, 300], fps=10), "0": actor("0", frames=[0, 200], fps=5)}
+    scene = ScenarioBuilder(people).build(
+        start_time_ms=0, duration_s=0.4, fps=10, target_ids=["0", 0], ego_id=0
+    )
+    rules = QualityRules(min_coverage=0.75, min_observed_coverage=0.75, min_continuous_frames=3)
+    first, second = rules.evaluate(scene).tracks
+    assert first.participant_id == "0" and second.participant_id == 0
+    assert first.coverage == second.coverage == 0.75
+    assert first.failures == ("min_observed_coverage",)
+    assert second.failures == ("min_continuous_frames",)
+    assert first.peak_accel_mps2 == pytest.approx(0)
+    assert second.peak_accel_mps2 is None
+    assert not QualityRules(scope="ego", max_accel_mps2=10).evaluate(scene).accepted
+    scene.set_targets([])
+    missing = rules.evaluate(scene)
+    assert missing.missing_role == "targets" and not missing.accepted
+
+
+def test_proximity_requires_same_pair_and_continuity():
+    people = {
+        "AV": actor(),
+        1: actor(1, frames=[0, 100], x=2),
+        "1": actor("1", frames=[200, 300], x=2),
+    }
+    scene = ScenarioBuilder(people).build(start_time_ms=0, duration_s=0.4, fps=10, ego_id="AV")
+    result = QualityRules(scope="ego", proximity_m=2.01, min_proximity_frames=3).evaluate(scene)
+    assert not result.accepted
+    assert result.tracks[0].proximity_frames == 2
+    assert result.tracks[0].failures == ("min_proximity_frames",)
+    assert (
+        QualityRules(scope="all", proximity_m=2.01, min_proximity_frames=2).evaluate(scene).accepted
+    )
+
+
+def test_lane_coverage_and_motion_checks():
+    scene = ScenarioBuilder({"AV": actor(frames=[0, 100, 200], fps=10)}, road()).build(
+        start_time_ms=0, duration_s=0.3, fps=10, ego_id="AV"
+    )
+    scene.ego.get_state(0).y = 2
+    scene.ego.get_state(100).x = 10
+    scene.ego.get_state(200).y = 3
+    rules = QualityRules(scope="ego", min_lane_fraction=0.8, max_speed_mps=90, max_accel_mps2=10)
+    track = rules.evaluate(scene).tracks[0]
+    assert track.lane_fraction == pytest.approx(2 / 3)
+    assert track.peak_speed_mps > 100 and track.peak_accel_mps2 > 1000
+    assert set(track.failures) == {"min_lane_fraction", "max_speed_mps", "max_accel_mps2"}
+    scene.map_ = None
+    track = rules.evaluate(scene).tracks[0]
+    assert track.lane_fraction is None and "min_lane_fraction" in track.failures
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        dict(scope="nearest"),
+        dict(min_coverage=True),
+        dict(max_speed_mps=float("nan")),
+        dict(min_continuous_frames=1.5),
+        dict(min_observed_coverage=1.1),
+        dict(min_lane_fraction=-0.1),
+        dict(proximity_m=5),
+        dict(min_proximity_frames=1),
+    ],
+)
+def test_invalid_screening(settings):
+    with pytest.raises(ValueError):
+        QualityRules(**settings)
+
+
+def test_export_audits_rejections_without_shifting_windows(tmp_path):
+    builder = ScenarioBuilder({0: actor(0, frames=[0, 200, 300, 400, 500], fps=10)})
+    options = dict(
+        duration_s=0.2,
+        fps=10,
+        ego_id=0,
+        workers=2,
+        quality_rules=QualityRules(scope="ego", min_coverage=1),
+    )
+    manifest = builder.export(tmp_path / "batch", **options)
+    assert validate_manifests(manifest) == 2
+    assert [e.start_ms for e in ScenarioCatalog(manifest).search()] == [200, 400]
+    decisions = [
+        json.loads(line) for line in (manifest.parent / "screening.jsonl").read_text().splitlines()
+    ]
+    assert [d["accepted"] for d in decisions] == [False, True, True]
+    assert decisions[0]["tracks"][0]["participant_id"] == 0
+    assert not (manifest.parent / "scene_0.tactics").exists()
+    with pytest.raises(ValueError, match="All windows"):
+        builder.export(tmp_path / "empty", limit=1, **options)
+    assert [f.name for f in (tmp_path / "empty").iterdir()] == ["screening.jsonl"]
+
+
+def test_window_index_respects_source_order_stride_and_boundary():
+    people = {
+        1: actor(1, frames=[100, 200, 300]),
+        "1": actor("1", frames=[0, 100, 300, 400]),
+        0: actor(0, frames=[200]),
+        "AV": actor("AV", frames=[0, 400]),
+    }
+    builder = ScenarioBuilder(people)
+    windows = list(builder.windows(duration_s=0.2, stride_s=0.3, fps=10, max_gap_ms=500))
+    assert len(windows) == 2
+    for scene in windows:
+        expected = builder.build(
+            start_time_ms=scene.time_range[0], duration_s=0.2, fps=10, max_gap_ms=500
+        )
+        assert list(scene.participants) == list(expected.participants) == [1, "1", "AV"]
+        for pid, p in scene.participants.items():
+            assert p.trajectory.frames == expected.participants[pid].trajectory.frames
+        assert scene.interpolated_frames == expected.interpolated_frames
+
+
+def test_process_export_preserves_content_and_audit(tmp_path):
+    p = actor("AV", frames=[0, 100, 300, 400, 500], fps=10)
+    builder = ScenarioBuilder({"AV": p, 0: actor(0, frames=range(0, 600, 100), fps=10)}, road())
+    options = dict(
+        duration_s=0.2,
+        fps=10,
+        target_ids=["AV"],
+        quality_rules=QualityRules(min_coverage=1, min_lane_fraction=1),
+    )
+    expected = builder.export(tmp_path / "serial", **options)
+    actual = builder.export(tmp_path / "pool", backend="process", workers=2, **options)
+    assert [entry.start_ms for entry in ScenarioCatalog(actual).search()] == [0, 400]
+    for name in ("manifest.csv", "screening.jsonl", "scene_0.tactics", "scene_400.tactics"):
+        assert (actual.parent / name).read_bytes() == (expected.parent / name).read_bytes()
+    with pytest.raises(ValueError, match="Required"):
+        builder.export(
+            tmp_path / "broken", backend="process", workers=2, ego_id="missing", **options
+        )
+    assert not (tmp_path / "broken" / "manifest.csv").exists()
+
+
+def test_ordered_batch_reads_and_metrics(tmp_path):
+    from tactics2d.scenario import benchmark_export
+
+    builder = ScenarioBuilder({"AV": actor()})
+    catalog = ScenarioCatalog(builder.export(tmp_path / "all", duration_s=1, fps=10, limit=5))
+    for workers in (1, 2):
+        batches = list(catalog.iter_batches(2, workers=workers, min_observed_coverage=0.5))
+        assert [len(batch) for batch in batches] == [2, 2, 1]
+        assert [s.time_range[0] for batch in batches for s in batch] == list(range(0, 5000, 1000))
+        assert not list(catalog.iter_batches(2, workers=workers, require_lanes=True))
+    with pytest.raises(ValueError, match="batch_size"):
+        list(catalog.iter_batches(False))
+    with pytest.raises(ValueError, match="workers"):
+        list(catalog.iter_batches(2, workers=0))
+    with pytest.raises(ValueError, match="backend"):
+        builder.export(tmp_path / "bad", duration_s=4, fps=10, backend="invalid")
+    bench = benchmark_export(builder, duration_s=4, fps=10, batch_size=2, read_workers=2)
+    assert bench.batch_read_seconds > 0 and bench.batch_samples_per_second > 0
+    assert bench.bytes_per_sample == bench.sample_bytes / 2
+    (tmp_path / "all" / "scene_2000.tactics").unlink()
+    with pytest.raises(FileNotFoundError):
+        list(catalog.iter_batches(2, workers=2))
+
+
+def test_compression_preserves_schema_and_rejects_invalid_levels(tmp_path):
+    builder = ScenarioBuilder({"AV": actor()})
+    for level in [0, 1, 9, None]:
+        builder.export(
+            tmp_path / str(level), duration_s=4, fps=10, limit=1, compression_level=level
+        )
+
+    def payload(level):
+        return (tmp_path / str(level) / "scene_0.tactics").read_bytes()
+
+    assert payload(None) == payload(9)
+    assert gzip.decompress(payload(0)) == gzip.decompress(payload(1)) == gzip.decompress(payload(9))
+    assert len(payload(0)) > len(payload(9))
+    for value in (-1, True, 3.5, 10):
+        with pytest.raises(ValueError, match="compression_level"):
+            builder.export(tmp_path / "bad", duration_s=4, fps=10, compression_level=value)
+    with pytest.raises(ValueError, match="compression_level"):
+        builder.export(tmp_path / "bad", duration_s=4, fps=10, format="pt", compression_level=1)
+    assert not (tmp_path / "bad").exists()

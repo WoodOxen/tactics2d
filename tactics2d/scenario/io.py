@@ -1,0 +1,274 @@
+# Copyright (C) 2026, Tactics2D Authors. Released under the GNU GPLv3.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Versioned, data-only scenario records shared by gzip JSON and PyTorch files."""
+
+import gzip
+import json
+import os
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import shapely
+from shapely.geometry import LinearRing
+from shapely.geometry.base import BaseGeometry
+
+from tactics2d.map.element import (
+    Area,
+    Junction,
+    Lane,
+    Map,
+    Node,
+    Regulatory,
+    RegulatoryMember,
+    RoadLine,
+)
+from tactics2d.participant.element import Cyclist, Obstacle, Other, Pedestrian, Vehicle
+from tactics2d.participant.trajectory import State, Trajectory
+
+from .map_extraction import ELEMENTS, RELATIONS
+
+_ACTORS = {cls.__name__: cls for cls in (Vehicle, Other, Cyclist, Pedestrian, Obstacle)}
+_FEATURES = {
+    cls.__name__: cls
+    for cls in (Lane, Junction, Node, Area, RoadLine, Regulatory, RegulatoryMember)
+}
+_OBSERVATION_FIELDS = ("length", "width", "height", "confidence")
+_STATE_FIELDS = (
+    "frame",
+    "x",
+    "y",
+    "heading",
+    "vx",
+    "vy",
+    "_speed",
+    "ax",
+    "ay",
+    "_accel",
+    "yaw_rate",
+    "slip_angle",
+)
+
+
+def _encode(x):
+    # Most state fields are already plain scalars.
+    if x is None or type(x) in (int, str, float, bool):
+        return x
+    if isinstance(x, np.generic):
+        return _encode(x.item())
+    if isinstance(x, np.ndarray):
+        return {"array": _encode(x.tolist()), "dtype": str(x.dtype)}
+    if isinstance(x, BaseGeometry):
+        return {"wkb": x.wkb_hex, "ring": isinstance(x, LinearRing)}
+    if isinstance(x, dict):
+        # JSON object keys would collapse e.g. 1 and "1".
+        return {"pairs": [[_encode(k), _encode(v)] for k, v in x.items()]}
+    if isinstance(x, list):
+        return [_encode(v) for v in x]
+    if isinstance(x, tuple):
+        return {"tuple": [_encode(v) for v in x]}
+    if isinstance(x, set):
+        return {"set": [_encode(v) for v in sorted(x, key=repr)]}
+    if type(x) in _FEATURES.values():
+        attrs = {key: getattr(x, key) for key in x.__slots__ if not key.startswith("_")}
+        if isinstance(x, Lane):
+            attrs["centerline"] = x.explicit_centerline
+            if x.left_side is not None and x.right_side is not None:
+                attrs.pop("geometry")
+        return {"feature": type(x).__name__, "attributes": _encode(attrs)}
+    raise TypeError(f"Unsupported scenario value: {type(x).__name__}")
+
+
+def _decode(x):
+    if isinstance(x, list):
+        return [_decode(v) for v in x]
+    if not isinstance(x, dict):
+        return x
+    if "pairs" in x:
+        result = {_decode(k): _decode(v) for k, v in x["pairs"]}
+        if len(result) != len(x["pairs"]):
+            raise ValueError("Duplicate record key")
+        return result
+    if "tuple" in x:
+        return tuple(_decode(v) for v in x["tuple"])
+    if "set" in x:
+        return {_decode(v) for v in x["set"]}
+    if "array" in x:
+        dtype = np.dtype(x["dtype"])
+        if dtype.kind not in "biufUS":
+            raise ValueError("Unsupported array dtype")
+        return np.asarray(_decode(x["array"]), dtype=dtype)
+    if "wkb" in x:
+        geom = shapely.from_wkb(x["wkb"])
+        return LinearRing(geom.coords) if x["ring"] else geom
+    cls = _FEATURES[x["feature"]]
+    attrs = _decode(x["attributes"])
+    if cls in (Lane, Area):
+        attrs["speed_limit_unit"] = "m/s"
+    if cls is Lane:
+        links = {rel: attrs.pop(rel) for rel in RELATIONS}
+        lane = Lane(**attrs)
+        for rel, ids in links.items():
+            setattr(lane, rel, ids)
+        return lane
+    return cls(**attrs)
+
+
+def _participant(actor):
+    if type(actor) not in _ACTORS.values():
+        raise TypeError(f"Unknown participant class {type(actor)}")
+    attributes = {
+        k: v
+        for k, v in vars(actor).items()
+        if not k.startswith("_") and k not in {"physics_model", "trajectory", "verify"}
+    }
+    states = []
+    for state in actor.trajectory.history_states.values():
+        row = [getattr(state, k) for k in _STATE_FIELDS]
+        # Observed boxes (e.g. nuPlan) can vary independently of the actor template.
+        measured = {k: getattr(state, k) for k in _OBSERVATION_FIELDS if hasattr(state, k)}
+        if measured:
+            row.append(measured)
+        states.append(row)
+    return [type(actor).__name__, attributes, states, actor.trajectory.stable_freq]
+
+
+def _restore(record, fps):
+    name, attrs, states, stable = record
+    cls = _ACTORS[name]
+    if any(k.startswith("_") or k in {"trajectory", "physics_model", "verify"} for k in attrs):
+        raise ValueError("Invalid participant fields")
+    actor = cls(**attrs)
+    for key, value in attrs.items():
+        setattr(actor, key, value)
+    traj = Trajectory(actor.id_, fps, stable)
+    for row in states:
+        measured = {}
+        if len(row) == len(_STATE_FIELDS) + 1:
+            row, measured = row[:-1], row[-1]
+            if not isinstance(measured, dict) or measured.keys() - set(_OBSERVATION_FIELDS):
+                raise ValueError(f"Invalid observation fields for {actor.id_!r}")
+        if (
+            len(row) != len(_STATE_FIELDS)
+            or type(row[0]) is not int
+            or (traj.frames and row[0] <= traj.last_frame)
+        ):
+            raise ValueError(f"Invalid or unordered trajectory for {actor.id_!r}")
+        state = State(*row)
+        for key, value in measured.items():
+            setattr(state, key, value)
+        traj.add_state(state)
+    actor.trajectory = traj
+    return actor
+
+
+def _map_record(m):
+    if m is None:
+        return None
+    if m.customs:
+        raise ValueError("Custom map elements require a user adapter")
+    return [
+        m.name,
+        m.scenario_type,
+        m.country,
+        {group: list(getattr(m, group).values()) for group in ELEMENTS},
+    ]
+
+
+def _restore_map(record):
+    if record is None:
+        return None
+    name, scenario_type, country, features = record
+    result = Map(name, scenario_type, country)
+    with result.batch_load():
+        for group, items in features.items():
+            for item in items:
+                if item.id_ in result.ids:
+                    raise ValueError(f"Duplicate map ID {item.id_!r}")
+                getattr(result, "add_" + ELEMENTS[group])(item)
+    return result
+
+
+def _torch():
+    try:
+        import torch
+    except ImportError as e:
+        raise ImportError("Install PyTorch to read or write .pt scenarios, or use .tactics") from e
+    return torch
+
+
+def _compression_level(format, level):
+    if level is None:
+        return 9
+    if format != "tactics" or type(level) is not int or not 0 <= level <= 9:
+        raise ValueError("compression_level requires .tactics and an integer from 0 to 9")
+    return level
+
+
+def save(scenario, path, *, compression_level=None):
+    """Atomically save a validated scenario as a single .tactics or .pt file."""
+    diagnostics = scenario.validate()
+    path = Path(path)
+    level = _compression_level(path.suffix[1:], compression_level)
+    fields = {
+        key: getattr(scenario, key)
+        for key in (
+            "id_",
+            "time_range",
+            "fps",
+            "ego_id",
+            "target_ids",
+            "groups",
+            "metadata",
+            "external_links",
+            "interpolated_frames",
+        )
+    }
+    fields["participants"] = [_participant(actor) for actor in scenario.participants.values()]
+    fields["map_"] = _map_record(scenario.map_)
+    record = {"schema": "tactics2d.scenario/1", "data": _encode(fields)}
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with handle:
+            if path.suffix == ".tactics":
+                with gzip.GzipFile(
+                    filename="", fileobj=handle, mode="wb", mtime=0, compresslevel=level
+                ) as f:
+                    f.write(
+                        json.dumps(
+                            record, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+                        ).encode()
+                    )
+            elif path.suffix == ".pt":
+                _torch().save(record, handle)
+            else:
+                raise ValueError("Use .tactics or .pt")
+        os.replace(handle.name, path)
+        return diagnostics
+    finally:
+        Path(handle.name).unlink(missing_ok=True)
+
+
+def load(path):
+    """Read the versioned interchange schema. Raw pickled Python objects are unsupported."""
+    path = Path(path)
+    if path.suffix == ".tactics":
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            record = json.load(f)
+    elif path.suffix == ".pt":
+        record = _torch().load(path, map_location="cpu", weights_only=True)
+    else:
+        raise ValueError("Use .tactics or .pt")
+    if not isinstance(record, dict) or record.get("schema") != "tactics2d.scenario/1":
+        raise ValueError("Unsupported scenario schema")
+    fields = _decode(record["data"])
+    actors = {}
+    for item in fields["participants"]:
+        actor = _restore(item, fields["fps"])
+        if actor.id_ in actors:
+            raise ValueError(f"Duplicate participant {actor.id_!r}")
+        actors[actor.id_] = actor
+    fields["participants"] = actors
+    fields["map_"] = _restore_map(fields["map_"])
+    return fields

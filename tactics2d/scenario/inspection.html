@@ -1,0 +1,582 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+  />
+  <title>Tactics2D · Scenario inspector</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      --ink: #193636;
+      --muted: #536f71;
+      --edge: #d8e4df;
+      --green: #087f71;
+      --amber: #cc731d;
+    }
+    body {
+      margin: 0;
+      background: #f3f6f4;
+      color: var(--ink);
+      font:
+        14px/1.5 -apple-system,
+        BlinkMacSystemFont,
+        "Segoe UI",
+        sans-serif;
+    }
+    main {
+      max-width: 1440px;
+      margin: auto;
+      padding: 24px 4vw;
+    }
+    header,
+    .row,
+    .controls,
+    .keys {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    header {
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+    header b {
+      font-size: 21px;
+      letter-spacing: -0.7px;
+    }
+    header span {
+      padding-left: 14px;
+      border-left: 1px solid #b4c5bf;
+    }
+    code,
+    .time,
+    #readout,
+    output {
+      font:
+        13px ui-monospace,
+        monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    code {
+      overflow-wrap: anywhere;
+      color: var(--muted);
+      margin-left: auto;
+    }
+    article,
+    aside,
+    details {
+      background: white;
+      border: 1px solid var(--edge);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    section {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 320px;
+      gap: 16px;
+    }
+    #stage {
+      position: relative;
+      background: #10282c;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: clamp(365px, 56vh, 750px);
+      touch-action: none;
+      cursor: grab;
+    }
+    canvas:active {
+      cursor: grabbing;
+    }
+    .tools {
+      position: absolute;
+      right: 12px;
+      top: 12px;
+      display: flex;
+      gap: 5px;
+    }
+    button,
+    select {
+      font: inherit;
+      border: 1px solid var(--edge);
+      border-radius: 7px;
+      background: white;
+      color: var(--ink);
+      padding: 6px 11px;
+      cursor: pointer;
+    }
+    button:hover {
+      border-color: var(--green);
+    }
+    .tools button {
+      background: #1d393d;
+      color: white;
+      border-color: #446064;
+    }
+    #play {
+      background: var(--green);
+      color: white;
+      border: none;
+      width: 72px;
+    }
+    .controls {
+      padding: 16px 18px 10px;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    input {
+      accent-color: var(--green);
+      flex: 1;
+      min-width: 90px;
+      cursor: pointer;
+    }
+    .keys {
+      padding: 4px 18px 15px;
+      color: var(--muted);
+      font-size: 12px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .keys span:before {
+      display: inline-block;
+      content: "";
+      height: 9px;
+      width: 9px;
+      background: var(--color);
+      border-radius: 50%;
+      margin-right: 5px;
+    }
+    aside {
+      padding: 20px;
+      min-width: 0;
+    }
+    .row {
+      justify-content: space-between;
+      margin: 5px 0;
+    }
+    h2 {
+      font-size: 15px;
+      margin: 0 0 10px;
+    }
+    strong {
+      font-size: 31px;
+      letter-spacing: -1px;
+    }
+    small {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    hr {
+      border: none;
+      border-top: 1px solid var(--edge);
+      margin: 16px 0;
+    }
+    select {
+      width: 100%;
+      text-overflow: ellipsis;
+    }
+    #track,
+    #grid {
+      display: flex;
+      gap: 1px;
+      margin: 12px 0;
+      height: 20px;
+    }
+    #track i,
+    #grid i {
+      flex: 1;
+      min-width: 0;
+      cursor: pointer;
+      border-radius: 1px;
+    }
+    i.current {
+      outline: 2px solid var(--ink);
+      outline-offset: 1px;
+      z-index: 1;
+    }
+    #readout,
+    #roles {
+      overflow-wrap: anywhere;
+      line-height: 1.7;
+    }
+    #roles {
+      font-size: 13px;
+      margin-top: 7px;
+      color: var(--muted);
+    }
+    details {
+      margin-top: 16px;
+      padding: 13px 20px;
+    }
+    summary {
+      font-weight: 600;
+      cursor: pointer;
+    }
+    ul {
+      max-height: 200px;
+      overflow: auto;
+      padding-left: 20px;
+      overflow-wrap: anywhere;
+    }
+    @media (max-width: 860px) {
+      section {
+        grid-template-columns: 1fr;
+      }
+      main {
+        padding: 14px;
+      }
+      header {
+        gap: 8px;
+      }
+      code {
+        margin: 0;
+        width: 100%;
+      }
+      canvas {
+        height: 46vh;
+      }
+    }
+  </style>
+  <main>
+    <header><b>Tactics2D</b><span>Scenario inspector</span><code id="name"></code></header>
+    <section>
+      <article>
+        <div id="stage">
+          <canvas id="map" aria-label="Overhead map and participant tracks"></canvas>
+          <div class="tools">
+            <button id="zoomOut" aria-label="Zoom out">−</button
+            ><button id="zoomIn" aria-label="Zoom in">+</button> <button id="fit">Fit tracks</button
+            ><button id="full">Fit map</button>
+          </div>
+        </div>
+        <div class="controls">
+          <button id="play">Play</button>
+          <button id="prev" aria-label="Previous frame">‹</button>
+          <button id="next" aria-label="Next frame">›</button>
+          <input id="seek" type="range" min="0" value="0" aria-label="Frame" />
+          <output id="counter"></output>
+        </div>
+        <div class="keys">
+          <span style="--color: #09a78a">Ego</span><span style="--color: #db861f">Target</span>
+          <span style="--color: #5397e4">Other</span><span style="--color: #a974c9">Interpolated</span>
+          <small id="active"></small>
+        </div>
+      </article>
+      <aside>
+        <h2>Frame coverage</h2>
+        <div class="row"><strong id="percent"></strong><small id="rate"></small></div>
+        <div id="grid"></div>
+        <div class="keys" style="padding: 0">
+          <span style="--color: #087f71" id="observed"></span>
+          <span style="--color: #b586d5" id="synthetic"></span>
+          <span style="--color: #dae2e3" id="empty"></span>
+        </div>
+        <hr />
+        <div id="stats"></div>
+        <hr />
+        <h2>Participant</h2>
+        <select id="actor" aria-label="Participant"></select>
+        <div id="roles"></div>
+        <div id="track"></div>
+        <div id="readout"></div>
+      </aside>
+    </section>
+    <details>
+      <summary id="diagnostics"></summary>
+      <ul id="warnings"></ul>
+    </details>
+  </main>
+  <script id="scene" type="application/json">
+    __SCENE_JSON__
+  </script>
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    const data = JSON.parse($("scene").textContent);
+    const q = data.quality,
+      actors = data.actors,
+      canvas = $("map"),
+      ctx = canvas.getContext("2d");
+    const fmt = (x) => (x === null ? "—" : x.toLocaleString("en-US"));
+    const pct = (a, b) => ((100 * a) / b).toFixed(1).replace(/\.0$/, "") + "%";
+    let index = 0,
+      selected = Math.max(
+        0,
+        actors.findIndex((a) => a.ego),
+      ),
+      timer = null;
+    let cx = 0,
+      cy = 0,
+      scale = 1,
+      width = 0,
+      height = 0,
+      drag = null;
+    $("name").textContent = data.name;
+    $("percent").textContent = pct(q.frames - q.empty_frames, q.frames);
+    $("rate").textContent = q.frames + " frames · " + data.fps + " Hz";
+    $("observed").textContent = q.observed_frames + " observed";
+    $("synthetic").textContent = q.interpolated_only_frames + " derived";
+    $("empty").textContent = q.empty_frames + " empty";
+    $("seek").max = q.frames - 1;
+    $("full").disabled = !data.lanes.length && !data.lines.length;
+    for (const [label, value] of [
+      ["Complete tracks", q.complete_tracks + " / " + q.participants],
+      ["Interpolated states", pct(q.interpolated_states, q.states)],
+      [
+        "Ego observations",
+        q.ego_observed_frames === null ? "—" : q.ego_observed_frames + " / " + q.frames,
+      ],
+      ["Lanes", fmt(q.lanes)],
+      ["Invalid lane outlines", fmt(q.invalid_lane_outlines)],
+      ["States outside map bounds", fmt(q.outside_bounds_states)],
+      ["External links", fmt(q.external_links)],
+    ]) {
+      const row = document.createElement("div"),
+        val = document.createElement("b");
+      row.className = "row";
+      row.textContent = label;
+      val.textContent = value;
+      row.append(val);
+      $("stats").append(row);
+    }
+    $("diagnostics").textContent = "Validation warnings (" + data.warnings.length + ")";
+    for (const message of data.warnings) {
+      const li = document.createElement("li");
+      li.textContent = message;
+      $("warnings").append(li);
+    }
+    actors.forEach((a, i) => $("actor").add(new Option(a.label + " · " + a.kind, i)));
+    function strip(id, list) {
+      $(id).replaceChildren();
+      list.forEach((v, i) => {
+        const cell = document.createElement("i");
+        cell.style.background = ["#dae2e3", "#b586d5", "#087f71"][v];
+        cell.title = data.frames[i] + " ms · " + ["Missing", "Interpolated", "Observed"][v];
+        cell.onclick = () => move(i);
+        $(id).append(cell);
+      });
+    }
+    const status = (s) => (!s ? 0 : s[3] ? 1 : 2);
+    strip(
+      "grid",
+      data.frames.map((t, i) => actors.reduce((best, a) => Math.max(best, status(a.states[i])), 0)),
+    );
+    function choose(i) {
+      selected = i;
+      $("actor").value = i;
+      const a = actors[i];
+      $("roles").textContent = [
+        a.ego ? "Ego" : "",
+        a.target ? "Target" : "",
+        ...a.groups,
+        a.states.filter(Boolean).length + " / " + q.frames + " frames",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      strip("track", a.states.map(status));
+      draw();
+    }
+    function fit(all) {
+      let x0 = Infinity,
+        y0 = Infinity,
+        x1 = -Infinity,
+        y1 = -Infinity;
+      function add(p) {
+        if (!p) return;
+        x0 = Math.min(x0, p[0]);
+        y0 = Math.min(y0, p[1]);
+        x1 = Math.max(x1, p[0]);
+        y1 = Math.max(y1, p[1]);
+      }
+      actors.forEach((a) => a.states.forEach(add));
+      if (all) {
+        data.lines.forEach((l) => l.forEach(add));
+        data.lanes.forEach((l) => l[0].forEach(add));
+      }
+      cx = (x0 + x1) / 2;
+      cy = (y0 + y1) / 2;
+      scale = 0.81 * Math.min(width / Math.max(x1 - x0, 14), height / Math.max(y1 - y0, 14));
+      draw();
+    }
+    const px = (x) => (x - cx) * scale + width / 2,
+      py = (y) => height / 2 - (y - cy) * scale;
+    function path(points, stroke, size, fill) {
+      let pen = false;
+      ctx.beginPath();
+      for (const p of points) {
+        if (!p) {
+          pen = false;
+          continue;
+        }
+        const x = px(p[0]),
+          y = py(p[1]);
+        if (pen) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+        pen = true;
+      }
+      if (fill) {
+        ctx.fillStyle = fill;
+        ctx.fill();
+      }
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = size;
+      ctx.stroke();
+    }
+    function draw() {
+      ctx.clearRect(0, 0, width, height);
+      const step = 10 ** Math.floor(Math.log10(120 / scale));
+      const gap = step * scale;
+      ctx.fillStyle = "#456164";
+      for (let x = px(0) % gap; x < width; x += gap)
+        for (let y = py(0) % gap; y < height; y += gap) ctx.fillRect(x, y, 1, 1);
+      for (const [ring, valid] of data.lanes)
+        path(ring, valid ? "#416065" : "#ff7560", 1, valid ? "#233e43" : "#653937");
+      for (const line of data.lines) path(line, "#698185", 1);
+      let active = 0;
+      actors.forEach((a, i) => {
+        const color = a.ego ? "#43e5bb" : a.target ? "#ffb253" : "#85bafa";
+        path(a.states, color + (i === selected ? "c0" : "55"), i === selected ? 2.5 : 1.5);
+        const s = a.states[index];
+        if (!s) return;
+        active++;
+        const x = px(s[0]),
+          y = py(s[1]);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(-(s[2] || 0));
+        ctx.fillStyle = s[3] ? "#d9a6ff" : color;
+        ctx.strokeStyle = "#10282c";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        if (s[2] === null) ctx.arc(0, 0, 5, 0, Math.PI * 2);
+        else {
+          ctx.moveTo(10, 0);
+          ctx.lineTo(-6, -5);
+          ctx.lineTo(-4, 0);
+          ctx.lineTo(-6, 5);
+          ctx.closePath();
+        }
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        if (i === selected) {
+          ctx.beginPath();
+          ctx.arc(x, y, 13, 0, Math.PI * 2);
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.font = "bold 12px monospace";
+          ctx.fillStyle = "white";
+          ctx.fillText(a.label, x + 16, y - 8);
+        }
+      });
+      ctx.fillStyle = "#cee2df";
+      ctx.font = "12px monospace";
+      ctx.fillText(step + " m", 16, height - 24);
+      ctx.fillRect(16, height - 17, gap, 2);
+      ctx.fillText((data.frames[index] - data.frames[0]) / 1000 + " s", 16, 28);
+      $("seek").value = index;
+      $("counter").textContent = index + 1 + " / " + q.frames;
+      $("active").textContent = active + " active";
+      if (!active) ctx.fillText("No active participants", 16, 48);
+      const s = actors[selected].states[index];
+      $("readout").textContent =
+        data.frames[index] +
+        " ms · " +
+        ["Missing", "Interpolated", "Observed"][status(s)] +
+        (s ? "  (" + s[0].toFixed(2) + ", " + s[1].toFixed(2) + ") m" : "");
+      for (const id of ["grid", "track"]) {
+        $(id).querySelector(".current")?.classList.remove("current");
+        $(id).children[index].classList.add("current");
+      }
+    }
+    function pause() {
+      clearInterval(timer);
+      timer = null;
+      $("play").textContent = "Play";
+    }
+    function move(i) {
+      pause();
+      index = Math.max(0, Math.min(q.frames - 1, i));
+      draw();
+    }
+    $("play").onclick = () => {
+      if (timer) {
+        pause();
+        return;
+      }
+      if (index === q.frames - 1) move(0);
+      $("play").textContent = "Pause";
+      timer = setInterval(() => {
+        if (index === q.frames - 1) {
+          pause();
+          return;
+        }
+        index++;
+        draw();
+      }, 1000 / data.fps);
+    };
+    $("prev").onclick = () => move(index - 1);
+    $("next").onclick = () => move(index + 1);
+    $("seek").oninput = (e) => move(+e.target.value);
+    $("actor").onchange = (e) => choose(+e.target.value);
+    $("fit").onclick = () => fit(false);
+    $("full").onclick = () => fit(true);
+    function zoom(f) {
+      scale = Math.max(0.00001, Math.min(scale * f, 400));
+      draw();
+    }
+    $("zoomIn").onclick = () => zoom(1.4);
+    $("zoomOut").onclick = () => zoom(1 / 1.4);
+    canvas.onwheel = (e) => {
+      e.preventDefault();
+      zoom(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+    };
+    canvas.onpointerdown = (e) => {
+      drag = [e.clientX, e.clientY, cx, cy];
+      canvas.setPointerCapture(e.pointerId);
+    };
+    canvas.onpointermove = (e) => {
+      if (!drag) return;
+      cx = drag[2] - (e.clientX - drag[0]) / scale;
+      cy = drag[3] + (e.clientY - drag[1]) / scale;
+      draw();
+    };
+    canvas.onpointercancel = () => {
+      drag = null;
+    };
+    canvas.onpointerup = (e) => {
+      if (drag && Math.hypot(e.clientX - drag[0], e.clientY - drag[1]) < 4) {
+        let best = 18;
+        actors.forEach((a, i) => {
+          const s = a.states[index];
+          if (!s) return;
+          const d = Math.hypot(px(s[0]) - e.offsetX, py(s[1]) - e.offsetY);
+          if (d < best) {
+            best = d;
+            choose(i);
+          }
+        });
+      }
+      drag = null;
+    };
+    function resize() {
+      width = canvas.clientWidth;
+      height = canvas.clientHeight;
+      const ratio = window.devicePixelRatio || 1;
+      canvas.width = width * ratio;
+      canvas.height = height * ratio;
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      if (width && height) fit(false);
+    }
+    choose(selected);
+    resize();
+    window.addEventListener("resize", resize);
+  </script>
+</html>
