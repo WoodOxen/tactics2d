@@ -25,6 +25,7 @@ from tactics2d.scenario import (
     Region,
     Scenario,
     ScenarioBuilder,
+    ScenarioCatalog,
     validate_manifests,
 )
 
@@ -505,3 +506,57 @@ def test_benchmark_cleans_up_and_verifies_loads(tmp_path):
     with pytest.raises(ValueError, match="Required"):
         benchmark_export(b, directory=tmp_path, duration_s=4, fps=10, ego_id="missing")
     assert list(tmp_path.iterdir()) == [keep]
+
+
+def test_catalog_filter_and_portable_zip(tmp_path):
+    from zipfile import ZipFile
+
+    manifests = []
+    for i, key in enumerate([0, "0"]):
+        b = ScenarioBuilder({key: actor(key)}, road(), recording_id=str(i))
+        manifests.append(b.export(tmp_path / str(i), duration_s=4, fps=10, ego_id=key))
+    catalog = ScenarioCatalog(*manifests)
+    assert len(catalog) == 4
+    assert [entry.ego_id for entry in catalog.search(ego_id=0)] == [0, 0]
+    assert [entry.ego_id for entry in catalog.search(ego_id="0")] == ["0", "0"]
+    assert not list(catalog.search(min_observed_coverage=0.51))
+    assert not list(catalog.search(min_participants=2))
+    with pytest.raises(ValueError, match="Overlapping"):
+        ScenarioCatalog(*manifests, manifests[0])
+    output = catalog.pack(tmp_path / "result.zip", require_lanes=True, min_observed_coverage=0.5)
+    with pytest.raises(FileExistsError):
+        catalog.pack(output)
+    with ZipFile(output) as archive:
+        assert len(archive.namelist()) == 5
+        archive.extractall(tmp_path / "restored")
+    restored = ScenarioCatalog(tmp_path / "restored/manifest.csv")
+    assert [entry.load().ego_id for entry in restored.search()] == [0, 0, "0", "0"]
+    assert len(list(restored.search(recording_id="1"))) == 2
+
+
+def test_catalog_metadata_only_and_reject_unsafe_paths(tmp_path):
+    b = ScenarioBuilder({"AV": actor()}, recording_id="a")
+    manifest = b.export(tmp_path, duration_s=4, fps=10)
+    first = tmp_path / "scene_0.tactics"
+    first.unlink()
+    catalog = ScenarioCatalog(manifest)
+    assert len(list(catalog.search())) == 2
+    with pytest.raises(FileNotFoundError):
+        catalog.pack(tmp_path / "missing.zip")
+    assert not (tmp_path / "missing.zip").exists()
+    with pytest.raises(ValueError, match="No matching"):
+        catalog.pack(tmp_path / "empty.zip", require_lanes=True)
+    assert not (tmp_path / "empty.zip").exists()
+    manifest.write_text(manifest.read_text().replace("scene_0.tactics", "../sample.tactics"))
+    with pytest.raises(ValueError, match="Unsafe"):
+        ScenarioCatalog(manifest)
+
+
+def test_catalog_rejects_stale_data(tmp_path):
+    b = ScenarioBuilder({"AV": actor()}, recording_id="a")
+    manifest = b.export(tmp_path, duration_s=4, fps=10)
+    catalog = ScenarioCatalog(manifest)
+    b.build(start_time_ms=4000, duration_s=4, fps=10).save(tmp_path / "scene_0.tactics")
+    with pytest.raises(ValueError, match="mismatch"):
+        catalog.pack(tmp_path / "stale.zip")
+    assert not (tmp_path / "stale.zip").exists()

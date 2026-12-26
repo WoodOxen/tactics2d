@@ -19,6 +19,24 @@ from .scenario import Scenario, checked_ids
 from .selection import ParticipantFilter, check_id, check_region
 
 
+def _manifest_row(scene, name, size, diagnostics):
+    return {
+        "file": name,
+        "id": scene.id_,
+        "recording_id": scene.metadata["recording_id"],
+        "start_ms": scene.time_range[0],
+        "stop_ms_exclusive": scene.time_range[1],
+        "fps": scene.fps,
+        "frames": scene.num_frames,
+        "participants": scene.num_participants,
+        "ego": json.dumps(scene.ego_id, default=int),
+        "targets": json.dumps(scene.target_ids, default=int),
+        "warnings": json.dumps(diagnostics, ensure_ascii=False),
+        **asdict(summarize(scene)),
+        "sample_bytes": size,
+    }
+
+
 class ScenarioBuilder:
     """Read existing participants and map without modifying them.
 
@@ -187,21 +205,7 @@ class ScenarioBuilder:
             scene = self.build(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
             name = f"scene_{start}.{format}"
             diagnostics = scene.save(root / name)
-            return {
-                "file": name,
-                "id": scene.id_,
-                "recording_id": self.recording_id,
-                "start_ms": scene.time_range[0],
-                "stop_ms_exclusive": scene.time_range[1],
-                "fps": scene.fps,
-                "frames": scene.num_frames,
-                "participants": scene.num_participants,
-                "ego": json.dumps(scene.ego_id, default=int),
-                "targets": json.dumps(scene.target_ids, default=int),
-                "warnings": json.dumps(diagnostics, ensure_ascii=False),
-                **asdict(summarize(scene)),
-                "sample_bytes": (root / name).stat().st_size,
-            }
+            return _manifest_row(scene, name, (root / name).stat().st_size, diagnostics)
 
         def rows(pool):
             pending = deque()

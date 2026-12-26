@@ -99,5 +99,22 @@ print(result.samples_per_second, result.load_p95_ms, result.sample_bytes)
 python docs/tutorial/benchmark_scenario.py "$SAMPLE_ROOT" --workers 1 2 4 --repeat 3
 ```
 
+## 本地检索和分发
+
+`ScenarioCatalog` 先按录制 ID 审计跨清单重叠，再在内存中索引清单行。查询不会解码场景。可按录制 ID、主车 ID、参与者数、原始观测覆盖率和是否有车道筛选。缺少质量字段的旧清单支持基础查询，使用质量条件时会明确报错。
+
+下面的阈值只是调用示例，项目不预设训练准入条件。打包会逐个加载并核对场景，按顺序重命名以避免不同录制文件同名，附上新的清单。解压后可直接用新清单检索。目标须为新文件。
+
+```python
+from tactics2d.scenario import ScenarioCatalog
+
+catalog = ScenarioCatalog("samples/manifest.csv")
+filters = dict(ego_id="AV", min_observed_coverage=0.9, require_lanes=True)
+matches = list(catalog.search(**filters))
+if matches:
+    first = matches[0].load()
+    catalog.pack("selected.zip", **filters)
+```
+
 ::: tactics2d.scenario
     options: {toc_label: 场景制样 API}

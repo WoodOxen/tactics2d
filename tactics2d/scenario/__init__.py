@@ -5,6 +5,7 @@
 
 from .benchmark import ExportBenchmark, benchmark_export
 from .builder import ScenarioBuilder, validate_manifests
+from .catalog import ScenarioCatalog, ScenarioEntry
 from .map_extraction import MapFilter
 from .quality import ScenarioQuality
 from .scenario import Scenario
@@ -15,6 +16,8 @@ __all__ = [
     "ExportBenchmark",
     "benchmark_export",
     "ScenarioQuality",
+    "ScenarioCatalog",
+    "ScenarioEntry",
     "ScenarioBuilder",
     "ParticipantFilter",
     "Region",

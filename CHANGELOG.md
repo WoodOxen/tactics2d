@@ -5,6 +5,8 @@
 
 ### Added
 
+- Search scenario manifests locally and package selected, verified samples in a portable ZIP.
+
 - Include coverage and sample sizes in scenario manifests and benchmark bounded exports.
 
 - Inspect standalone scenarios offline with frame playback, per-actor timelines and

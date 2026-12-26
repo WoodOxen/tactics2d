@@ -136,5 +136,26 @@ takes the parent directory of `map` and `trajectory_sample`.
 python docs/tutorial/benchmark_scenario.py "$SAMPLE_ROOT" --workers 1 2 4 --repeat 3
 ```
 
+## Search and package locally
+
+`ScenarioCatalog` audits overlaps across recordings with the same ID, then indexes CSV rows
+in memory. Searching by recording, typed ego ID, participant count, observed coverage and
+lane presence does not decode scene files. Older manifests support basic searches but
+raise an error for filters requiring unavailable quality counts.
+
+The threshold below is an example. Packing loads and checks matching samples, assigns unique
+filenames and includes a new manifest. Choose a new file. Extract it to query the subset.
+
+```python
+from tactics2d.scenario import ScenarioCatalog
+
+catalog = ScenarioCatalog("samples/manifest.csv")
+filters = dict(ego_id="AV", min_observed_coverage=0.9, require_lanes=True)
+matches = list(catalog.search(**filters))
+if matches:
+    first = matches[0].load()
+    catalog.pack("selected.zip", **filters)
+```
+
 ::: tactics2d.scenario
     options: {toc_label: Scenario API}
