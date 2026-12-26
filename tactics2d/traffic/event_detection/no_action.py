@@ -14,7 +14,7 @@ class NoAction(EventBase):
     """This class defines a detector to check whether the agent has no action for a long time.
 
     Attributes:
-        last_action (Union[int, float, Any]): The last action of the agent.
+        last_pose (Polygon | None): The previous footprint used for comparison.
         cnt_no_action (int): The counter of the no-action time period.
         max_step (int): The maximum tolerant time step for no action. Defaults to 100.
     """
@@ -23,7 +23,8 @@ class NoAction(EventBase):
         """Initialize the attributes in the class.
 
         Args:
-            max_no_action (int, optional): The maximum tolerant time step for no action.
+            max_step (int, optional): Number of consecutive nearly unchanged poses
+                tolerated before the detector triggers. Defaults to 100.
         """
         self.last_pose = None
         self.cnt_no_action = 0
@@ -36,7 +37,8 @@ class NoAction(EventBase):
             agent_pose (Polygon): The current pose of the agent.
 
         Returns:
-            If the no-action counter exceeds the maximum time step, return True; otherwise, return False.
+            `True` when more than `max_step` consecutive updates have an intersection
+            over union above 0.999 with the preceding pose.
         """
         if self.last_pose is None:
             self.last_pose = agent_pose

@@ -18,7 +18,7 @@ from .event_base import EventBase
 class DynamicCollision(EventBase):
     """This class defines a detector to check whether the agent collides into other agents.
 
-    Bodies are tested as oriented boxes through :func:`spatial.boxes_overlap`,
+    Bodies are tested as oriented boxes through `spatial.boxes_overlap()`,
     which is exact for rectangles and needs no polygon construction, so the
     detector is usable in a per-frame loop over raw agent footprints.
     """
@@ -38,9 +38,9 @@ class DynamicCollision(EventBase):
         """Check the agent's footprint against the other agents' footprints.
 
         Args:
-            agent_box: The agent as ``(x, y, yaw, length, width)``. Units are m
-                and rad.
-            other_boxes: Footprints to test against, each laid out the same way.
+            agent_box (Sequence[float]): `(x, y, yaw, length, width)` in metres with yaw
+                in radians.
+            other_boxes (Iterable[Sequence[float]]): Other footprints in the same format.
             margin (float, optional): Shrink factor for this call, overriding
                 the instance default. Defaults to None.
 

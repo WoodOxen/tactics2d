@@ -19,9 +19,9 @@ from ..snapshot import ParticipantElement, SceneSnapshot
 class PygameBackend(DisplayBackend):
     """Pygame display backend.
 
-    Wraps :class:`~tactics2d.display.renderers.RenderManager` with
-    :class:`~tactics2d.display.sensor.BEVCamera`  (and optionally
-    :class:`~tactics2d.display.sensor.SingleLineLidar`) to produce
+    Wraps `RenderManager` with
+    `BEVCamera` (and optionally
+    `SingleLineLidar`) to produce
     either an on-screen window (``render_mode="human"``) or an off-screen
     RGB array (``render_mode="rgb_array"``).
 

@@ -31,8 +31,7 @@ class ControllerBase(ABC):
 
         Args:
             ego_state (State): Current state of the ego vehicle.
-            **kwargs: Additional inputs required by specific controllers
-                (e.g., leading_state, waypoints, wheel_base).
+            **kwargs (dict): Controller inputs such as `leading_state`, `waypoints` or `wheel_base`.
 
         Returns:
             Tuple[float, float]: (steering, acceleration) commands.
@@ -56,7 +55,7 @@ class ControllerBase(ABC):
         this to validate and apply parameter updates.
 
         Args:
-            **kwargs: Parameter names and values to update.
+            **kwargs (dict): Parameter names and values to update.
         """
         for key, value in kwargs.items():
             if hasattr(self, key):
@@ -79,8 +78,8 @@ class ControllerBase(ABC):
             x_right: Right bound of style_id range. Default 1.0.
 
         Returns:
-            interp1d: Linear interpolator with bounds_error=False and
-                fill_value=(y_left, y_right).
+            interpolator (interp1d): Linear function clamped to `y_left` and `y_right`
+                outside the style range.
         """
         return interp1d(
             [x_left, x_right],

@@ -1,16 +1,15 @@
 # Check https://www.mkdocs.org/user-guide/configuration/
 # for more MkDocs configuration details
 
-site_name: Tactics2d
+site_name: Tactics2D
 site_url: https://tactics2d.readthedocs.io/en/latest/
-site_description: The official documentation of Tactics2d.
+site_description: The official documentation of Tactics2D.
 site_author: WoodOxen
 repo_url: https://github.com/WoodOxen/tactics2d
 
 docs_dir: docs
 nav:
   - Home: "index.md"
-  - Release Notes: "release_notes.md"
   - Installation: "installation.md"
   - Dataset Support:
     - "dataset_support/index.md"
@@ -38,15 +37,21 @@ nav:
     - tactics2d.routing: "api/routing.md"
     - tactics2d.search: "api/search.md"
     - tactics2d.traffic: "api/traffic.md"
-  - Tutorial:
-    - browser_frontend: "tutorial/browser_frontend.md"
-    - Graph-based Planning Algorithms: "tutorial/graph_search_demo.ipynb"
-    - Sampling-based Planning Algorithms: "tutorial/sampling_search_demo.ipynb"
-    - Routing Demo on WOMD Map: "tutorial/routing.ipynb"
-    - "Behavior Modeling API: LimSim Implementation": "tutorial/behavior_limsim_demo.ipynb"
-    - "Behavior Modeling API: BITS Implementation": "tutorial/behavior_bits_demo.ipynb"
-    - "Behavior Modeling API: InterSim Implementation": "tutorial/behavior_intersim_demo.ipynb"
-    - "Behavior Modeling API: SMART Implementation": "tutorial/behavior_smart_demo.ipynb"
+  - Tutorials:
+    - Browser preview: "tutorial/browser_frontend.md"
+    - Visualizing datasets: "tutorial/dataset_visualization.ipynb"
+    - Interpolation curves: "tutorial/interpolator_visualization.ipynb"
+    - Graph search: "tutorial/graph_search_demo.ipynb"
+    - Sampling-based planning: "tutorial/sampling_search_demo.ipynb"
+    - Routing on WOMD: "tutorial/routing.ipynb"
+    - Pure pursuit racing: "tutorial/racing_pure_pursuit_demo.ipynb"
+    - Training a parking agent: "tutorial/train_parking_demo.ipynb"
+    - Behavior models:
+      - LimSim: "tutorial/behavior_limsim_demo.ipynb"
+      - BITS: "tutorial/behavior_bits_demo.ipynb"
+      - InterSim: "tutorial/behavior_intersim_demo.ipynb"
+      - SMART: "tutorial/behavior_smart_demo.ipynb"
+  - Release Notes: "release_notes.md"
   - Community: "community.md"
   - Publications: "publication.md"
 
@@ -66,45 +71,26 @@ theme:
       bug: octicons/bug-16
       example: octicons/beaker-16
       quote: octicons/quote-16
-    palette:
-    # Palette toggle for light mode
-    - scheme: default
-      toggle:
-        icon: material/brightness-7
-        name: Switch to dark mode
-    # Palette toggle for dark mode
-    - scheme: slate
-      toggle:
-        icon: material/brightness-4
-        name: Switch to light mode
-    # Palette toggle for light mode
+  palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
       toggle:
-        icon: material/brightness-7
+        icon: material/weather-night
         name: Switch to dark mode
-    # Palette toggle for dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
       toggle:
-        icon: material/brightness-4
+        icon: material/weather-sunny
         name: Switch to light mode
-  font:
-    text: "Roboto Slab"
-    code: "Cousine"
+  font: false
   features:
     - content.action.view
     - content.code.copy
-    - content.code.prettify
-    - navigation.expand
     - navigation.footer
     - navigation.indexes
-    - navigation.integrate
     - navigation.top
-    - navigation.sections
     - search.suggest
     - toc.follow
-    - toc.integrate
 
 hooks:
   - hooks/notebook_pages.py
@@ -124,22 +110,59 @@ plugins:
         - locale: zh
           name: 中文
           build: true
+          nav_translations:
+            Home: 首页
+            Installation: 安装
+            Dataset Support: 数据集
+            tactics2d.behavior: 行为模型 · behavior
+            tactics2d.controller: 控制器 · controller
+            tactics2d.display: 可视化 · display
+            tactics2d.dataset_parser: 数据解析 · dataset_parser
+            tactics2d.envs: 仿真环境 · envs
+            tactics2d.geometry: 几何计算 · geometry
+            tactics2d.interpolator: 插值器 · interpolator
+            tactics2d.map: 地图与车道 · map
+            tactics2d.participant: 交通参与者 · participant
+            tactics2d.physics: 动力学 · physics
+            tactics2d.routing: 路由规划 · routing
+            tactics2d.search: 路径搜索 · search
+            tactics2d.traffic: 交通场景 · traffic
+            Tutorials: 教程
+            Browser preview: 浏览器预览
+            Visualizing datasets: 数据集可视化
+            Interpolation curves: 插值曲线
+            Graph search: 图搜索
+            Sampling-based planning: 采样规划
+            Routing on WOMD: WOMD 路由规划
+            Pure pursuit racing: 纯追踪赛车控制
+            Training a parking agent: 训练泊车智能体
+            Behavior models: 行为模型
+            Release Notes: 更新日志
+            Community: 社区
+            Publications: 论文
+  - autorefs:
+      resolve_closest: true
   - mkdocstrings:
       default_handler: python
       handlers:
         python:
           options:
             show_source: false
-            heading_level: 1
+            heading_level: 2
             show_root_heading: true
+            members_order: [__all__, source]
+            separate_signature: true
             docstring_section_style: list
   - mkdocs-jupyter:
       execute: false
+      ignore_h1_titles: true
+      toc_depth: 2
       include_requirejs: true
       include_source: true
       kernel_name: python3
   - search:
-      lang: en
+      lang: [en, zh]
+      separator: '[\s\-、。，．？！；：]+'
 
 markdown_extensions:
   - abbr

@@ -17,7 +17,8 @@ class ScenarioStatus(IntEnum):
     3. `TIME_EXCEEDED`: The scenario is not completed within the time limit.
     4. `OUT_BOUND`: The ego vehicle is out of the boundary of the map.
     5. `NO_ACTION`: The ego vehicle does not take any action for a given time period.
-    6. `FAILED`: The scenario is failed. The reasons for the failure are various and should be specified by [TrafficStatus](#tactics2d.traffic.TrafficStatus) or user defined status.
+    6. `FAILED`: Use [TrafficStatus][tactics2d.traffic.TrafficStatus] or a custom status
+        to specify why the scenario failed.
     """
 
     NORMAL = 1

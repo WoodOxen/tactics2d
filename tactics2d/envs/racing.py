@@ -30,39 +30,32 @@ MIN_ACCEL = -4.0
 
 
 class RacingEnv(gym.Env):
-    """This class provides an environment to train a racing car to drive on a racing track.
+    """Drive a vehicle around a generated racing track.
 
     ## Observation
 
-    `RacingEnv` provides a top-down semantic segmentation image of agent and its surrounding. The observation is represented as an np.ndarray.
+    Each bird's-eye image is a `(200, 200, 3)` array. The first return value
+    of `reset()` is the image itself. The first return value of `step()` is a
+    list containing that sensor's latest image.
 
     ## Action
 
-    `RacingEnv` accepts either a continuous or a discrete action command for the agent vehicle.
-
-    - The continuous action is a 2D numpy array with the shape of (2,) representing the steering angle and the acceleration.
-    - The discrete action is an integer range in [0, 142] that points to a 2D numpy array with the shape of (2,) representing the steering angle and the acceleration. The steering ranges in [-0.5, 0.5, 0.1]. The acceleration ranges in [-2.0, 4.0, 0.5].
-
-    The first element of the action tuple is the steering angle, which should be in the range of [-0.5, 0.5]. Its unit is radian. The second element of the action tuple is the acceleration, which should be in the range of [-2.0, 4.0]. Its unit is m/s$^2$.
+    A continuous action contains steering in radians (−0.5 to 0.5) and
+    acceleration in m/s² (−4 to 2). Discrete indices 0 through 142 select
+    from 11 steering angles spaced by 0.1 radians and 13 acceleration values
+    spaced by 0.5 m/s².
 
     ## Status and Reward
 
-    The environment provides a reward for each step. The status check and reward is calculated based on the following rules:
+    The car completes the track by visiting all its tiles. The completion
+    reward is `100 * (1 - 0.1 * steps / total_tiles)`. Exceeding the step
+    limit costs 1. Leaving the track sets `TrafficStatus.OFF_LANE` and
+    truncates the episode with a reward of −5. During normal driving the reward is
+    `0.1 * (visited_tiles - steps)`.
 
-    1. Check time exceed: If the time step exceeds the maximum time step (100000 steps), the scenario status will be set to `TIME_EXCEEDED` and a negative reward -1 will be given.
-    2. Check no action: If the agent vehicle does not move for over 100 steps, the scenario status will be set to `NO_ACTION` and a negative reward -1 will be given.
-    3. Check out bound: If the agent vehicle goes out of the boundary of the map, the scenario status will be set to `OUT_BOUND` and a negative reward -5 will be given.
-    4. Check off road: If the agent vehicle drives off the road, the scenario status will be set to `OFF_ROAD` and a negative reward -5 will be given.
-    5. Check arrived: If the agent vehicle arrives at the destination, the scenario status will be set to `ARRIVED` and a positive reward 10 will be given.
-    6. Otherwise,
-
-    If the agent has successfully completed the scenario, the environment will set the terminated flag to True. If the scenario status goes abnormal or the traffic status goes abnormal, the environment will set the truncated flag to True.
-
-    The status information is returned as a dictionary with the following keys:
-
-    - `state`: The current state of the agent vehicle.
-    - `traffic_status`: The status of the traffic scenario.
-    - `scenario_status`: The status of the scenario.
+    A successful episode sets `terminated`. An abnormal status sets
+    `truncated`. Read `state`, `traffic_status` and `scenario_status` from
+    the info dictionary.
     """
 
     _metadata = {"render_modes": ["human", "rgb_array", "browser", "matplotlib", "none"]}
@@ -161,7 +154,7 @@ class RacingEnv(gym.Env):
             InvalidAction: If the action is not in the action space.
 
         Returns:
-            observation (np.array): The BEV image observation of the environment.
+            observation (list[np.ndarray]): A one-element list containing the bird's-eye image.
             reward (float): The reward of the environment.
             terminated (bool): Whether the scenario is terminated. If the agent has completed the scenario, the scenario is terminated.
             truncated (bool): Whether the scenario is truncated. If the scenario status goes abnormal or the traffic status goes abnormal, the scenario is truncated.
@@ -352,10 +345,9 @@ class RacingEnv(gym.Env):
                 ):
                     break
 
-            # assume that all the tiles between the last visited tile and the current visiting tile are visited
-            # mark all the tiles that the agent has touched as visiting
-            tile_to_check_id = list(self.map_.lanes[tile_last_visited].successors)[0]
-            if len(tiles_visiting) > 0:
+            if tiles_visiting:
+                # Starting at the successor would credit a full lap while still on this tile.
+                tile_to_check_id = tile_last_visited
                 while tile_to_check_id not in tiles_visiting:
                     tile_to_check = self.map_.lanes[tile_to_check_id]
                     self.tile_visited[tile_to_check_id] = True
@@ -421,10 +413,8 @@ class RacingEnv(gym.Env):
                 traffic_status = ScenarioStatus.OUT_BOUND
                 return scenario_status, traffic_status
 
-            is_off_road = self.status_checklist["off_road"].update(agent_pose)
-            if is_off_road:
-                traffic_status = TrafficStatus.OFF_ROAD
-                return scenario_status, traffic_status
+            if self.status_checklist["off_road"].update(agent_pose):
+                return ScenarioStatus.FAILED, TrafficStatus.OFF_LANE
 
             # regard the scenario as accomplished if all the tiles are visited
             if all(self.tile_visited.values()):

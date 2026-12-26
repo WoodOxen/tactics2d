@@ -146,13 +146,9 @@ def sample_uniformly(
         n_samples: Number of output points. Values below 2 are raised to 2.
 
     Returns:
-        A tuple ``(positions, headings, right_normals)``:
-
-        - **positions**: sampled points with shape ``(n_samples, 2)``.
-        - **headings**: tangent heading angles in radians with shape
-          ``(n_samples,)``.
-        - **right_normals**: unit right-normal vectors with shape
-          ``(n_samples, 2)``.
+        positions (np.ndarray): Sampled points with shape `(n_samples, 2)`.
+        headings (np.ndarray): Tangent angles in radians with shape `(n_samples,)`.
+        right_normals (np.ndarray): Unit right normals with shape `(n_samples, 2)`.
 
     Raises:
         ValueError: If ``pts`` does not have shape ``(N, 2)`` or contains
@@ -224,12 +220,9 @@ def curvature_stats(pts: np.ndarray) -> dict[str, float]:
         pts: Input polyline points with shape ``(N, 2)``.
 
     Returns:
-        Dictionary with keys:
-
-        - ``"max_abs_curvature"``: maximum absolute curvature in
-          radians/metre.
-        - ``"max_abs_curvature_rate"``: maximum absolute rate of change of
-          curvature in radians/metre².
+        stats (dict[str, float]): Maximum absolute curvature in rad/m
+            (`max_abs_curvature`) and maximum absolute curvature change per
+            metre in rad/m² (`max_abs_curvature_rate`).
     """
     pts = np.asarray(pts, dtype=float)
 

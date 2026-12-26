@@ -1,24 +1,19 @@
 .show-code-button {
   display: block;
   width: 100%;
-  padding: 2px 0;
-  font-size: 0.7rem; /* ~14px */
-  background-color: #f9fafb;
-  border: none;
-  color: #374151;
+  margin: .25rem 0;
+  padding: .28rem .6rem;
+  font: inherit;
+  font-size: .72rem;
+  text-align: start;
+  color: var(--md-typeset-a-color);
+  background: var(--doc-example);
+  border: 1px solid var(--doc-rule);
+  border-radius: .25rem;
   cursor: pointer;
-  text-align: left;
-  font-family: inherit;
-  transition: background-color 0.2s ease;
 }
 
-/* Responsive font size for smaller screens */
-@media screen and (max-width: 768px) {
-  .show-code-button {
-    font-size: 0.8125rem; /* ~13px */
-  }
-}
-
-.show-code-button:hover {
-  background-color: #f3f4f6;
+.show-code-button:hover,
+.show-code-button:focus-visible {
+  background: var(--doc-active);
 }

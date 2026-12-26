@@ -13,7 +13,8 @@ class ReedsSheppPath:
     """This class implements a Reeds-Shepp path.
 
     Attributes:
-        segments
+        segments (np.ndarray): Unsigned segment lengths in units of the turning radius.
+        signs (np.ndarray): Travel direction of each segment, positive for forward motion.
     """
 
     def __init__(
@@ -572,6 +573,7 @@ class ReedsShepp:
             start_heading (float): The start heading of the curve.
             end_point (np.ndarray): The end point of the curve. The shape is (2,).
             end_heading (float): The end heading of the curve.
+            step_size (float, optional): Sampling step in metres. Defaults to 0.01.
 
         Returns:
             shortest_path (ReedsSheppPath): The shortest Reeds-Shepp curve connecting two points.

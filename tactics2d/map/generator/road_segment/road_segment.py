@@ -35,7 +35,7 @@ class RoadSegment(ABC):
             id_offset: First element id assigned by the generator. Pass the
                 previous result's ``id_counter`` to chain calls without id
                 collisions.
-            **kwargs: Per-call overrides such as lane counts or speed limits;
+            **kwargs (object): Per-call overrides such as lane counts or speed limits;
                 each subclass documents which keys are accepted.
 
         Returns:

@@ -128,8 +128,8 @@ class AccelerationController(ControllerBase):
 
         Args:
             ego_state (State): The current state of the vehicle.
-            **kwargs: Additional inputs. May include:
-                front_state (State): State of the leading vehicle for adaptive cruise control.
+            **kwargs (dict): Pass the leading vehicle's `State` as `front_state` for adaptive
+                cruise control.
 
         Returns:
             steer (float): The steering command for the ego vehicle. It is always zero for the acceleration controller.

@@ -1,20 +1,10 @@
 # Copyright (C) 2026, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Unified display backend module.
+"""Render scene snapshots through a common `DisplayBackend` interface.
 
-Provides a common :class:`DisplayBackend` interface and concrete
-implementations (pygame, browser, matplotlib, null) so that all
-``tactics2d.envs`` environments share a single rendering pipeline.
-
-Typical usage::
-
-    from tactics2d.display import create_display_backend
-
-    backend = create_display_backend("rgb_array", window_size=(800, 600))
-    snapshot = SceneSnapshot(...)
-    rgb = backend.render(snapshot)   # (H, W, 3) numpy array
-    backend.close()
+Call `reset()` before rendering the first frame of a scene. Pass each
+`SceneSnapshot` to `render()`, then release the backend with `close()`.
 """
 
 from .backend import DisplayBackend, NullBackend

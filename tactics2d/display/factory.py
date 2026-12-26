@@ -11,7 +11,7 @@ from .backend import DisplayBackend, NullBackend
 
 
 def create_display_backend(render_mode: str, **kwargs: Any) -> DisplayBackend:
-    """Create a :class:`DisplayBackend` from a render mode string.
+    """Create a `DisplayBackend` from a render mode string.
 
     Args:
         render_mode: One of ``"human"``, ``"pygame"``, ``"rgb_array"``,
@@ -20,7 +20,7 @@ def create_display_backend(render_mode: str, **kwargs: Any) -> DisplayBackend:
             constructor (e.g. ``host``, ``port``, ``window_size``, ``fps``).
 
     Returns:
-        A :class:`DisplayBackend` instance.
+        A `DisplayBackend` instance.
 
     Raises:
         ValueError: If ``render_mode`` is not recognised.

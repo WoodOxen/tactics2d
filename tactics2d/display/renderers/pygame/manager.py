@@ -28,9 +28,9 @@ class LayoutStyle(Enum):
 class RenderManager:
     """Manage pygame rendering for one or more (sensor, renderer) pairs.
 
-    Sensors  (:class:`~tactics2d.display.sensor.sensor_base.SensorBase`)
+    Sensors (`SensorBase`)
     perform pure computation and produce *geometry_data* dicts.  A
-    :class:`PygameRenderer` is created automatically for each sensor
+    `PygameRenderer` is created automatically for each sensor
     and draws the *geometry_data* onto a ``pygame.Surface``.
     """
 

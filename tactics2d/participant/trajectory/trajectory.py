@@ -156,7 +156,7 @@ class Trajectory:
                 must equal the corresponding state's ``frame`` value.
 
         Raises:
-            ValueError: If a value is not a :class:`State` or its frame does
+            ValueError: If a value is not a `State` or its frame does
                 not match the mapping key.
         """
 

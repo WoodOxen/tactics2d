@@ -48,8 +48,8 @@ class DStar:
                 open set size, g and rhs values, etc. Useful for visualization and debugging.
 
         Returns:
-            np.ndarray or None: The optimal path from start to target, expressed by global
-                coordinates, or None if no path exists.
+            path (Optional[np.ndarray]): World coordinates of the path in an `(N, 2)`
+                array, or `None` if no path was found.
 
         Raises:
             ValueError: If start or target coordinates are outside the boundary.

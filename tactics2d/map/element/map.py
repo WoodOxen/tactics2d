@@ -43,18 +43,18 @@ class MapElement(enum.Enum):
 
 
 class Map:
-    """This class implements a map to manage the road elements. The elements in the map include nodes, lanes, areas, roadlines, and regulations. The map is used to store the road elements and provide the interface to access the elements. Every element in the map should have a unique id.
+    """Store road elements by ID and query their geometry.
 
     Attributes:
         name (str): The name of the map. Defaults to None.
         scenario_type (str): The scenario type of the map. Defaults to None.
         country (str): The country that the map is located in. Defaults to None.
-        ids (set): The identifier of the elements in the map. All elements in the map should have a unique id. A conflict in ids will raise a KeyError.
-        nodes (dict): The nodes in the map. Defaults to an empty dictionary. This attribute needs to be set manually by trigger the [add_node](#tactics2d.map.element.Map.add_node) method.
-        lanes (dict): The lanes in the map. Defaults to an empty dictionary. This attribute needs to be set manually by trigger the [add_lane](#tactics2d.map.element.Map.add_lane) method.
-        areas (dict): The areas in the map. Defaults to an empty dictionary. This attribute needs to be set manually by trigger the [add_area](#tactics2d.map.element.Map.add_area) method.
-        roadlines (dict): The roadlines in the map. Defaults to an empty dictionary. This attribute needs to be set manually by trigger the [add_roadline](#tactics2d.map.element.Map.add_roadline) method.
-        regulations (dict): The regulations in the map. Defaults to an empty dictionary. This attribute needs to be set manually by trigger the [add_regulatory](#tactics2d.map.element.Map.add_regulatory) method.
+        ids (dict): Element types keyed by ID. Different element types cannot share an ID.
+        nodes (dict): Nodes registered with [add_node][tactics2d.map.element.Map.add_node].
+        lanes (dict): Lanes registered with [add_lane][tactics2d.map.element.Map.add_lane].
+        areas (dict): Areas registered with [add_area][tactics2d.map.element.Map.add_area].
+        roadlines (dict): Road lines registered with [add_roadline][tactics2d.map.element.Map.add_roadline].
+        regulations (dict): Regulations registered with [add_regulatory][tactics2d.map.element.Map.add_regulatory].
         boundary (tuple): The boundary of the map expressed in the form of (min_x, max_x, min_y, max_y). This attribute is **read-only**.
     """
 
@@ -252,14 +252,14 @@ class Map:
         return self._spatial_index is not None
 
     def query_point(self, point, buffer=1.0):
-        """Query elements near a point within given buffer distance.
+        """Find spatial index candidates around a point.
 
         Args:
-            point: Tuple (x, y) or shapely Point
-            buffer: Buffer distance in meters
+            point (tuple[float, float] | Point): Map coordinates `(x, y)` in metres.
+            buffer (float): Buffer radius in metres.
 
         Returns:
-            List of element IDs near the point
+            element_ids (list[str | int]): IDs whose bounds intersect the buffer's bounding box.
         """
         if not self._ensure_spatial_index():
             return []
@@ -269,13 +269,13 @@ class Map:
         return [self._spatial_ids[i] for i in indices]
 
     def query_bbox(self, bbox):
-        """Query elements within a bounding box.
+        """Find spatial index candidates in a bounding box.
 
         Args:
-            bbox: Tuple (min_x, max_x, min_y, max_y)
+            bbox (tuple[float, float, float, float]): `(min_x, max_x, min_y, max_y)` in metres.
 
         Returns:
-            List of element IDs within the bounding box
+            element_ids (list[str | int]): IDs whose bounds intersect the query box.
         """
         if not self._ensure_spatial_index():
             return []
@@ -683,8 +683,11 @@ class Map:
         """Return the speed limit of a lane.
 
         Args:
-            lane_id (str): The id of the lane.
-            default: The value returned when the lane has no speed limit.
+            lane_id (str): Lane identifier.
+            default (float, optional): Fallback if the lane or its speed limit is missing.
+
+        Returns:
+            speed_limit (Optional[float]): Speed limit in m/s or the supplied fallback.
         """
 
         lane = self.lanes.get(lane_id)

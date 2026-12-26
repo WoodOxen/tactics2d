@@ -43,12 +43,12 @@ class GISParser:
         """Read line features, assigning IDs in file, feature, and part order.
 
         Args:
-            file_path (str): The absolute path of a `.shp` file or a list of `.shp` files.
+            file_path (str | list[str]): Path to a `.shp` file or a list of such paths.
             projector (Proj, optional): Retained for compatibility. Only the conversion
                 from feet to metres is applied.
 
         Returns:
-            Map: Roadlines from LineString and MultiLineString features.
+            map_ (Map): Roadlines from LineString and MultiLineString features.
         """
         self.projector = projector
         paths = [file_path] if isinstance(file_path, str) else file_path

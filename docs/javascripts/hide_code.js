@@ -1,5 +1,6 @@
 function insertHideButtons() {
   const cells = document.querySelectorAll(".celltag_hide_input[id]");
+  const chinese = document.documentElement.lang === "zh";
 
   cells.forEach((cell) => {
     if (cell.classList.contains("button-inserted")) return;
@@ -8,25 +9,21 @@ function insertHideButtons() {
     const inputArea = inputWrapper?.querySelector(".jp-InputArea.jp-Cell-inputArea");
 
     if (inputWrapper && inputArea) {
-      inputArea.style.display = "none";
-
-      const buttonWrapper = document.createElement("div");
-      buttonWrapper.style.width = "100%";
-      buttonWrapper.style.textAlign = "center";
-      buttonWrapper.style.margin = "4px 0";
-
       const button = document.createElement("button");
-      button.innerText = "  ▶  Show Code";
+      button.type = "button";
       button.className = "show-code-button";
 
-      button.onclick = () => {
-        const isHidden = inputArea.style.display === "none";
-        inputArea.style.display = isHidden ? "" : "none";
-        button.innerText = isHidden ? "  ▼  Hide Code" : "  ▶  Show Code";
-      };
+      function setExpanded(expanded) {
+        inputArea.style.display = expanded ? "" : "none";
+        button.setAttribute("aria-expanded", String(expanded));
+        button.textContent = expanded
+          ? (chinese ? "▼ 收起代码" : "▼ Hide code")
+          : (chinese ? "▶ 展开代码" : "▶ Show code");
+      }
 
-      buttonWrapper.appendChild(button);
-      inputWrapper.parentNode.insertBefore(buttonWrapper, inputWrapper);
+      setExpanded(false);
+      button.onclick = () => setExpanded(inputArea.style.display === "none");
+      inputWrapper.before(button);
 
       cell.classList.add("button-inserted");
     }

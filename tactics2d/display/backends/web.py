@@ -21,7 +21,7 @@ LOGGER = logging.getLogger(__name__)
 class BrowserBackend(DisplayBackend):
     """Browser display backend.
 
-    Sends :class:`SceneSnapshot` data to a running browser frontend server
+    Sends `SceneSnapshot` data to a running browser frontend server
     via HTTP.  If the server is not running and ``auto_start_server`` is
     ``True``, it will be started automatically in a background process.
 

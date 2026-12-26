@@ -75,10 +75,9 @@ class RRTStar(RRT):
                 and debugging.
 
         Returns:
-            tuple: A tuple containing:
-                - path (list): A sequence of waypoints from start to target.
-                  Empty list if no path is found.
-                - tree (list): The search tree as a list of nodes (x, y, parent_index, cost).
+            path (list): Waypoints to the last node added. Check the endpoint against the
+                target if the search exhausted its iteration budget.
+            tree (list): Search tree of `(x, y, parent_index, cost)` nodes.
         """
         # Convert ArrayLike inputs to numpy arrays for type safety
         start_arr = np.asarray(start)
