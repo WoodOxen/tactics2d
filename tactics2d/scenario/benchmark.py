@@ -1,0 +1,93 @@
+# Copyright (C) 2026, Tactics2D Authors. Released under the GNU GPLv3.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Measure complete offline exports and sequential sample loading on local storage."""
+
+import csv
+from dataclasses import dataclass
+from math import ceil
+from statistics import median
+from tempfile import TemporaryDirectory
+from time import perf_counter
+
+from .builder import validate_manifests
+from .scenario import Scenario
+
+
+@dataclass(frozen=True)
+class ExportBenchmark:
+    """One export run. Sample bytes exclude the CSV. Latencies are in milliseconds."""
+
+    recording_id: str
+    format: str
+    workers: int
+    duration_s: float
+    fps: float
+    samples: int
+    sample_bytes: int
+    export_seconds: float
+    read_seconds: float
+    load_p50_ms: float
+    load_p95_ms: float
+    empty_frames: int
+    interpolated_only_frames: int
+
+    @property
+    def samples_per_second(self):
+        """Wall-clock throughput including construction, validation, saving and indexing."""
+        return self.samples / self.export_seconds
+
+
+def benchmark_export(
+    builder, *, duration_s, fps, format="tactics", workers=1, directory=None, **options
+):
+    """Export to a fresh temporary folder, audit, load once and clean up even on failure.
+
+    Pass an initialized ScenarioBuilder. Source parsing is excluded. The optional directory
+    selects the storage volume, and limit bounds the number of windows via builder.export.
+    Each load includes validation and may benefit from OS caches. Read time is the sum of
+    individual load calls. P95 uses nearest rank. No device synchronization or cache flushing
+    is performed. Raises ValueError for inconsistent sample identities or timing.
+    """
+    with TemporaryDirectory(dir=directory, prefix="tactics2d-") as tmp:
+        start = perf_counter()
+        manifest = builder.export(
+            tmp, duration_s=duration_s, fps=fps, format=format, workers=workers, **options
+        )
+        elapsed = perf_counter() - start
+        count = validate_manifests(manifest)
+        latencies = []
+        total = empty = derived = 0
+        with manifest.open(encoding="utf-8", newline="") as stream:
+            for row in csv.DictReader(stream):
+                path = manifest.parent / row["file"]
+                total += path.stat().st_size
+                start = perf_counter()
+                scene = Scenario.load(path)
+                latencies.append(perf_counter() - start)
+                if (
+                    scene.id_ != row["id"]
+                    or scene.time_range != (int(row["start_ms"]), int(row["stop_ms_exclusive"]))
+                    or scene.num_frames != int(row["frames"])
+                    or scene.num_participants != int(row["participants"])
+                ):
+                    raise ValueError(f"Manifest mismatch for {path.name}")
+                empty += int(row["empty_frames"])
+                derived += int(row["interpolated_only_frames"])
+                del scene
+        latencies.sort()
+        return ExportBenchmark(
+            recording_id=builder.recording_id,
+            format=format,
+            workers=workers,
+            duration_s=float(duration_s),
+            fps=float(fps),
+            samples=count,
+            sample_bytes=total,
+            export_seconds=elapsed,
+            read_seconds=sum(latencies),
+            load_p50_ms=median(latencies) * 1000,
+            load_p95_ms=latencies[ceil(count * 0.95) - 1] * 1000,
+            empty_frames=empty,
+            interpolated_only_frames=derived,
+        )

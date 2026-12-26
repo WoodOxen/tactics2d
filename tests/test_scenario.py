@@ -473,3 +473,35 @@ def test_offline_inspection_escapes_labels_and_preserves_gaps(tmp_path):
     assert payload["quality"]["empty_frames"] == 1
     with pytest.raises(ValueError, match="html"):
         s.inspect_html(tmp_path / "inspection.pt")
+
+
+def test_export_metrics_and_limit(tmp_path):
+    b = ScenarioBuilder({"AV": actor()}, recording_id="metrics")
+    manifest = b.export(tmp_path, duration_s=4, fps=10, limit=1, workers=2, ego_id="AV")
+    with manifest.open() as stream:
+        (row,) = csv.DictReader(stream)
+    assert row["observed_frames"] == row["interpolated_only_frames"] == "20"
+    assert row["empty_frames"] == "0"
+    assert row["ego_observed_frames"] == "20"
+    assert row["states"] == "40" and row["interpolated_states"] == "20"
+    assert row["complete_tracks"] == "1" and row["lanes"] == ""
+    assert int(row["sample_bytes"]) == (tmp_path / row["file"]).stat().st_size
+    for limit in (False, 0, -1):
+        with pytest.raises(ValueError, match="limit"):
+            b.export(tmp_path / "bad", duration_s=4, fps=10, limit=limit)
+
+
+def test_benchmark_cleans_up_and_verifies_loads(tmp_path):
+    from tactics2d.scenario import benchmark_export
+
+    b = ScenarioBuilder({"AV": actor()}, recording_id="A")
+    keep = tmp_path / "keep"
+    keep.touch()
+    result = benchmark_export(b, directory=tmp_path, duration_s=4, fps=10, workers=2)
+    assert result.samples == 2 and result.sample_bytes > 0
+    assert 0 <= result.load_p50_ms <= result.load_p95_ms
+    assert result.interpolated_only_frames == 40 and result.empty_frames == 0
+    assert result.samples_per_second > 0 and result.read_seconds > 0
+    with pytest.raises(ValueError, match="Required"):
+        benchmark_export(b, directory=tmp_path, duration_s=4, fps=10, ego_id="missing")
+    assert list(tmp_path.iterdir()) == [keep]

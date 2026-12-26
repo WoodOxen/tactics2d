@@ -81,5 +81,23 @@ scene.inspect_html("inspection.html")
 - `interpolation_fraction` 以全部参与者状态为分母。`complete_tracks` 统计覆盖所有网格时刻的参与者，包含插值。
 - 无地图时车道数为 `None`。越界统计使用地图外包矩形，不能据此判断车辆是否在车道内。
 
+## 批量制样与性能测试
+
+`builder.export(..., limit=100)` 最多生成前 100 个完整窗口，省略上限时处理整份录制。新清单在原有列之后附加质量计数和 `sample_bytes`，不改变样本文件格式。以下示例在临时目录制样，按清单逐个读回，核对场景标识、时间范围、帧数和人数，结束或异常时清理自己的临时文件。
+
+```python
+from tactics2d.scenario import benchmark_export
+
+result = benchmark_export(builder, duration_s=4, fps=10, workers=1, limit=100)
+print(result.samples_per_second, result.load_p95_ms, result.sample_bytes)
+```
+
+导出计时包含构建、校验、保存和清单写入，不含原始解析。读回为顺序加载，可能命中系统缓存。P95 取排序后第 ⌈0.95 × N⌉ 项。字节数不含清单。线程数应在目标设备上实测。
+[highD 基准脚本](../tutorial/benchmark_scenario.py) 接受含 `map` 与 `trajectory_sample` 的父目录。
+
+```bash
+python docs/tutorial/benchmark_scenario.py "$SAMPLE_ROOT" --workers 1 2 4 --repeat 3
+```
+
 ::: tactics2d.scenario
     options: {toc_label: 场景制样 API}

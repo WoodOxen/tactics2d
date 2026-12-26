@@ -8,10 +8,12 @@ import json
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from dataclasses import asdict
 from fractions import Fraction
 from pathlib import Path
 
 from .map_extraction import MapFilter
+from .quality import summarize
 from .sampling import _integer, grid, milliseconds, resample
 from .scenario import Scenario, checked_ids
 from .selection import ParticipantFilter, check_id, check_region
@@ -157,14 +159,21 @@ class ScenarioBuilder:
         start_time_ms=None,
         format="tactics",
         workers=1,
+        limit=None,
         **options,
     ):
         """Export independent samples to a new or empty folder and return the CSV manifest path.
 
         Files are ordered by source time even with multiple workers. At most workers
-        builds run at once. Exceptions abort the batch and leave no final manifest.
+        builds run at once. A positive integer limit selects the first N windows.
+        Quality columns distinguish observed, interpolated-only and empty grid times.
+        Exceptions abort the batch and leave no final manifest.
         """
         starts = self._starts(duration_s, fps, stride_s, start_time_ms)
+        if limit is not None:
+            if _integer(limit, "limit") <= 0:
+                raise ValueError("limit must be positive")
+            starts = starts[:limit]
         if not starts:
             raise ValueError("No complete windows")
         if format not in {"tactics", "pt"} or _integer(workers, "workers") <= 0:
@@ -178,48 +187,43 @@ class ScenarioBuilder:
             scene = self.build(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
             name = f"scene_{start}.{format}"
             diagnostics = scene.save(root / name)
-            return (
-                name,
-                scene.id_,
-                self.recording_id,
-                *scene.time_range,
-                scene.fps,
-                scene.num_frames,
-                scene.num_participants,
-                json.dumps(scene.ego_id, default=int),
-                json.dumps(scene.target_ids, default=int),
-                json.dumps(diagnostics, ensure_ascii=False),
-            )
+            return {
+                "file": name,
+                "id": scene.id_,
+                "recording_id": self.recording_id,
+                "start_ms": scene.time_range[0],
+                "stop_ms_exclusive": scene.time_range[1],
+                "fps": scene.fps,
+                "frames": scene.num_frames,
+                "participants": scene.num_participants,
+                "ego": json.dumps(scene.ego_id, default=int),
+                "targets": json.dumps(scene.target_ids, default=int),
+                "warnings": json.dumps(diagnostics, ensure_ascii=False),
+                **asdict(summarize(scene)),
+                "sample_bytes": (root / name).stat().st_size,
+            }
 
-        pending = deque()
+        def rows(pool):
+            pending = deque()
+            for start in starts:
+                pending.append(pool.submit(write, start))
+                if len(pending) >= workers:
+                    yield pending.popleft().result()
+            for future in pending:
+                yield future.result()
+
         manifest = root / "manifest.csv"
         tmp = root / "manifest.csv.partial"
         with (
             tmp.open("x", newline="", encoding="utf-8") as stream,
             ThreadPoolExecutor(workers) as pool,
         ):
-            writer = csv.writer(stream)
-            writer.writerow(
-                [
-                    "file",
-                    "id",
-                    "recording_id",
-                    "start_ms",
-                    "stop_ms_exclusive",
-                    "fps",
-                    "frames",
-                    "participants",
-                    "ego",
-                    "targets",
-                    "warnings",
-                ]
-            )
-            for start in starts:
-                pending.append(pool.submit(write, start))
-                if len(pending) >= workers:
-                    writer.writerow(pending.popleft().result())
-            for future in pending:
-                writer.writerow(future.result())
+            ordered = rows(pool)
+            first = next(ordered)
+            writer = csv.DictWriter(stream, fieldnames=list(first))
+            writer.writeheader()
+            writer.writerow(first)
+            writer.writerows(ordered)
         tmp.rename(manifest)
         return manifest
 

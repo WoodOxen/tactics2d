@@ -113,5 +113,28 @@ state without a builder interpolation flag. Upstream interpolation is not identi
 Interpolation fraction counts actor-state pairs. A complete track may contain interpolation.
 Map bounds are an axis-aligned extent, independent of lane membership.
 
+## Batch metrics and storage benchmark
+
+Use `builder.export(..., limit=100)` for the first 100 complete windows or omit the
+limit for the whole recording. Manifests append quality counts and `sample_bytes`.
+The benchmark creates a temporary batch, checks manifest intervals, reloads every file
+and verifies its identity, timing and counts. It cleans up on success or failure.
+
+```python
+from tactics2d.scenario import benchmark_export
+
+result = benchmark_export(builder, duration_s=4, fps=10, workers=1, limit=100)
+print(result.samples_per_second, result.load_p95_ms, result.sample_bytes)
+```
+
+Export timing includes building, validation, saving and indexing after parsing.
+Sequential load times include validation and may benefit from filesystem caches.
+P95 uses nearest rank. Sample bytes exclude the manifest. The [highD benchmark](../tutorial/benchmark_scenario.py)
+takes the parent directory of `map` and `trajectory_sample`.
+
+```bash
+python docs/tutorial/benchmark_scenario.py "$SAMPLE_ROOT" --workers 1 2 4 --repeat 3
+```
+
 ::: tactics2d.scenario
     options: {toc_label: Scenario API}

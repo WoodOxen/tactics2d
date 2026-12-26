@@ -5,6 +5,8 @@
 
 ### Added
 
+- Include coverage and sample sizes in scenario manifests and benchmark bounded exports.
+
 - Inspect standalone scenarios offline with frame playback, per-actor timelines and
   separate measures of original observations, interpolation and gaps.
 
