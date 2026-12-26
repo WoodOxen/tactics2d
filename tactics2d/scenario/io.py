@@ -34,6 +34,7 @@ _FEATURES = {
     cls.__name__: cls
     for cls in (Lane, Junction, Node, Area, RoadLine, Regulatory, RegulatoryMember)
 }
+_OBSERVATION_FIELDS = ("length", "width", "height", "confidence")
 _STATE_FIELDS = (
     "frame",
     "x",
@@ -121,9 +122,14 @@ def _participant(actor):
         for k, v in vars(actor).items()
         if not k.startswith("_") and k not in {"physics_model", "trajectory", "verify"}
     }
-    states = [
-        [getattr(s, k) for k in _STATE_FIELDS] for s in actor.trajectory.history_states.values()
-    ]
+    states = []
+    for state in actor.trajectory.history_states.values():
+        row = [getattr(state, k) for k in _STATE_FIELDS]
+        # Observed boxes (e.g. nuPlan) can vary independently of the actor template.
+        measured = {k: getattr(state, k) for k in _OBSERVATION_FIELDS if hasattr(state, k)}
+        if measured:
+            row.append(measured)
+        states.append(row)
     return [type(actor).__name__, attributes, states, actor.trajectory.stable_freq]
 
 
@@ -137,13 +143,21 @@ def _restore(record, fps):
         setattr(actor, key, value)
     traj = Trajectory(actor.id_, fps, stable)
     for row in states:
+        measured = {}
+        if len(row) == len(_STATE_FIELDS) + 1:
+            row, measured = row[:-1], row[-1]
+            if not isinstance(measured, dict) or measured.keys() - set(_OBSERVATION_FIELDS):
+                raise ValueError(f"Invalid observation fields for {actor.id_!r}")
         if (
             len(row) != len(_STATE_FIELDS)
             or type(row[0]) is not int
             or (traj.frames and row[0] <= traj.last_frame)
         ):
             raise ValueError(f"Invalid or unordered trajectory for {actor.id_!r}")
-        traj.add_state(State(*row))
+        state = State(*row)
+        for key, value in measured.items():
+            setattr(state, key, value)
+        traj.add_state(state)
     actor.trajectory = traj
     return actor
 

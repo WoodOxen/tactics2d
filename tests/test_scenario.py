@@ -150,12 +150,19 @@ def test_standalone_roundtrip_and_ids(tmp_path, suffix):
     )
     scene.add_group("all", keys)
     scene.ego.tracks_to_predict = True
+    observation = scene.ego.get_state(0)
+    observation.length, observation.width, observation.height = 4.5, 1.8, 1.6
+    observation.confidence = None
     path = tmp_path / ("one" + suffix)
     scene.save(path)
     assert list(tmp_path.iterdir()) == [path]
     result = Scenario.load(path)
     assert list(result.participants) == keys
     assert result.ego.id_ == "AV" and result.ego.tracks_to_predict
+    observed = result.ego.get_state(0)
+    assert (observed.length, observed.width, observed.height) == (4.5, 1.8, 1.6)
+    assert observed.confidence is None
+    assert not hasattr(result.ego.get_state(100), "confidence")
     assert [p.id_ for p in result.targets] == ["001", 1]
     result.set_ego(0)
     assert result.ego.id_ == 0

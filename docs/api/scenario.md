@@ -51,7 +51,8 @@ when the final grid point would exceed the last input timestamp.
 Actors may enter or exit during a window. Inspect each trajectory's frames separately.
 Interpolation uses two observations within the window, by default at most one source period
 apart rounded up to milliseconds. Unknown rates use exact matches only. Set `max_gap_ms=0`
-to disable interpolation. See `interpolated_frames` for derived timestamps. Signal states
+to disable interpolation. Recorded per-frame length, width, height (metres) and confidence
+are preserved on exact observations only. See `interpolated_frames` for derived timestamps. Signal states
 are restricted to the window as well.
 
 A single `build` call is stateless. Check multiple batches using
