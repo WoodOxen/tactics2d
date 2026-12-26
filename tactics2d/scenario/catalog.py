@@ -7,11 +7,14 @@ import csv
 import io
 import json
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile
 
+from .batch import ordered_map
 from .builder import _manifest_row, validate_manifests
 from .quality import summarize
+from .sampling import _integer
 from .scenario import Scenario
 from .selection import check_id
 
@@ -139,6 +142,19 @@ class ScenarioCatalog:
             ):
                 continue
             yield entry
+
+    def iter_batches(self, batch_size, *, workers=1, **filters):
+        """Yield lists of validated scenarios in search order, including a short tail.
+
+        Uses search filters and at most workers concurrent thread loads. A single
+        worker reads inline. Invalid sizes or stale manifest entries raise ValueError.
+        """
+        size = _integer(batch_size, "batch_size")
+        if size < 1:
+            raise ValueError("batch_size must be positive")
+        with ordered_map(ScenarioEntry.load, self.search(**filters), workers) as scenes:
+            while batch := list(islice(scenes, size)):
+                yield batch
 
     def pack(self, destination, **filters):
         """Create a new ZIP with verified samples and a portable manifest.

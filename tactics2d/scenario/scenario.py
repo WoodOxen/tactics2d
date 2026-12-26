@@ -153,9 +153,13 @@ class Scenario:
                         warnings.append(f"{pid!r} leaves the local map bounds")
         return warnings
 
-    def save(self, path):
-        """Write a .tactics or .pt sample and return validation warnings."""
-        return io.save(self, path)
+    def save(self, path, *, compression_level=None):
+        """Write a .tactics or .pt sample and return validation warnings.
+
+        Optional compression_level selects gzip level 0–9 for .tactics (default 9).
+        Passing a level for .pt or an invalid level raises ValueError.
+        """
+        return io.save(self, path, compression_level=compression_level)
 
     @classmethod
     def load(cls, path):

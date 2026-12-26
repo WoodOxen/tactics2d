@@ -52,6 +52,9 @@ _STATE_FIELDS = (
 
 
 def _encode(x):
+    # Most state fields are already plain scalars.
+    if x is None or type(x) in (int, str, float, bool):
+        return x
     if isinstance(x, np.generic):
         return _encode(x.item())
     if isinstance(x, np.ndarray):
@@ -74,8 +77,6 @@ def _encode(x):
             if x.left_side is not None and x.right_side is not None:
                 attrs.pop("geometry")
         return {"feature": type(x).__name__, "attributes": _encode(attrs)}
-    if x is None or type(x) in (int, str, float, bool):
-        return x
     raise TypeError(f"Unsupported scenario value: {type(x).__name__}")
 
 
@@ -197,10 +198,19 @@ def _torch():
     return torch
 
 
-def save(scenario, path):
+def _compression_level(format, level):
+    if level is None:
+        return 9
+    if format != "tactics" or type(level) is not int or not 0 <= level <= 9:
+        raise ValueError("compression_level requires .tactics and an integer from 0 to 9")
+    return level
+
+
+def save(scenario, path, *, compression_level=None):
     """Atomically save a validated scenario as a single .tactics or .pt file."""
     diagnostics = scenario.validate()
     path = Path(path)
+    level = _compression_level(path.suffix[1:], compression_level)
     fields = {
         key: getattr(scenario, key)
         for key in (
@@ -222,7 +232,9 @@ def save(scenario, path):
     try:
         with handle:
             if path.suffix == ".tactics":
-                with gzip.GzipFile(filename="", fileobj=handle, mode="wb", mtime=0) as f:
+                with gzip.GzipFile(
+                    filename="", fileobj=handle, mode="wb", mtime=0, compresslevel=level
+                ) as f:
                     f.write(
                         json.dumps(
                             record, ensure_ascii=False, allow_nan=False, separators=(",", ":")

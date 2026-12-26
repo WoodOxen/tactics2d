@@ -5,6 +5,8 @@
 
 ### Added
 
+- Export independent scenarios with an optional process pool and configurable gzip level.
+  Load ordered batches and measure storage and warm batch throughput.
 - Screen scenario windows by per-track continuity, motion, lane coverage and sustained
   proximity. Record decisions and rejection reasons without shifting time windows.
 - Replay complete, single-lane vehicle tracks with the optional SUMO/TraCI tutorial.

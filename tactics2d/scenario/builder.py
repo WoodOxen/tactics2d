@@ -5,14 +5,16 @@
 
 import csv
 import json
-from collections import defaultdict, deque
-from concurrent.futures import ThreadPoolExecutor
+from collections import defaultdict
 from contextlib import nullcontext
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import asdict
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 
+from .batch import ordered_map
+from .io import _compression_level
 from .map_extraction import MapFilter
 from .quality import summarize
 from .sampling import _integer, grid, milliseconds, resample
@@ -164,10 +166,58 @@ class ScenarioBuilder:
         offset = grid(0, width, fps)[-1]
         return range(start, self.last - offset + 1, step)
 
+    def _jobs(self, starts, width):
+        # Sweep source lifetimes once. Restore input order for selectors and tie breaks.
+        lifetimes = sorted(
+            (actor.trajectory.first_frame, order, actor.trajectory.last_frame, pid)
+            for order, (pid, actor) in enumerate(self.participants.items())
+            if actor.trajectory.frames
+        )
+        active = {}
+        i = 0
+        for start in starts:
+            while i < len(lifetimes) and lifetimes[i][0] < start + width:
+                _, order, last, pid = lifetimes[i]
+                active[order] = (last, pid)
+                i += 1
+            active = {k: pair for k, pair in active.items() if pair[0] >= start}
+            yield start, [active[k][1] for k in sorted(active)]
+
+    def _window(self, job, options):
+        start, ids = job
+        window = copy(self)
+        window.participants = {pid: self.participants[pid] for pid in ids}
+        return window.build(start_time_ms=start, **options)
+
     def windows(self, *, duration_s, fps, stride_s=None, start_time_ms=None, **options):
         """Yield full non-overlapping windows. Stride defaults to duration, both in seconds."""
-        for start in self._starts(duration_s, fps, stride_s, start_time_ms):
-            yield self.build(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
+        starts = self._starts(duration_s, fps, stride_s, start_time_ms)
+        for job in self._jobs(starts, milliseconds(duration_s)):
+            yield self._window(job, dict(duration_s=duration_s, fps=fps, **options))
+
+    def _write_window(self, job, *, root, format, quality_rules, compression_level, options):
+        start = job[0]
+        scene = self._window(job, options)
+        audit = None
+        if quality_rules is not None:
+            result = quality_rules._evaluate(scene)
+            audit = json.dumps(
+                dict(
+                    id=scene.id_,
+                    time_range_ms=scene.time_range,
+                    accepted=result.accepted,
+                    rules=asdict(quality_rules),
+                    **asdict(result),
+                ),
+                ensure_ascii=False,
+                default=int,
+                allow_nan=False,
+            )
+            if not result.accepted:
+                return None, audit
+        name = f"scene_{start}.{format}"
+        diagnostics = scene.save(root / name, compression_level=compression_level)
+        return _manifest_row(scene, name, (root / name).stat().st_size, diagnostics), audit
 
     def export(
         self,
@@ -181,6 +231,8 @@ class ScenarioBuilder:
         workers=1,
         limit=None,
         quality_rules: QualityRules | None = None,
+        backend="thread",
+        compression_level=None,
         **options,
     ):
         """Export independent samples to a new or empty folder and return the CSV manifest path.
@@ -191,6 +243,9 @@ class ScenarioBuilder:
         Optional quality_rules screen each candidate before saving. screening.jsonl
         logs every decision. If all candidates fail, raise ValueError and retain
         the audit without publishing a manifest. limit counts candidates.
+        Optional compression_level sets gzip level 0–9 for tactics only (default 9).
+        backend selects thread (default) or process. One worker runs inline.
+        Process mode needs an importable main module and picklable inputs on spawn.
         Exceptions abort the batch and leave no final manifest.
         """
         starts = self._starts(duration_s, fps, stride_s, start_time_ms)
@@ -204,43 +259,21 @@ class ScenarioBuilder:
             raise ValueError("Expected format tactics or pt and a positive worker count")
         if quality_rules is not None and not isinstance(quality_rules, QualityRules):
             raise ValueError("Expected QualityRules or None")
+        _compression_level(format, compression_level)
         root = Path(output_dir)
         root.mkdir(parents=True, exist_ok=True)
         if any(root.iterdir()):
             raise FileExistsError(f"Use an empty export directory: {root}")
 
-        def write(start):
-            scene = self.build(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
-            audit = None
-            if quality_rules is not None:
-                result = quality_rules._evaluate(scene)
-                audit = json.dumps(
-                    dict(
-                        id=scene.id_,
-                        time_range_ms=scene.time_range,
-                        accepted=result.accepted,
-                        rules=asdict(quality_rules),
-                        **asdict(result),
-                    ),
-                    ensure_ascii=False,
-                    default=int,
-                    allow_nan=False,
-                )
-                if not result.accepted:
-                    return None, audit
-            name = f"scene_{start}.{format}"
-            diagnostics = scene.save(root / name)
-            return _manifest_row(scene, name, (root / name).stat().st_size, diagnostics), audit
-
-        def rows(pool):
-            pending = deque()
-            for start in starts:
-                pending.append(pool.submit(write, start))
-                if len(pending) >= workers:
-                    yield pending.popleft().result()
-            for future in pending:
-                yield future.result()
-
+        jobs = self._jobs(starts, milliseconds(duration_s))
+        write = partial(
+            self._write_window,
+            root=root,
+            format=format,
+            compression_level=compression_level,
+            quality_rules=quality_rules,
+            options=dict(duration_s=duration_s, fps=fps, **options),
+        )
         manifest = root / "manifest.csv"
         tmp = root / "manifest.csv.partial"
         log = root / "screening.jsonl.partial"
@@ -249,10 +282,10 @@ class ScenarioBuilder:
                 log.open("x", encoding="utf-8") if quality_rules is not None else nullcontext()
             ) as audit,
             tmp.open("x", newline="", encoding="utf-8") as stream,
-            ThreadPoolExecutor(workers) as pool,
+            ordered_map(write, jobs, workers, backend) as rows,
         ):
             writer = None
-            for row, decision in rows(pool):
+            for row, decision in rows:
                 if decision is not None:
                     audit.write(decision + "\n")
                 if row is None:

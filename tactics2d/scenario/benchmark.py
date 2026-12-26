@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from .builder import validate_manifests
+from .catalog import ScenarioCatalog
+from .sampling import _integer
 from .scenario import Scenario
 
 
@@ -31,6 +33,21 @@ class ExportBenchmark:
     load_p95_ms: float
     empty_frames: int
     interpolated_only_frames: int
+    backend: str = "thread"
+    batch_size: int | None = None
+    read_workers: int = 1
+    batch_read_seconds: float | None = None
+    compression_level: int | None = None
+
+    @property
+    def batch_samples_per_second(self):
+        """Optional second-pass throughput, in samples per second."""
+        return self.samples / self.batch_read_seconds if self.batch_read_seconds else None
+
+    @property
+    def bytes_per_sample(self):
+        """Mean serialized bytes per sample, excluding manifest and audit."""
+        return self.sample_bytes / self.samples
 
     @property
     def samples_per_second(self):
@@ -39,20 +56,44 @@ class ExportBenchmark:
 
 
 def benchmark_export(
-    builder, *, duration_s, fps, format="tactics", workers=1, directory=None, **options
+    builder,
+    *,
+    duration_s,
+    fps,
+    format="tactics",
+    workers=1,
+    directory=None,
+    backend="thread",
+    batch_size=None,
+    read_workers=1,
+    **options,
 ):
-    """Export to a fresh temporary folder, audit, load once and clean up even on failure.
+    """Export to a fresh temporary folder, audit, load sequentially and clean up even on failure.
 
     Pass an initialized ScenarioBuilder. Source parsing is excluded. The optional directory
     selects the storage volume, and limit bounds the number of windows via builder.export.
     Each load includes validation and may benefit from OS caches. Read time is the sum of
     individual load calls. P95 uses nearest rank. No device synchronization or cache flushing
-    is performed. Raises ValueError for inconsistent sample identities or timing.
+    is performed. Setting batch_size adds a second, warm read pass with read_workers
+    threads. Its wall time excludes catalog construction. backend selects the export pool.
+    Raises ValueError for inconsistent sample identities or timing.
     """
+    if batch_size is not None and _integer(batch_size, "batch_size") < 1:
+        raise ValueError("batch_size must be positive")
+    if _integer(read_workers, "read_workers") < 1:
+        raise ValueError("read_workers must be positive")
+    if batch_size is None and read_workers != 1:
+        raise ValueError("Set batch_size when specifying read_workers")
     with TemporaryDirectory(dir=directory, prefix="tactics2d-") as tmp:
         start = perf_counter()
         manifest = builder.export(
-            tmp, duration_s=duration_s, fps=fps, format=format, workers=workers, **options
+            tmp,
+            duration_s=duration_s,
+            fps=fps,
+            format=format,
+            workers=workers,
+            backend=backend,
+            **options,
         )
         elapsed = perf_counter() - start
         count = validate_manifests(manifest)
@@ -75,9 +116,24 @@ def benchmark_export(
                 empty += int(row["empty_frames"])
                 derived += int(row["interpolated_only_frames"])
                 del scene
+        batch_seconds = None
+        if batch_size is not None:
+            catalog = ScenarioCatalog(manifest)
+            start = perf_counter()
+            loaded = sum(
+                len(batch) for batch in catalog.iter_batches(batch_size, workers=read_workers)
+            )
+            batch_seconds = perf_counter() - start
+            if loaded != count:
+                raise ValueError("Batch read count mismatch")
         latencies.sort()
         return ExportBenchmark(
             recording_id=builder.recording_id,
+            compression_level=options.get("compression_level"),
+            backend=backend,
+            batch_size=batch_size,
+            read_workers=read_workers,
+            batch_read_seconds=batch_seconds,
             format=format,
             workers=workers,
             duration_s=float(duration_s),

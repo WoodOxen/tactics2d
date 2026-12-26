@@ -125,6 +125,33 @@ print(result.samples_per_second, result.load_p95_ms, result.sample_bytes)
 python docs/tutorial/benchmark_scenario.py "$SAMPLE_ROOT" --workers 1 2 4 --repeat 3
 ```
 
+### 并行与批量读取
+
+`export` 默认在当前进程内使用一个工作单元。多个工作单元默认使用线程。CPU 密集的离线制样可试用
+`backend="process", workers=4`。所有模式均按原始窗口顺序写清单。进程模式使用系统默认的进程启动方式，
+建议在独立脚本的 `if __name__ == "__main__":` 入口运行。使用 spawn 时，每个进程都要接收一份录制，
+请评估内存开销，并将回调定义为模块顶层函数。交互式环境和匿名函数建议使用默认模式。
+
+`Scenario.save` 与 `builder.export` 都支持用 `compression_level` 调整 `.tactics` 的 gzip 级别
+（0 到 9，默认 9），不适用于 `.pt`。以下命令先逐个读回，再按每批 16 个样本复读。
+`batch_samples_per_second` 计入分批加载与样本校验，不含目录构建，可能命中缓存。
+`bytes_per_sample` 只统计样本文件。请在实际录制与存储设备上比较速度和占用空间。
+
+```bash
+python docs/tutorial/benchmark_scenario.py "$SAMPLE_ROOT" --backend process --workers 1 2 4 --batch-size 16 --repeat 3
+```
+
+`iter_batches` 复用检索条件，按清单顺序返回场景列表，保留末尾不足一批的样本。
+`workers` 控制读取线程数，默认 1。只预取有限数量的文件。清单索引仍驻留在内存中。
+
+```python
+from tactics2d.scenario import ScenarioCatalog
+
+catalog = ScenarioCatalog("samples/manifest.csv")
+for batch in catalog.iter_batches(16, workers=2, require_lanes=True):
+    print([scene.id_ for scene in batch])
+```
+
 ## 本地检索和分发
 
 `ScenarioCatalog` 先按录制 ID 审计跨清单重叠，再在内存中索引清单行。查询不会解码场景。可按录制 ID、主车 ID、参与者数、原始观测覆盖率和是否有车道筛选。缺少质量字段的旧清单支持基础查询，使用质量条件时会明确报错。

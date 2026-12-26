@@ -673,3 +673,89 @@ def test_export_audits_rejections_without_shifting_windows(tmp_path):
     with pytest.raises(ValueError, match="All windows"):
         builder.export(tmp_path / "empty", limit=1, **options)
     assert [f.name for f in (tmp_path / "empty").iterdir()] == ["screening.jsonl"]
+
+
+def test_window_index_respects_source_order_stride_and_boundary():
+    people = {
+        1: actor(1, frames=[100, 200, 300]),
+        "1": actor("1", frames=[0, 100, 300, 400]),
+        0: actor(0, frames=[200]),
+        "AV": actor("AV", frames=[0, 400]),
+    }
+    builder = ScenarioBuilder(people)
+    windows = list(builder.windows(duration_s=0.2, stride_s=0.3, fps=10, max_gap_ms=500))
+    assert len(windows) == 2
+    for scene in windows:
+        expected = builder.build(
+            start_time_ms=scene.time_range[0], duration_s=0.2, fps=10, max_gap_ms=500
+        )
+        assert list(scene.participants) == list(expected.participants) == [1, "1", "AV"]
+        for pid, p in scene.participants.items():
+            assert p.trajectory.frames == expected.participants[pid].trajectory.frames
+        assert scene.interpolated_frames == expected.interpolated_frames
+
+
+def test_process_export_preserves_content_and_audit(tmp_path):
+    p = actor("AV", frames=[0, 100, 300, 400, 500], fps=10)
+    builder = ScenarioBuilder({"AV": p, 0: actor(0, frames=range(0, 600, 100), fps=10)}, road())
+    options = dict(
+        duration_s=0.2,
+        fps=10,
+        target_ids=["AV"],
+        quality_rules=QualityRules(min_coverage=1, min_lane_fraction=1),
+    )
+    expected = builder.export(tmp_path / "serial", **options)
+    actual = builder.export(tmp_path / "pool", backend="process", workers=2, **options)
+    assert [entry.start_ms for entry in ScenarioCatalog(actual).search()] == [0, 400]
+    for name in ("manifest.csv", "screening.jsonl", "scene_0.tactics", "scene_400.tactics"):
+        assert (actual.parent / name).read_bytes() == (expected.parent / name).read_bytes()
+    with pytest.raises(ValueError, match="Required"):
+        builder.export(
+            tmp_path / "broken", backend="process", workers=2, ego_id="missing", **options
+        )
+    assert not (tmp_path / "broken" / "manifest.csv").exists()
+
+
+def test_ordered_batch_reads_and_metrics(tmp_path):
+    from tactics2d.scenario import benchmark_export
+
+    builder = ScenarioBuilder({"AV": actor()})
+    catalog = ScenarioCatalog(builder.export(tmp_path / "all", duration_s=1, fps=10, limit=5))
+    for workers in (1, 2):
+        batches = list(catalog.iter_batches(2, workers=workers, min_observed_coverage=0.5))
+        assert [len(batch) for batch in batches] == [2, 2, 1]
+        assert [s.time_range[0] for batch in batches for s in batch] == list(range(0, 5000, 1000))
+        assert not list(catalog.iter_batches(2, workers=workers, require_lanes=True))
+    with pytest.raises(ValueError, match="batch_size"):
+        list(catalog.iter_batches(False))
+    with pytest.raises(ValueError, match="workers"):
+        list(catalog.iter_batches(2, workers=0))
+    with pytest.raises(ValueError, match="backend"):
+        builder.export(tmp_path / "bad", duration_s=4, fps=10, backend="invalid")
+    bench = benchmark_export(builder, duration_s=4, fps=10, batch_size=2, read_workers=2)
+    assert bench.batch_read_seconds > 0 and bench.batch_samples_per_second > 0
+    assert bench.bytes_per_sample == bench.sample_bytes / 2
+    (tmp_path / "all" / "scene_2000.tactics").unlink()
+    with pytest.raises(FileNotFoundError):
+        list(catalog.iter_batches(2, workers=2))
+
+
+def test_compression_preserves_schema_and_rejects_invalid_levels(tmp_path):
+    builder = ScenarioBuilder({"AV": actor()})
+    for level in [0, 1, 9, None]:
+        builder.export(
+            tmp_path / str(level), duration_s=4, fps=10, limit=1, compression_level=level
+        )
+
+    def payload(level):
+        return (tmp_path / str(level) / "scene_0.tactics").read_bytes()
+
+    assert payload(None) == payload(9)
+    assert gzip.decompress(payload(0)) == gzip.decompress(payload(1)) == gzip.decompress(payload(9))
+    assert len(payload(0)) > len(payload(9))
+    for value in (-1, True, 3.5, 10):
+        with pytest.raises(ValueError, match="compression_level"):
+            builder.export(tmp_path / "bad", duration_s=4, fps=10, compression_level=value)
+    with pytest.raises(ValueError, match="compression_level"):
+        builder.export(tmp_path / "bad", duration_s=4, fps=10, format="pt", compression_level=1)
+    assert not (tmp_path / "bad").exists()

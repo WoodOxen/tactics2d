@@ -18,6 +18,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="Parent directory of trajectory_sample and map")
     parser.add_argument("--workers", nargs="+", type=int, default=[1])
+    parser.add_argument("--backend", choices=["thread", "process"], default="thread")
+    parser.add_argument("--batch-size", type=int, help="Run a second pass in batches")
+    parser.add_argument("--read-workers", type=int, default=1)
+    parser.add_argument("--compression-level", type=int, choices=range(10))
     parser.add_argument("--format", choices=["tactics", "pt"], default="tactics")
     parser.add_argument("--limit", type=int, help="Maximum windows per run")
     parser.add_argument("--directory", type=Path, help="Existing scratch directory")
@@ -41,14 +45,22 @@ def main():
                 duration_s=4,
                 fps=10,
                 workers=workers,
+                backend=args.backend,
+                batch_size=args.batch_size,
+                read_workers=args.read_workers,
                 format=args.format,
+                compression_level=args.compression_level,
                 limit=args.limit,
                 directory=args.directory,
             )
             print(
                 json.dumps(
                     dict(
-                        run=run + 1, **asdict(result), samples_per_second=result.samples_per_second
+                        run=run + 1,
+                        **asdict(result),
+                        samples_per_second=result.samples_per_second,
+                        bytes_per_sample=result.bytes_per_sample,
+                        batch_samples_per_second=result.batch_samples_per_second,
                     )
                 ),
                 flush=True,

@@ -170,6 +170,37 @@ takes the parent directory of `map` and `trajectory_sample`.
 python docs/tutorial/benchmark_scenario.py "$SAMPLE_ROOT" --workers 1 2 4 --repeat 3
 ```
 
+### Parallel export and batch reads
+
+One worker runs inline. Multiple workers use threads by default. For CPU-intensive
+exports, try `backend="process", workers=4`. Both backends preserve manifest order.
+Use a standalone script with an `if __name__ == "__main__":` guard. The process pool
+uses the system default start method. With spawn, each worker receives a copy of the
+recording. Budget memory accordingly and use picklable inputs and module-level
+callbacks. Prefer the default mode for notebooks or lambdas.
+
+`Scenario.save` and `builder.export` accept a gzip `compression_level` of 0–9 (default 9)
+for `.tactics` only. The example below adds a second pass in batches of 16 after
+sequential loading. `batch_samples_per_second` includes validation but excludes
+catalog construction and may benefit from warm caches. `bytes_per_sample` excludes
+the manifest and audit. Compare settings on the target recording and storage device.
+
+```bash
+python docs/tutorial/benchmark_scenario.py "$SAMPLE_ROOT" --backend process --workers 1 2 4 --batch-size 16 --repeat 3
+```
+
+`iter_batches` accepts search filters and returns lists in manifest order, including
+a short last batch. It uses bounded prefetch with multiple reader threads (one worker
+by default). The manifest index remains in memory.
+
+```python
+from tactics2d.scenario import ScenarioCatalog
+
+catalog = ScenarioCatalog("samples/manifest.csv")
+for batch in catalog.iter_batches(16, workers=2, require_lanes=True):
+    print([scene.id_ for scene in batch])
+```
+
 ## Search and package locally
 
 `ScenarioCatalog` audits overlaps across recordings with the same ID, then indexes CSV rows
