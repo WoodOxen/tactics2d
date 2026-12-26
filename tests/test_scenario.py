@@ -22,6 +22,7 @@ from tactics2d.routing import Router
 from tactics2d.scenario import (
     MapFilter,
     ParticipantFilter,
+    QualityRules,
     Region,
     Scenario,
     ScenarioBuilder,
@@ -579,3 +580,96 @@ def test_sumo_example_front_bumper_and_typed_ids():
     scene.participants[1].get_state(0).heading = None
     with pytest.raises(ValueError, match="heading"):
         commands(scene, [[1, "west", 0]], (0, 0))
+
+
+def test_target_screening_separates_typed_ids_observations_and_gaps():
+    people = {0: actor(0, frames=[0, 100, 300], fps=10), "0": actor("0", frames=[0, 200], fps=5)}
+    scene = ScenarioBuilder(people).build(
+        start_time_ms=0, duration_s=0.4, fps=10, target_ids=["0", 0], ego_id=0
+    )
+    rules = QualityRules(min_coverage=0.75, min_observed_coverage=0.75, min_continuous_frames=3)
+    first, second = rules.evaluate(scene).tracks
+    assert first.participant_id == "0" and second.participant_id == 0
+    assert first.coverage == second.coverage == 0.75
+    assert first.failures == ("min_observed_coverage",)
+    assert second.failures == ("min_continuous_frames",)
+    assert first.peak_accel_mps2 == pytest.approx(0)
+    assert second.peak_accel_mps2 is None
+    assert not QualityRules(scope="ego", max_accel_mps2=10).evaluate(scene).accepted
+    scene.set_targets([])
+    missing = rules.evaluate(scene)
+    assert missing.missing_role == "targets" and not missing.accepted
+
+
+def test_proximity_requires_same_pair_and_continuity():
+    people = {
+        "AV": actor(),
+        1: actor(1, frames=[0, 100], x=2),
+        "1": actor("1", frames=[200, 300], x=2),
+    }
+    scene = ScenarioBuilder(people).build(start_time_ms=0, duration_s=0.4, fps=10, ego_id="AV")
+    result = QualityRules(scope="ego", proximity_m=2.01, min_proximity_frames=3).evaluate(scene)
+    assert not result.accepted
+    assert result.tracks[0].proximity_frames == 2
+    assert result.tracks[0].failures == ("min_proximity_frames",)
+    assert (
+        QualityRules(scope="all", proximity_m=2.01, min_proximity_frames=2).evaluate(scene).accepted
+    )
+
+
+def test_lane_coverage_and_motion_checks():
+    scene = ScenarioBuilder({"AV": actor(frames=[0, 100, 200], fps=10)}, road()).build(
+        start_time_ms=0, duration_s=0.3, fps=10, ego_id="AV"
+    )
+    scene.ego.get_state(0).y = 2
+    scene.ego.get_state(100).x = 10
+    scene.ego.get_state(200).y = 3
+    rules = QualityRules(scope="ego", min_lane_fraction=0.8, max_speed_mps=90, max_accel_mps2=10)
+    track = rules.evaluate(scene).tracks[0]
+    assert track.lane_fraction == pytest.approx(2 / 3)
+    assert track.peak_speed_mps > 100 and track.peak_accel_mps2 > 1000
+    assert set(track.failures) == {"min_lane_fraction", "max_speed_mps", "max_accel_mps2"}
+    scene.map_ = None
+    track = rules.evaluate(scene).tracks[0]
+    assert track.lane_fraction is None and "min_lane_fraction" in track.failures
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        dict(scope="nearest"),
+        dict(min_coverage=True),
+        dict(max_speed_mps=float("nan")),
+        dict(min_continuous_frames=1.5),
+        dict(min_observed_coverage=1.1),
+        dict(min_lane_fraction=-0.1),
+        dict(proximity_m=5),
+        dict(min_proximity_frames=1),
+    ],
+)
+def test_invalid_screening(settings):
+    with pytest.raises(ValueError):
+        QualityRules(**settings)
+
+
+def test_export_audits_rejections_without_shifting_windows(tmp_path):
+    builder = ScenarioBuilder({0: actor(0, frames=[0, 200, 300, 400, 500], fps=10)})
+    options = dict(
+        duration_s=0.2,
+        fps=10,
+        ego_id=0,
+        workers=2,
+        quality_rules=QualityRules(scope="ego", min_coverage=1),
+    )
+    manifest = builder.export(tmp_path / "batch", **options)
+    assert validate_manifests(manifest) == 2
+    assert [e.start_ms for e in ScenarioCatalog(manifest).search()] == [200, 400]
+    decisions = [
+        json.loads(line) for line in (manifest.parent / "screening.jsonl").read_text().splitlines()
+    ]
+    assert [d["accepted"] for d in decisions] == [False, True, True]
+    assert decisions[0]["tracks"][0]["participant_id"] == 0
+    assert not (manifest.parent / "scene_0.tactics").exists()
+    with pytest.raises(ValueError, match="All windows"):
+        builder.export(tmp_path / "empty", limit=1, **options)
+    assert [f.name for f in (tmp_path / "empty").iterdir()] == ["screening.jsonl"]

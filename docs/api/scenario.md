@@ -113,6 +113,40 @@ state without a builder interpolation flag. Upstream interpolation is not identi
 Interpolation fraction counts actor-state pairs. A complete track may contain interpolation.
 Map bounds are an axis-aligned extent, independent of lane membership.
 
+## Per-track screening
+
+Screening is opt-in. The thresholds below are examples. Preview a single decision before
+applying the same rules at export.
+
+```python
+from tactics2d.scenario import QualityRules
+
+rules = QualityRules(
+    scope="ego", min_coverage=0.9, min_observed_coverage=0.4,
+    min_continuous_frames=20, max_speed_mps=60, max_accel_mps2=12,
+    min_lane_fraction=0.8, proximity_m=15, min_proximity_frames=5,
+)
+result = rules.evaluate(scene)
+print(result.accepted, result.missing_role, result.tracks)
+manifest = builder.export(
+    "screened", ego_id="AV", duration_s=4, fps=10, quality_rules=rules,
+)
+```
+
+- Choose `ego`, `targets` (default) or `all`. Every selected track must pass. Missing roles
+  or unavailable required measurements fail the check. A missing mandatory ID supplied
+  to the builder still raises an error.
+- Coverage uses the entire grid. Only observed coverage excludes builder interpolation.
+  Gaps break continuity, motion and proximity runs. Speed (m/s) uses consecutive position
+  differences. Acceleration (m/s²) divides the change in velocity vectors by the elapsed
+  time between segment midpoints and requires three consecutive states.
+- Lane fraction uses stored positions inside or on valid lane polygons, ignoring invalid
+  outlines. Proximity counts consecutive frames within the specified distance in metres
+  of the same participant. It suggests potential interaction. Both checks are opt-in.
+- `limit` counts candidate windows. `screening.jsonl` logs timing, rules, measurements and
+  failed checks for each candidate in order. Only passing samples are saved and indexed.
+  Rejection never shifts windows. If all fail, the audit remains and export raises ValueError.
+
 ## Batch metrics and storage benchmark
 
 Use `builder.export(..., limit=100)` for the first 100 complete windows or omit the

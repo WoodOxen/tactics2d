@@ -7,6 +7,7 @@ import csv
 import json
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import asdict
 from fractions import Fraction
@@ -16,6 +17,7 @@ from .map_extraction import MapFilter
 from .quality import summarize
 from .sampling import _integer, grid, milliseconds, resample
 from .scenario import Scenario, checked_ids
+from .screening import QualityRules
 from .selection import ParticipantFilter, check_id, check_region
 
 
@@ -178,6 +180,7 @@ class ScenarioBuilder:
         format="tactics",
         workers=1,
         limit=None,
+        quality_rules: QualityRules | None = None,
         **options,
     ):
         """Export independent samples to a new or empty folder and return the CSV manifest path.
@@ -185,6 +188,9 @@ class ScenarioBuilder:
         Files are ordered by source time even with multiple workers. At most workers
         builds run at once. A positive integer limit selects the first N windows.
         Quality columns distinguish observed, interpolated-only and empty grid times.
+        Optional quality_rules screen each candidate before saving. screening.jsonl
+        logs every decision. If all candidates fail, raise ValueError and retain
+        the audit without publishing a manifest. limit counts candidates.
         Exceptions abort the batch and leave no final manifest.
         """
         starts = self._starts(duration_s, fps, stride_s, start_time_ms)
@@ -196,6 +202,8 @@ class ScenarioBuilder:
             raise ValueError("No complete windows")
         if format not in {"tactics", "pt"} or _integer(workers, "workers") <= 0:
             raise ValueError("Expected format tactics or pt and a positive worker count")
+        if quality_rules is not None and not isinstance(quality_rules, QualityRules):
+            raise ValueError("Expected QualityRules or None")
         root = Path(output_dir)
         root.mkdir(parents=True, exist_ok=True)
         if any(root.iterdir()):
@@ -203,9 +211,26 @@ class ScenarioBuilder:
 
         def write(start):
             scene = self.build(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
+            audit = None
+            if quality_rules is not None:
+                result = quality_rules._evaluate(scene)
+                audit = json.dumps(
+                    dict(
+                        id=scene.id_,
+                        time_range_ms=scene.time_range,
+                        accepted=result.accepted,
+                        rules=asdict(quality_rules),
+                        **asdict(result),
+                    ),
+                    ensure_ascii=False,
+                    default=int,
+                    allow_nan=False,
+                )
+                if not result.accepted:
+                    return None, audit
             name = f"scene_{start}.{format}"
             diagnostics = scene.save(root / name)
-            return _manifest_row(scene, name, (root / name).stat().st_size, diagnostics)
+            return _manifest_row(scene, name, (root / name).stat().st_size, diagnostics), audit
 
         def rows(pool):
             pending = deque()
@@ -218,16 +243,29 @@ class ScenarioBuilder:
 
         manifest = root / "manifest.csv"
         tmp = root / "manifest.csv.partial"
+        log = root / "screening.jsonl.partial"
         with (
+            (
+                log.open("x", encoding="utf-8") if quality_rules is not None else nullcontext()
+            ) as audit,
             tmp.open("x", newline="", encoding="utf-8") as stream,
             ThreadPoolExecutor(workers) as pool,
         ):
-            ordered = rows(pool)
-            first = next(ordered)
-            writer = csv.DictWriter(stream, fieldnames=list(first))
-            writer.writeheader()
-            writer.writerow(first)
-            writer.writerows(ordered)
+            writer = None
+            for row, decision in rows(pool):
+                if decision is not None:
+                    audit.write(decision + "\n")
+                if row is None:
+                    continue
+                if writer is None:
+                    writer = csv.DictWriter(stream, fieldnames=list(row))
+                    writer.writeheader()
+                writer.writerow(row)
+        if quality_rules is not None:
+            log.rename(root / "screening.jsonl")
+        if writer is None:
+            tmp.unlink()
+            raise ValueError("All windows rejected. See screening.jsonl")
         tmp.rename(manifest)
         return manifest
 

@@ -5,6 +5,8 @@
 
 ### Added
 
+- Screen scenario windows by per-track continuity, motion, lane coverage and sustained
+  proximity. Record decisions and rejection reasons without shifting time windows.
 - Replay complete, single-lane vehicle tracks with the optional SUMO/TraCI tutorial.
 - Search scenario manifests locally and package selected, verified samples in a portable ZIP.
 - Include coverage and sample sizes in scenario manifests and benchmark bounded exports.

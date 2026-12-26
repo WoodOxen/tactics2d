@@ -81,6 +81,32 @@ scene.inspect_html("inspection.html")
 - `interpolation_fraction` 以全部参与者状态为分母。`complete_tracks` 统计覆盖所有网格时刻的参与者，包含插值。
 - 无地图时车道数为 `None`。越界统计使用地图外包矩形，不能据此判断车辆是否在车道内。
 
+## 按参与者筛选窗口
+
+默认保留所有成功构建的窗口。下面的阈值仅示范用法。对单个场景可先调用
+`evaluate`，批量导出时再传入同一组规则。
+
+```python
+from tactics2d.scenario import QualityRules
+
+rules = QualityRules(
+    scope="ego", min_coverage=0.9, min_observed_coverage=0.4,
+    min_continuous_frames=20, max_speed_mps=60, max_accel_mps2=12,
+    min_lane_fraction=0.8, proximity_m=15, min_proximity_frames=5,
+)
+result = rules.evaluate(scene)
+print(result.accepted, result.missing_role, result.tracks)
+manifest = builder.export(
+    "screened", ego_id="AV", duration_s=4, fps=10, quality_rules=rules,
+)
+```
+
+- `scope` 可选主车 `ego`、所有目标 `targets`（默认）或全部参与者 `all`。每条选中轨迹都须通过。缺少指定角色或无法计算所需指标时判为未通过。构建时显式指定的必选 ID 不存在仍会报错。
+- 轨迹覆盖率以整个窗口的帧数为分母。仅 `min_observed_coverage` 排除本次制样产生的插值。连续帧、运动和近邻统计都包含插值，遇到缺帧即断开。
+- 峰值速度（m/s）由相邻位置差分得到。峰值加速度（m/s²）取连续两段速度矢量之差的模除以两段中点的实际时间差，至少需要三帧。车道覆盖率按已有位置中心落在有效车道多边形内或边界上的比例计算，自交轮廓不参与匹配。
+- 近邻计数要求与同一参与者连续保持指定距离（米）以内，仅作为潜在交互的线索。近邻和车道匹配仅在配置相应条件后计算。
+- `limit` 限制候选窗口数。每个窗口的时间、规则、测量值和失败项按顺序写入 `screening.jsonl`。只有通过的窗口写入样本和清单，时间轴保持不变。若全部被拒绝，则保留审计记录并抛出 `ValueError`。
+
 ## 批量制样与性能测试
 
 `builder.export(..., limit=100)` 最多生成前 100 个完整窗口，省略上限时处理整份录制。新清单在原有列之后附加质量计数和 `sample_bytes`，不改变样本文件格式。以下示例在临时目录制样，按清单逐个读回，核对场景标识、时间范围、帧数和人数，结束或异常时清理自己的临时文件。
