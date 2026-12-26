@@ -116,5 +116,16 @@ if matches:
     catalog.pack("selected.zip", **filters)
 ```
 
+## 可选的 SUMO 回放示例
+
+[TraCI 示例](../tutorial/replay_scenario.py) 仅用于本地、独立的 SUMO 仿真进程，需安装 SUMO 和 Python 的 traci 包。每个 `--vehicle` 传入一个 JSON 数组，依次为原始 ID、SUMO 边 ID 和车道索引。要求车辆全程在同一车道、轨迹完整且帧间隔为整数毫秒。车辆中心按车身半长移到前保险杠，航向从数学弧度转换为从北顺时针的角度。
+
+下面的参数仅示范 highD 01 第一窗与一份特定的双向直线路网，Y 偏移是为这两辆车的接口验证选取的近似值。使用前须独立确认坐标轴、平移量和路网映射。示例强制设置位置和速度，逐帧核对回读值。通过只能证明指令执行一致，无法证明真实地图配准或交通行为有效。
+
+```bash
+python docs/tutorial/replay_scenario.py scene_40.tactics highD_2.net.xml \
+  --vehicle '[2,"1_main_0",0]' --vehicle '[3,"2_main_0",1]' --offset 0 41.4
+```
+
 ::: tactics2d.scenario
     options: {toc_label: 场景制样 API}

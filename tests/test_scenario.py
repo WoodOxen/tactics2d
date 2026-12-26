@@ -560,3 +560,22 @@ def test_catalog_rejects_stale_data(tmp_path):
     with pytest.raises(ValueError, match="mismatch"):
         catalog.pack(tmp_path / "stale.zip")
     assert not (tmp_path / "stale.zip").exists()
+
+
+def test_sumo_example_front_bumper_and_typed_ids():
+    from runpy import run_path
+
+    commands = run_path(str(Path(__file__).parents[1] / "docs/tutorial/replay_scenario.py"))[
+        "commands"
+    ]
+    actors = {1: actor(1), "1": actor("1")}
+    actors["1"].get_state(0).heading = math.pi / 2
+    scene = ScenarioBuilder(actors).build(start_time_ms=0, duration_s=4, fps=10)
+    tracks = commands(scene, [[1, "west", 0], ["1", "north", 1]], (10, 20))
+    assert tracks[1][2][0] == pytest.approx((12, 20, 90, 1))
+    assert tracks["1"][2][0] == pytest.approx((10, 22, 0, 1))
+    with pytest.raises(ValueError, match="duplicate"):
+        commands(scene, [[1, "west", 0], [1, "north", 0]], (0, 0))
+    scene.participants[1].get_state(0).heading = None
+    with pytest.raises(ValueError, match="heading"):
+        commands(scene, [[1, "west", 0]], (0, 0))

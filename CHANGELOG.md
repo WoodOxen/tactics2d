@@ -5,13 +5,11 @@
 
 ### Added
 
+- Replay complete, single-lane vehicle tracks with the optional SUMO/TraCI tutorial.
 - Search scenario manifests locally and package selected, verified samples in a portable ZIP.
-
 - Include coverage and sample sizes in scenario manifests and benchmark bounded exports.
-
 - Inspect standalone scenarios offline with frame playback, per-actor timelines and
   separate measures of original observations, interpolation and gaps.
-
 - Build standalone traffic scenarios with typed participant IDs, disjoint time windows,
   local maps and annotations. Export to `.tactics` or `.pt` and audit manifests across batches.
 

@@ -157,5 +157,23 @@ if matches:
     catalog.pack("selected.zip", **filters)
 ```
 
+## Optional SUMO replay example
+
+The [TraCI example](../tutorial/replay_scenario.py) starts its own local SUMO process.
+Install SUMO and Python traci separately. Each vehicle argument is a JSON array of a
+typed source ID, SUMO edge ID and lane index. Use complete, single-lane vehicle tracks
+on a uniform integer-millisecond grid. The example converts vehicle centers to front
+bumper positions and mathematical radians to clockwise degrees from north.
+
+The example parameters below are specific to two vehicles in the first highD 01 window
+and a particular straight-road network. The illustrative Y offset is approximate.
+Check the coordinate axes, translation and road bindings for your network. Forced
+placement checks command readback only. Assess physical alignment separately.
+
+```bash
+python docs/tutorial/replay_scenario.py scene_40.tactics highD_2.net.xml \
+  --vehicle '[2,"1_main_0",0]' --vehicle '[3,"2_main_0",1]' --offset 0 41.4
+```
+
 ::: tactics2d.scenario
     options: {toc_label: Scenario API}
