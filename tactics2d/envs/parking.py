@@ -44,57 +44,42 @@ def truncate_angle(angle: float):
 
 
 class ParkingEnv(gym.Env):
-    """This class provides an environment to train a vehicle to park in a parking lot without dynamic traffic participants, such as pedestrians and vehicles.
+    """Park a vehicle in a generated bay or parallel parking space.
 
     ## Observation
 
-    `ParkingEnv` provides two types of observations:
-
-    - Camera: A top-down semantic segmentation image of the agent vehicle and its surrounding. The perception range is 20 meters. The image is returned as a 3D numpy array with the shape of (200, 200, 3).
-    - LiDAR: A single line lidar sensor that scans a full 360-degree view with a range of 20 meters. The lidar data is returned as a 1D numpy array with the shape of (120,).
+    The camera provides a `(200, 200, 3)` bird's-eye image. The single-line
+    LiDAR reports 360 distances over a full turn, with a range of 20 metres.
+    Read its scan from `info["lidar"]`.
 
     ## Action
 
-    `ParkingEnv` accepts either a continuous or a discrete action command for the agent vehicle.
-
-    - The continuous action is a 2D numpy array with the shape of (2,) representing the steering angle and the acceleration.
-    - The discrete action is an integer from 1 to 5, representing the following actions:
-        1. Do nothing: (0, 0)
-        2. Turn left: (-0.5, 0)
-        3. Turn right: (0.5, 0)
-        4. Move forward: (0, 1)
-        5. Move backward: (0, -1)
-
-    The first element of the action tuple is the steering angle, which should be in the range of [-0.75, 0.75]. Its unit is radian. The second element of the action tuple is the acceleration, which should be in the range of [-2.0, 2.0]. Its unit is m/s$^2$.
+    Use continuous control with a `float32` array of shape `(2,)`. Steering
+    ranges from −0.524 to 0.524 radians and acceleration from −2 to 2 m/s².
+    With `continuous=False`, actions 0 through 4 select the (steering,
+    acceleration) pairs `(0, 0)`, `(-0.5, 0)`, `(0.5, 0)`, `(0, 1)` and
+    `(0, -1)`, respectively.
 
     ## Status and Reward
 
-    The environment provides a reward for each step. The status check and reward is calculated based on the following rules:
+    Completing the task earns 5 when the intersection over union (IoU) of
+    the vehicle footprint and target area reaches 0.95. A static collision
+    or leaving the map costs 5. Exceeding the step limit costs 1.
 
-    1. Check time exceed: If the time step exceeds the maximum time step (20000 steps), the scenario status will be set to `TIME_EXCEEDED` and a negative reward -1 will be given.
-    2. Check no action: If the agent vehicle does not move for over 100 steps, the scenario status will be set to `NO_ACTION` and a negative reward -1 will be given.
-    3. Check out bound: If the agent vehicle goes out of the boundary of the map, the scenario status will be set to `OUT_BOUND` and a negative reward -5 will be given.
-    4. Check collision: If the agent vehicle collides with the static obstacles, the traffic status will be set to `COLLISION_STATIC` and a negative reward -5 will be given.
-    5. Check completed: If the agent vehicle successfully parks in the target area, the scenario status will be set to `COMPLETED` and a positive reward 5 will be given.
-    6. Otherwise, the reward is calculated as the sum of the time penalty and the IoU reward. The time penalty is calculated as -tanh(t / T) * 0.1, where t is the current time step and T is the maximum time step. The IoU reward is calculated as the difference between the current IoU and the maximum IoU.
+    While parking, the reward includes a time penalty, the difference between
+    the current IoU and the best previous IoU, and a bonus for reducing the
+    closest distance to the target center.
 
-    If the agent has successfully completed the scenario, the environment will set the terminated flag to True. If the scenario status goes abnormal or the traffic status goes abnormal, the environment will set the truncated flag to True.
-
-    The status information is returned as a dictionary with the following keys:
-
-    - `lidar`: A 1D numpy array with the shape of (120,) representing the lidar data.
-    - `state`: The current state of the agent vehicle.
-    - `target_area`: The coordinates of the target area.
-    - `target_heading`: The heading of the target area.
-    - `traffic_status`: The status of the traffic scenario.
-    - `scenario_status`: The status of the scenario.
+    Read the current `state`, `target_area`, `target_heading`, `traffic_status`
+    and `scenario_status` from the info dictionary. A successful episode sets
+    `terminated`. An abnormal status sets `truncated`.
     """
 
     _metadata = {"render_modes": ["human", "rgb_array", "browser", "matplotlib", "none"]}
     _max_fps = 200
     _max_steer = MAX_STEER
     _max_accel = MAX_ACCEL
-    _discrete_actions = {1: (0, 0), 2: (-0.5, 0), 3: (0.5, 0), 4: (0, 1), 5: (0, -1)}
+    _discrete_actions = ((0, 0), (-0.5, 0), (0.5, 0), (0, 1), (0, -1))
 
     def __init__(
         self,
@@ -141,7 +126,7 @@ class ParkingEnv(gym.Env):
                 dtype=np.float32,
             )
         else:
-            self.action_space = spaces.Discrete(5)
+            self.action_space = spaces.Discrete(len(self._discrete_actions))
 
         self._max_iou = -np.inf
         self._min_dist_to_target = np.inf
@@ -229,7 +214,7 @@ class ParkingEnv(gym.Env):
         """This function takes a step in the environment.
 
         Args:
-            action (Union[Tuple[float], int]): The action command for the agent vehicle.
+            action (Union[np.ndarray, int]): The action command for the agent vehicle.
 
         Raises:
             InvalidAction: If the action is not in the action space.
@@ -243,7 +228,8 @@ class ParkingEnv(gym.Env):
         """
         if not self.action_space.contains(action):
             raise InvalidAction(f"Action {action} is not in the action space.")
-        action = action if self.continuous else self._discrete_action[action]
+        if not self.continuous:
+            action = self._discrete_actions[action]
 
         steering, accel = action
         observations = self.scenario_manager.update(steering, accel)
@@ -279,6 +265,7 @@ class ParkingEnv(gym.Env):
         Args:
             seed (int, optional): The random seed.
             options (dict, optional): The options for the environment.
+
         Returns:
             observation (np.array): The BEV image observation of the environment.
             infos (dict): The information of the environment.

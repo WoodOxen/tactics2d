@@ -29,6 +29,9 @@
 
 ### Fixed
 
+- Fix discrete control in `ParkingEnv` so actions 0 through 4 match its `Discrete(5)` space.
+- Detect when a vehicle leaves the combined lane surface. In `RacingEnv`, report
+  `OFF_LANE` and avoid counting a full lap while the car still touches its current tile.
 - Restore Argoverse 2 lane links and directional markings on shared boundaries (#209).
 - Project OSM bounds in the same frame as nodes and keep NuPlan preview geometry in local coordinates.
 - Preserve distinct map element IDs in spatial queries for shared geometry and reloaded maps.
