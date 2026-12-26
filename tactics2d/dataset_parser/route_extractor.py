@@ -25,11 +25,12 @@ def match_lane_for_state(
 ) -> Optional[str]:
     """Find the lane ID that best matches a single (x, y, heading) state.
 
-    Delegates distance and heading scoring to :meth:`Map.match_lane`.
+    Delegates distance and heading scoring to `Map.match_lane()`.
 
     Args:
         map_: Tactics2D Map with lanes.
-        x, y: Position in meters.
+        x: Map x coordinate in metres.
+        y: Map y coordinate in metres.
         heading: Yaw angle in radians.
         lane_match_radius: Maximum lateral distance to a lane candidate (m).
         heading_weight: Weight of heading error relative to distance.
@@ -54,18 +55,20 @@ def extract_lane_sequence(
     """Extract the ordered lane sequence a vehicle follows.
 
     Projects each frame in the vehicle's trajectory onto the map's lane
-    graph using :func:`match_lane_for_state`.  Consecutive duplicates are
+    graph using `match_lane_for_state()`. Consecutive duplicates are
     collapsed so the returned list records only lane *transitions*.
 
     Args:
-        participant: A :class:`Vehicle` whose trajectory holds history states.
+        participant: Vehicle with recorded trajectory states.
         map_: Tactics2D Map with lanes.
         start_frame: First frame timestamp to consider (inclusive).
             Defaults to the earliest frame in the trajectory.
         end_frame: Last frame timestamp to consider (inclusive).
             Defaults to the latest frame in the trajectory.
-        min_dwell_frames: Frames a lane has to be held for it to count as part
-            of the route. Defaults to 5, i.e. half a second at 10 Hz.
+        lane_match_radius: Search radius in metres.
+        heading_weight: Weight of heading error relative to distance.
+        min_dwell_frames: Minimum number of matched samples per lane run.
+            Defaults to five samples (half a second at 10 Hz).
 
     Returns:
         Ordered list of lane ID strings (no consecutive duplicates).
@@ -122,8 +125,8 @@ def extract_all_lane_sequences(
         participants: Traffic participants keyed by ID.
         map_: Tactics2D Map.
         reference_frame: The frame at which the route should be snapshotted.
-        agent_ids: Optional subset of participant IDs to process.  Use this
-            when only a few vehicles need lane sequences (e.g. ego-only).
+        agent_ids: Optional subset of participant IDs to process.
+        **kwargs (dict): Optional `lane_match_radius` and `heading_weight` for lane matching.
 
     Returns:
         ``{agent_id: (lane_id_0, lane_id_1, ...)}``.

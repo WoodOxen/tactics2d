@@ -81,7 +81,7 @@ class PurePursuitController(ControllerBase):
             waypoints (LineString): Path to follow as a Shapely LineString.
             wheel_base (float, optional): The wheelbase of the ego vehicle in meters.
                 Defaults to 2.637 (medium car).
-            **kwargs: Additional inputs passed to the longitudinal controller.
+            **kwargs (dict): Additional inputs passed to the longitudinal controller.
                 May include front_state (State) for adaptive cruise control.
 
         Returns:

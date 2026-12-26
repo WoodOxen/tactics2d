@@ -147,7 +147,7 @@ class InterSimBehaviorModel(BehaviorModelBase):
     ) -> Dict[object, Trajectory]:
         """Plan future trajectories for selected agents.
 
-        Shared behavior-model interface. Use :meth:`plan` when the directed
+        Shared behavior-model interface. Use `plan()` when the directed
         relations and per-agent actions are needed.
         """
 

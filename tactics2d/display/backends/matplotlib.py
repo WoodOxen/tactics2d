@@ -18,18 +18,9 @@ from ..snapshot import SceneSnapshot
 class MatplotlibBackend(DisplayBackend):
     """Matplotlib display backend.
 
-    Wraps :class:`~tactics2d.display.renderers.MatplotlibRenderer` to produce RGB
-    arrays or saved images from a :class:`SceneSnapshot`.
-
-    This backend is **headless** by default (uses the Agg backend internally
-    from ``MatplotlibRenderer``).
-
-    Example::
-
-        backend = MatplotlibBackend(resolution=(800, 600))
-        rgb = backend.render(snapshot)   # (600, 800, 3) ndarray
-        backend.save_frame("frame.png")
-        backend.close()
+    Call `reset()` to create the renderer, then pass a `SceneSnapshot` to
+    `render()` to get an RGB array. Its dimensions follow the Matplotlib canvas.
+    Use `save_frame()` to write the current image at the configured DPI.
     """
 
     backend_name = "matplotlib"

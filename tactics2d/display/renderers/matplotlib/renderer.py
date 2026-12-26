@@ -141,7 +141,7 @@ class MatplotlibRenderer:
         them.  Returns *None* when no geometry is found (e.g. empty map_data).
 
         Args:
-            geometry_data: Renderer geometry data (see :meth:`update`).
+            geometry_data: Renderer geometry data (see `update()`).
 
         Returns:
             ``((min_x, max_x), (min_y, max_y))`` or *None*.
@@ -249,7 +249,9 @@ class MatplotlibRenderer:
 
         Args:
             geometry_data (dict): Geometry data containing map and participant information.
-            perception_range: Perception range (scalar or tuple) used for sensor bounds calculation.
+            perception_range (float | tuple | list | None): Sensor range in metres, either
+                a single distance or distances towards negative x, positive x, positive y
+                and negative y, in that order. Use `None` to omit the sensor bounds.
         """
         if not self._auto_scale_enabled:
             return
@@ -305,11 +307,11 @@ class MatplotlibRenderer:
     def enable_trajectory_gradient(self):
         """Enable persistent gradient-trajectory overlay mode.
 
-        When enabled, :meth:`draw_gradient_trace` can be called from the
+        When enabled, `draw_gradient_trace()` can be called from the
         animation- or render-loop to draw colormapped trajectory segments
         at *zorder=5* (above road boundaries, below vehicles).
 
-        Every call to :meth:`reset` or :meth:`destroy` clears all active
+        Every call to `reset()` or `destroy()` clears all active
         trajectory lines.
         """
         self._trajectory_gradient_enabled = True
@@ -363,7 +365,7 @@ class MatplotlibRenderer:
             self._trajectory_lines.append(line)
 
     def _remove_trajectory_lines(self):
-        """Remove all trajectory lines drawn by :meth:`draw_gradient_trace`."""
+        """Remove all trajectory lines drawn by `draw_gradient_trace()`."""
         for line in self._trajectory_lines:
             try:
                 line.remove()
@@ -668,22 +670,12 @@ class MatplotlibRenderer:
         to all visible elements.
 
         Args:
-            geometry_data (dict): Geometry data containing map and participant information.
-                Expected structure:
-                {
-                    "map_data": {
-                        "road_id_to_remove": List[str],
-                        "road_elements": List[Dict[str, Any]]
-                    },
-                    "participant_data": {
-                        "participant_id_to_create": List[str],
-                        "participant_id_to_remove": List[str],
-                        "participants": List[Dict[str, Any]]
-                    }
-                }
-            sensor_position (Union[Point, ArrayLike]): Camera position as shapely Point
-                or 2D array-like [x, y].
-            camera_yaw (float, optional): Camera yaw angle in radians. Defaults to 0.
+            geometry_data (dict): Frame containing `map_data`, `participant_data` and `metadata`.
+                The map provides `road_elements` and `road_id_to_remove`. Participant updates
+                provide `participants`, `participant_id_to_create` and `participant_id_to_remove`.
+                In `metadata`, set `sensor_position` to a Shapely point or an (x, y) pair
+                in metres and `sensor_yaw` to the camera angle in radians. Optionally
+                supply `perception_range` for automatic scaling.
 
         Raises:
             KeyError: If required keys are missing in geometry_data.
@@ -854,8 +846,8 @@ class MatplotlibRenderer:
                 Defaults to False.
 
         Returns:
-            Optional[np.ndarray]: RGB image array with shape (height, width, 3) if return_array=True,
-                otherwise None.
+            image (Optional[np.ndarray]): RGB array of shape `(height, width, 3)` when
+                `return_array=True`, otherwise `None`.
 
         Raises:
             ValueError: If save_to path is invalid or cannot write.

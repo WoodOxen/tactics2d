@@ -221,8 +221,9 @@ class LimSimBehaviorModel(BehaviorModelBase):
     ) -> Dict[object, Trajectory]:
         """Plan future trajectories for selected agents.
 
-        Shared behavior-model interface; use :meth:`plan` for LimSim-specific
-        diagnostics.
+        Use `plan()` for LimSim-specific diagnostics. Supply `route_map` when the
+        intended route is known. Without it, the planner follows lane topology
+        and may take an unintended exit.
 
         Args:
             participants: Traffic participants keyed by agent ID.
@@ -231,11 +232,6 @@ class LimSimBehaviorModel(BehaviorModelBase):
             agent_ids: Vehicles to control. Defaults to all eligible vehicles.
             route_map: Lane sequences by vehicle ID. Defaults to None.
             background_agent_ids: Vehicles to predict as obstacles, not control. Defaults to None.
-
-        .. note::
-
-            **route_map should always be provided.** Without it routing falls back
-            to lane topology and is wrong at intersections and dead-ends.
         """
 
         return self.plan(

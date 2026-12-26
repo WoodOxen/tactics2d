@@ -23,7 +23,7 @@ from .snapshot import (
 
 
 class SceneSnapshotConverter:
-    """Convert simulator / env internal state to :class:`SceneSnapshot`.
+    """Convert simulator / env internal state to `SceneSnapshot`.
 
     This converter maintains incremental state across frames so that
     ``participant_ids_to_create`` and ``participant_ids_to_remove`` are
@@ -67,7 +67,7 @@ class SceneSnapshotConverter:
             heading: Optional camera heading.
 
         Returns:
-            A :class:`SceneSnapshot` for this frame.
+            A `SceneSnapshot` for this frame.
         """
         road_elements = _build_road_elements(map_)
         participant_elements, created_ids, removed_ids = self._build_participant_elements(
@@ -93,7 +93,7 @@ class SceneSnapshotConverter:
         position: Point,
         heading: float,
     ) -> SceneSnapshot:
-        """Build a snapshot using a :class:`BEVCamera` for geometry extraction.
+        """Build a snapshot using a `BEVCamera` for geometry extraction.
 
         This mirrors the pattern used by ``preview.py`` and the scenario
         managers: delegate to ``BEVCamera.update()`` then convert the result.
@@ -107,7 +107,7 @@ class SceneSnapshotConverter:
             heading: Camera heading in radians.
 
         Returns:
-            A :class:`SceneSnapshot`.
+            A `SceneSnapshot`.
         """
         geometry_data, prev_road_ids, prev_participant_ids = camera.update(
             frame,

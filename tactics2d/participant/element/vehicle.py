@@ -102,7 +102,8 @@ class Vehicle(ParticipantBase):
             max_accel (float, optional): The maximum acceleration of the vehicle. The unit is meter per second squared. Defaults to 3.0.
             max_decel (float, optional): The maximum deceleration of the vehicle. The unit is meter per second squared. Defaults to 10.0.
             verify (bool): Whether to verify the trajectory to bind or the state to add.
-            physics_model (PhysicsModelBase): The physics model of the cyclist. Defaults to None. If the physics model is a custom model, it should be an instance of the [`PhysicsModelBase`](../api/physics.md/#PhysicsModelBase) class.
+            physics_model (PhysicsModelBase): Custom [physics model][tactics2d.physics.PhysicsModelBase].
+                Used when `verify=True`.
             driven_mode (str, optional): The driven way of the vehicle. The available options are ["FWD", "RWD", "4WD", "AWD"]. Defaults to "FWD".
         """
 
@@ -191,7 +192,7 @@ class Vehicle(ParticipantBase):
             delta_t (int, optional): Internal sub-step (ms). None uses the class default.
 
         Keyword Args:
-            **kwargs: Extra keyword arguments passed to the model constructor, e.g.
+            **kwargs (dict): Extra keyword arguments passed to the model constructor, e.g.
                 ``friction_ellipse=True`` for ``SingleTrackDynamics``.
 
         Returns:
@@ -348,7 +349,7 @@ class Vehicle(ParticipantBase):
             trajectory (Trajectory): The trajectory to bind.
 
         Raises:
-            TypeError: If the input trajectory is not of type [`Trajectory`](#tactics2d.participant.trajectory.Trajectory).
+            TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
         """
         if not isinstance(trajectory, Trajectory):
             raise TypeError("The trajectory must be an instance of Trajectory.")

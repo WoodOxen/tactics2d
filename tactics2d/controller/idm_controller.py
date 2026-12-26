@@ -63,7 +63,7 @@ class IDMController(ControllerBase):
             ego_state: Current state of the ego vehicle.
             leading_state: State of the leading vehicle (optional). If None,
                 free-flow acceleration is used.
-            **kwargs: Additional arguments (ignored).
+            **kwargs (dict): Extra controller inputs are ignored.
 
         Returns:
             Tuple[float, float]: (steering, acceleration) commands.
@@ -144,7 +144,7 @@ class IDMController(ControllerBase):
         """Configure IDM parameters.
 
         Args:
-            **kwargs: Parameter names and values to update.
+            **kwargs (dict): Parameter names and values to update.
                 Supported parameters: desired_speed, time_headway, min_spacing,
                 max_acceleration, comfortable_deceleration, delta.
         """

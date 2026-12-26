@@ -224,12 +224,9 @@ def curvature_stats(pts: np.ndarray) -> dict[str, float]:
         pts: Input polyline points with shape ``(N, 2)``.
 
     Returns:
-        Dictionary with keys:
-
-        - ``"max_abs_curvature"``: maximum absolute curvature in
-          radians/metre.
-        - ``"max_abs_curvature_rate"``: maximum absolute rate of change of
-          curvature in radians/metre².
+        stats (dict[str, float]): Maximum absolute curvature in rad/m
+            (`max_abs_curvature`) and maximum absolute curvature change per
+            metre in rad/m² (`max_abs_curvature_rate`).
     """
     pts = np.asarray(pts, dtype=float)
 

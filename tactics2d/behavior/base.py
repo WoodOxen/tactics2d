@@ -17,7 +17,7 @@ class BehaviorModelBase(ABC):
     """Base interface for Tactics2D behavior models.
 
     Attributes:
-        parallel_workers (int): Default thread count for :meth:`predict_batch`.
+        parallel_workers (int): Default thread count for `predict_batch()`.
             0 disables parallelism. Subclasses may override this in ``__init__``.
     """
 
@@ -60,13 +60,12 @@ class BehaviorModelBase(ABC):
         """Predict trajectories for multiple frames, optionally in parallel.
 
         When *max_workers* > 1, frames are dispatched across a
-        ``ThreadPoolExecutor``.  Subclasses whose :meth:`predict` mutates
+        ``ThreadPoolExecutor``.  Subclasses whose `predict()` mutates
         shared instance state should override this method or ensure
         thread-safety.
 
-        Only the four arguments :meth:`predict` is required to take are
-        forwarded; model-specific options (LimSim's ``route_map``, InterSim's
-        ``decider``) are passed to :meth:`predict` directly.
+        This method forwards the four shared inputs to `predict()`. To use model-specific
+        options such as LimSim’s `route_map` or InterSim’s `decider`, call `predict()` directly.
 
         A frame that raises maps to an empty dict so the rest of the batch
         survives, and the failure is logged.
@@ -76,9 +75,9 @@ class BehaviorModelBase(ABC):
             map_: Semantic map, or ``None``.
             frames: Frame timestamps to predict for, in any order.
             agent_ids: Optional explicit ids to control. Forwarded to
-                :meth:`predict`.
+                `predict()`.
             max_workers: Maximum thread count. Defaults to
-                :attr:`parallel_workers`.  0 or 1 runs sequentially.
+                `parallel_workers`.  0 or 1 runs sequentially.
 
         Returns:
             ``{frame: {agent_id: Trajectory}}`` — the same structure the

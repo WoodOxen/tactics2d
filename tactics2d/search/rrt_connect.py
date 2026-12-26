@@ -62,11 +62,8 @@ class RRTConnect(RRT):
                 visualization and debugging.
 
         Returns:
-            tuple: A tuple containing:
-                - path (list): A sequence of waypoints from start to target.
-                  Empty list if no path is found.
-                - trees (tuple): A tuple of two trees (tree_a, tree_b) where each tree
-                  is a list of nodes (x, y, parent_index).
+            path (list): Waypoints from start to target, or an empty list if no path was found.
+            trees (tuple): Both search trees, each a list of `(x, y, parent_index)` nodes.
         """
         # Convert ArrayLike inputs to numpy arrays for type safety
         start_arr = np.asarray(start)

@@ -311,11 +311,9 @@ class PIDController(ControllerBase):
 
         Args:
             ego_state: Current state of the ego vehicle.
-            **kwargs: Additional inputs required for control:
-                For lateral control: 'target_heading' (float) or 'cross_track_error' (float)
-                For longitudinal control: 'target_speed' (float)
-                Optional: 'wheel_base' (float) for lateral control calculations
-                    (used to convert cross-track error to steering angle if needed).
+            **kwargs (dict): For lateral control, provide `target_heading` in radians or
+                `cross_track_error` in metres. The latter uses `wheel_base` in metres
+                (default 2.637). For longitudinal control, provide `target_speed` in m/s.
 
         Returns:
             Tuple[float, float]: (steering_angle, acceleration) commands.
@@ -421,7 +419,7 @@ class PIDController(ControllerBase):
         """Configure controller parameters.
 
         Args:
-            **kwargs: Parameter names and values to update.
+            **kwargs (dict): Parameter names and values to update.
                 Supported parameters: dt, control_mode, kp_lat, ki_lat, kd_lat,
                 max_steering, kp_lon, ki_lon, kd_lon, max_accel, min_accel,
                 derivative_filter_alpha.

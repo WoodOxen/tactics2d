@@ -1,113 +1,194 @@
-/******************** Left side bar ***************************/
-nav.md-nav--primary {
-	border-right-style: solid;
-	border-right-width: 2px;
-	border-right-color: #d6d6d6;
+/* Typography and surfaces shared by guides, notebooks and API reference pages. */
+:root {
+  --md-text-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC",
+    "Microsoft YaHei", sans-serif;
+  --md-code-font: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 
-
-/******************* Right Side Bar ***************************/
-nav.md-nav--secondary {
-	border-left-style: solid;
-	border-left-width: 2px;
-	border-left-color: #d6d6d6;
+[data-md-color-scheme="default"] {
+  --md-default-fg-color: #273448;
+  --md-default-fg-color--light: #506077;
+  --md-primary-fg-color: #294d9b;
+  --md-accent-fg-color: #285aca;
+  --md-typeset-a-color: #285aca;
+  --md-code-bg-color: #f2f5fa;
+  --md-code-fg-color: #223f71;
+  --md-code-hl-keyword-color: #285aca;
+  --md-code-hl-number-color: #ae3e24;
+  --md-code-hl-name-color: #273448;
+  --doc-heading: #162a48;
+  --doc-rule: #dfe6ef;
+  --doc-active: #eaf1ff;
+  --doc-example: #f7f9fc;
+  --doc-output: #f1f8f6;
 }
 
-/******************* Callout ***************************/
-/* Base font sizes using rem units for better scalability */
-.admonition-title,
-.admonition-abstract {
-	font-size: 0.8rem; /* ~16px */
+[data-md-color-scheme="slate"][data-md-color-primary] {
+  --md-primary-fg-color: #20365a;
+  --md-typeset-a-color: #a4c4ff;
+  --doc-heading: #f2f6ff;
+  --doc-rule: #414b5b;
+  --doc-active: #24395c;
+  --doc-example: #1b2537;
+  --doc-output: #162d31;
 }
 
-.admonition.info,
-.admonition.note,
-.admonition.quote,
-.admonition.warning {
-	font-size: 0.8rem; /* ~14.4px */
+.md-grid { max-width: 67rem; }
+.md-header { box-shadow: none; }
+.md-typeset { line-height: 1.8; }
+.md-typeset p { margin: .75em 0; }
+
+.md-typeset :is(h1, h2, h3) {
+  color: var(--doc-heading);
+  font-weight: 650;
+  letter-spacing: -.02em;
 }
 
-/* Responsive font sizes for smaller screens */
-@media screen and (max-width: 768px) {
-	.admonition-title,
-	.admonition-abstract {
-		font-size: 0.8rem; /* ~15px on mobile */
-	}
-
-	.admonition.info,
-	.admonition.note,
-	.admonition.quote,
-	.admonition.warning {
-		font-size: 0.8rem; /* ~14px on mobile */
-	}
+.md-typeset h1 {
+  font-size: 2em;
+  line-height: 1.3;
+  margin-bottom: .55em;
 }
 
-
-/******************* Code ***************************/
-/* Base code font size */
-code {
-	border-width: 1px;
-	font-size: 0.8rem; /* ~14px */
+.md-typeset h2 {
+  border-top: 1px solid var(--doc-rule);
+  padding-top: 1.25em;
+  margin: 1.6em 0 .5em;
+  font-size: 1.4em;
 }
 
-code.highlight{
-	border-top-style: solid;
-	border-top-width: 5px;
-	border-top-color: #587feb;
+.md-typeset h3 { font-size: 1.15em; }
+
+.page-path {
+  color: var(--md-typeset-a-color);
+  font-size: .84em;
+  font-weight: 600;
+  margin-bottom: .75rem;
 }
 
-code.language-python {
-	margin-top: 0px;
-	padding-left: 10px;
-	display: block;
-	font-weight: bold;
-	/* font-size inherited from code selector */
+.page-path span {
+  margin: 0 .35rem;
+  color: var(--md-default-fg-color--light);
 }
 
-/* Responsive code font sizes */
-@media screen and (max-width: 768px) {
-	code {
-		font-size: 0.8rem; /* ~13px on mobile */
-	}
+/* Retain Material's drawer controls on smaller screens. */
+.md-nav {
+  font-size: .705rem;
+  line-height: 1.5;
 }
 
-
-/******************* Class Region ***************************/
-div.doc-class {
-	margin-bottom: 100px;
-	padding-right: 3px;
-	border-top-width: 5px;
-	border-top-style: solid;
-	border-top-color: #0eb0c9;
+.md-nav--primary .md-nav__link--active {
+  background: var(--doc-active);
+  border-radius: .22rem;
+  color: var(--md-typeset-a-color);
+  font-weight: 650;
 }
 
-
-/******************* Function Region ***************************/
-div.md-typeset__table {
-	padding-right: 16px;
-	margin-bottom: 0px;
-	font-weight: bold;
+@media (min-width: 76.25em) {
+  .md-main__inner { margin-top: 1.6rem; }
+  .md-sidebar--primary { width: 12.15rem; }
+  .md-content__inner { margin-inline: 1.75rem; }
+  .md-nav--primary > .md-nav__title { display: none; }
+  .md-nav--primary .md-nav__link {
+    margin: .05rem 0;
+    padding: .24rem .4rem;
+  }
 }
 
-div.doc-function {
-	align-self: flex-start;
-	border-right-width: 1px;
-	border-right-style : solid;
-	border-right-color: #d6d6d6;
-	padding-bottom: 0px;
-	margin-bottom: 18px;
+@media (min-width: 60em) {
+  .md-sidebar--secondary .md-nav__title {
+    color: var(--doc-heading);
+    padding-bottom: .3rem;
+  }
+
+  .md-sidebar--secondary .md-nav__link {
+    margin: 0;
+    padding: .25rem 0 .25rem .75rem;
+    border-inline-start: 1px solid var(--doc-rule);
+  }
+
+  .md-sidebar--secondary .md-nav__link--active {
+    border-inline-start: 2px solid currentColor;
+    color: var(--md-typeset-a-color);
+  }
 }
 
+/* Code, example output and API signatures. */
+.md-typeset code { font-size: .875em; }
 
-
-/******************* Details ***************************/
-summary {
-	text-align: left;
-	font-weight: bold;
+[data-md-color-scheme="default"] .md-typeset .highlight :is(.nn, .nb) {
+  color: #733488;
 }
 
+.md-typeset pre > code {
+  background: var(--doc-example);
+  border: 1px solid var(--doc-rule);
+  border-radius: .32rem;
+  padding: .8rem 1rem;
+  font-size: .86em;
+  line-height: 1.7;
+}
 
-em {
-	text-align: center;
-	font-style: italic;
+.md-typeset .jupyter-wrapper .jp-InputArea-editor {
+  background: var(--doc-example);
+  border: 1px solid var(--doc-rule);
+  border-radius: .32rem;
+}
+
+.md-typeset .jupyter-wrapper .jp-InputArea-editor pre {
+  font-family: var(--md-code-font);
+  line-height: 1.6;
+}
+
+.output-caption {
+  color: var(--md-default-fg-color--light);
+  font-size: .84em;
+  font-weight: 600;
+}
+
+.output-caption + .highlight pre { margin-top: .25rem; }
+.output-caption + .highlight code {
+  background: var(--doc-output);
+  padding-block: .55rem;
+}
+
+.md-typeset .doc-class {
+  border-top: 1px solid var(--doc-rule);
+  margin: 1.8rem 0;
+  padding-top: .2rem;
+}
+
+.md-typeset .doc-heading code {
+  color: var(--doc-heading);
+  background: transparent;
+  padding: 0;
+  font-size: .94em;
+  overflow-wrap: anywhere;
+}
+
+.md-typeset .doc-function > .doc-heading code {
+  display: block;
+  background: var(--doc-example);
+  border-inline-start: 3px solid var(--md-typeset-a-color);
+  padding: .45rem .6rem;
+  line-height: 1.55;
+  white-space: normal;
+}
+
+.md-typeset .doc-section-item .doc-md-description,
+.md-typeset .doc-section-item .doc-md-description > p:first-child {
+  display: inline;
+}
+
+@media (max-width: 44.984em) {
+  .md-typeset h1 { font-size: 1.72em; }
+  .md-typeset h2 { font-size: 1.27em; }
+  .md-typeset pre > code {
+    font-size: .84em;
+    border-radius: 0;
+  }
+
+  .md-typeset .jupyter-wrapper :is(.jp-InputPrompt, .jp-OutputPrompt) {
+    display: none;
+  }
 }

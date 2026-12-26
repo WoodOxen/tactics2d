@@ -34,7 +34,7 @@ _INFERENCE_BATCH_SIZE = 4
 class BitsBehaviorModel(BehaviorModelBase):
     """Public BITS-style behavior model entry point.
 
-    Build one with :meth:`from_checkpoint` or :meth:`from_trained_planner`.
+    Build one with `from_checkpoint()` or `from_trained_planner()`.
     """
 
     def __init__(
@@ -124,8 +124,10 @@ class BitsBehaviorModel(BehaviorModelBase):
         Checkpoint metadata overrides explicit architecture arguments.
 
         Args:
-            planner_checkpoint: Trained spatial planner checkpoint.
-            predictor_checkpoint (optional): Official TBSIM predictor checkpoint. Defaults to None.
+            planner_checkpoint (str | PathLike | Mapping): File path or loaded checkpoint
+                for the trained spatial planner.
+            predictor_checkpoint (str | PathLike | Mapping, optional): File path or loaded
+                checkpoint for the official TBSIM predictor. Defaults to None.
             separate_planner_encoder (bool, optional): Keep the planner's own
                 trained encoder instead of letting the predictor's encoder
                 overwrite it. Defaults to True.

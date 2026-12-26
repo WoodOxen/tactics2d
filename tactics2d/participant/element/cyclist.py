@@ -72,7 +72,8 @@ class Cyclist(ParticipantBase):
             max_speed (float): The maximum speed of the cyclist. The unit is meter per second.
             max_accel (float): The maximum acceleration of the cyclist. The unit is meter per second squared.
             verify (bool): Whether to verify the trajectory to bind or the state to add.
-            physics_model (PhysicsModelBase): The physics model of the cyclist. Defaults to None. If the physics model is a custom model, it should be an instance of the [`PhysicsModelBase`](../api/physics.md/#PhysicsModelBase) class.
+            physics_model (PhysicsModelBase): Custom [physics model][tactics2d.physics.PhysicsModelBase].
+                Used when `verify=True`.
         """
         super().__init__(id_, type_, trajectory, **kwargs)
 
@@ -114,7 +115,7 @@ class Cyclist(ParticipantBase):
         Args:
             type_name (str): The name of the template parameter set to load.
             overwrite (bool, optional): Whether to overwrite attributes that are not None with the template's value.
-            template (dict, CYCLIST_TEMPLATE): The template to load from. The available template names are ["cyclist", "moped", "motorcycle"]. You can check the details by calling [`tactics2d.participant.element.list_cyclist_templates()`](#tactics2d.participant.element.list_cyclist_templates).
+            template (dict, CYCLIST_TEMPLATE): The template to load from. The available template names are ["cyclist", "moped", "motorcycle"]. You can check the details by calling [list_cyclist_templates()][tactics2d.participant.element.list_cyclist_templates].
         """
         if template is None:
             template = CYCLIST_TEMPLATE
@@ -135,7 +136,7 @@ class Cyclist(ParticipantBase):
             trajectory (Trajectory): The trajectory to bind.
 
         Raises:
-            TypeError: If the input trajectory is not of type [`Trajectory`](#tactics2d.participant.trajectory.Trajectory).
+            TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
         """
         if not isinstance(trajectory, Trajectory):
             raise TypeError("The trajectory must be an instance of Trajectory.")

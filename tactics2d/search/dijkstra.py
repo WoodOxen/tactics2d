@@ -45,9 +45,9 @@ class Dijkstra:
                 cost arrays, and parent mapping. Useful for visualization and debugging.
 
         Returns:
-            np.ndarray or None: The optimal path from start to target as a Nx2 array
-            of world coordinates. Returns None if no path exists. Returns a single
-            point array [[x, y]] if start and target are the same.
+            path (Optional[np.ndarray]): World coordinates of the path in an `(N, 2)`
+                array, or `None` if no path was found. If both endpoints map to the
+                same cell, the array contains just the starting point.
 
         Raises:
             ValueError: If start or target coordinates are outside the boundary.

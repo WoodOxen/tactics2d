@@ -27,7 +27,7 @@ class TimeExceed(EventBase):
         """This function updates the time step counter.
 
         Returns:
-            If the time step counter exceeds the maximum time step, return True; otherwise, return False.
+            exceeded (bool): `True` once the number of calls since reset exceeds `max_step`.
         """
         self.cnt_step += 1
         return self.cnt_step > self.max_step

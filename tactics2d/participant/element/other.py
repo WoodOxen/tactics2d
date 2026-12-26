@@ -93,7 +93,7 @@ class Other(ParticipantBase):
             trajectory (Trajectory, optional): The trajectory of the traffic participant.
 
         Raises:
-            TypeError: If the input trajectory is not of type [`Trajectory`](#tactics2d.participant.trajectory.Trajectory).
+            TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
         """
         if not isinstance(trajectory, Trajectory):
             raise TypeError(
