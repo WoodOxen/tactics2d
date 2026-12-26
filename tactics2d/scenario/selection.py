@@ -5,9 +5,17 @@
 
 from dataclasses import dataclass
 from math import isfinite
+from numbers import Integral
 
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
+
+ParticipantID = int | str
+
+
+def check_id(pid):
+    if isinstance(pid, bool) or not isinstance(pid, (str, Integral)):
+        raise ValueError(f"Expected a string or integer ID, got {pid!r}")
 
 
 def check_region(region):
@@ -84,6 +92,11 @@ class ParticipantFilter:
             raise ValueError("at_frame requires reference_time_ms")
         if region is None and self.buffer_m:
             raise ValueError("A participant buffer requires a region")
+        for ids in (self.include_ids, self.exclude_ids):
+            if isinstance(ids, str):
+                raise ValueError("Pass a collection of IDs, e.g. ['AV']")
+            for pid in ids:
+                check_id(pid)
         required = required.union(self.include_ids)
         if missing := required.difference(actors):
             raise ValueError(f"Required participants missing in window: {missing}")

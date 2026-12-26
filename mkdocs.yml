@@ -35,6 +35,7 @@ nav:
     - tactics2d.participant: "api/participant.md"
     - tactics2d.physics: "api/physics.md"
     - tactics2d.routing: "api/routing.md"
+    - tactics2d.scenario: "api/scenario.md"
     - tactics2d.search: "api/search.md"
     - tactics2d.traffic: "api/traffic.md"
   - Tutorials:
@@ -125,6 +126,7 @@ plugins:
             tactics2d.participant: 交通参与者 · participant
             tactics2d.physics: 动力学 · physics
             tactics2d.routing: 路由规划 · routing
+            tactics2d.scenario: 场景制样 · scenario
             tactics2d.search: 路径搜索 · search
             tactics2d.traffic: 交通场景 · traffic
             Tutorials: 教程

@@ -137,7 +137,11 @@ def _restore(record, fps):
         setattr(actor, key, value)
     traj = Trajectory(actor.id_, fps, stable)
     for row in states:
-        if len(row) != len(_STATE_FIELDS) or (traj.frames and row[0] <= traj.last_frame):
+        if (
+            len(row) != len(_STATE_FIELDS)
+            or type(row[0]) is not int
+            or (traj.frames and row[0] <= traj.last_frame)
+        ):
             raise ValueError(f"Invalid or unordered trajectory for {actor.id_!r}")
         traj.add_state(State(*row))
     actor.trajectory = traj
@@ -181,7 +185,7 @@ def _torch():
 
 def save(scenario, path):
     """Atomically save a validated scenario as a single .tactics or .pt file."""
-    scenario.validate()
+    diagnostics = scenario.validate()
     path = Path(path)
     fields = {
         key: getattr(scenario, key)
@@ -215,6 +219,7 @@ def save(scenario, path):
             else:
                 raise ValueError("Use .tactics or .pt")
         os.replace(handle.name, path)
+        return diagnostics
     finally:
         Path(handle.name).unlink(missing_ok=True)
 

@@ -6,7 +6,7 @@
 from bisect import bisect_left
 from copy import deepcopy
 from fractions import Fraction
-from math import atan2, cos, sin
+from math import atan2, ceil, cos, sin
 from numbers import Integral
 
 from tactics2d.participant.trajectory import State, Trajectory
@@ -62,7 +62,7 @@ def resample(actor, frames, stop, fps, max_gap_ms):
     limit = max_gap_ms
     if limit is None:
         # Unknown source frequency: exact observations only.
-        limit = -(-1000 // source.fps) if source.fps else 0
+        limit = ceil(1000 / source.fps) if source.fps else 0
     result = {}
     interpolated = []
     for t in frames:

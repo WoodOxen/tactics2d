@@ -5,7 +5,6 @@
 
 from dataclasses import dataclass, field
 from math import isfinite
-from numbers import Integral
 
 from tactics2d.map.element import Map
 from tactics2d.participant.element import ParticipantBase
@@ -14,13 +13,7 @@ from tactics2d.participant.trajectory import State
 from . import io
 from .map_extraction import validate_map
 from .sampling import grid
-
-ParticipantID = int | str
-
-
-def check_id(pid):
-    if isinstance(pid, bool) or not isinstance(pid, (str, Integral)):
-        raise ValueError(f"Expected a string or integer ID, got {pid!r}")
+from .selection import ParticipantID, check_id
 
 
 def checked_ids(ids, participants):
@@ -118,6 +111,8 @@ class Scenario:
         for pid, p in self.participants.items():
             check_id(pid)
             traj = p.trajectory
+            check_id(p.id_)
+            check_id(traj.id_)
             if p.id_ != pid or traj.id_ != pid:
                 raise ValueError(f"Participant/trajectory ID mismatch for {pid!r}")
             if (
@@ -146,7 +141,7 @@ class Scenario:
             ):
                 raise ValueError(f"Invalid interpolation provenance for {key!r}")
         if self.map_ is not None:
-            warnings.extend(validate_map(self.map_))
+            warnings.extend(validate_map(self.map_, self.time_range))
             if self.map_.lanes:
                 xmin, xmax, ymin, ymax = self.map_.boundary
                 for pid, p in self.participants.items():
@@ -158,8 +153,8 @@ class Scenario:
         return warnings
 
     def save(self, path):
-        """Write this sample to .tactics or .pt according to the path suffix."""
-        io.save(self, path)
+        """Write a .tactics or .pt sample and return validation warnings."""
+        return io.save(self, path)
 
     @classmethod
     def load(cls, path):
@@ -168,13 +163,15 @@ class Scenario:
         scene.validate()
         return scene
 
-    def visualize(self, ax=None):
-        """Draw a static XY overview in metres. Return a Matplotlib axes without calling show."""
+    def visualize(self, ax=None, *, labels=False):
+        """Draw trajectories in metres, optionally labeling IDs and groups. Return the axes."""
         from matplotlib import pyplot as plt
 
         if ax is None:
             _, ax = plt.subplots()
         if self.map_ is not None:
+            for area in self.map_.areas.values():
+                ax.fill(*area.geometry.exterior.xy, color="0.92")
             for lane in self.map_.lanes.values():
                 ax.plot(*lane.geometry.xy, color="0.75", linewidth=0.8)
             for line in self.map_.roadlines.values():
@@ -185,6 +182,10 @@ class Scenario:
                 if key == self.ego_id
                 else "tab:orange" if key in self.target_ids else "tab:blue"
             )
+            if labels:
+                names = [name for name, members in self.groups.items() if key in members]
+                point = actor.trajectory.initial_state.location
+                ax.annotate(" ".join([repr(key), *names]), point, color=color)
             states = actor.trajectory.history_states.values()
             ax.plot([s.x for s in states], [s.y for s in states], color=color, marker=".")
         ax.set_aspect("equal")

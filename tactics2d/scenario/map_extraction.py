@@ -42,42 +42,85 @@ def _clip_line(line, region, key):
 
 
 def _clip_lane(lane, region):
+    if not _shape(lane).is_valid:
+        raise ValueError(f"Cannot clip invalid outline on lane {lane.id_!r}")
     if region.covers(_shape(lane)):
         return
+    if {"access_segments", "boundary_segments"}.intersection(lane.custom_tags or {}):
+        raise ValueError(f"Cannot rebase segmented rules on lane {lane.id_!r}. Use select")
     if lane.left_side is None or lane.right_side is None:
         raise ValueError(f"Lane {lane.id_!r} has no paired sides for clipping")
     left = _clip_line(lane.left_side, region, lane.id_)
     right = _clip_line(lane.right_side, region, lane.id_)
     ring = LinearRing([*left.coords, *reversed(right.coords)])
-    if not Polygon(ring).is_valid or not region.buffer(1e-7).covers(ring):
+    expected = _shape(lane).intersection(region)
+    if (
+        not Polygon(ring).is_valid
+        or not isinstance(expected, Polygon)
+        or Polygon(ring).symmetric_difference(expected).area > 1e-7
+        or not region.buffer(1e-7).covers(Polygon(ring))
+    ):
         raise ValueError(f"Ambiguous clipped outline for lane {lane.id_!r}")
     lane.geometry = ring
     lane.left_side = left
     lane.right_side = right
     center = lane.explicit_centerline
     lane.set_centerline(_clip_line(center, region, lane.id_) if center is not None else None)
-    if lane.custom_tags and "centerline" in lane.custom_tags:
-        lane.custom_tags["centerline"] = list(lane.explicit_centerline.coords)
 
 
-def _junction(source, lanes, original, region):
-    # OpenDRIVE lane links can be road-local numbers, not global Map IDs.
+def _endpoints(lanes, cuts):
+    # Keep OpenDRIVE road-local IDs separate from native, globally unique lane IDs.
+    endpoints = set()
+    for key, lane in lanes.items():
+        tags = lane.custom_tags or {}
+        for end in ("start", "end"):
+            if (key, end) in cuts:
+                continue
+            endpoints.add((None, key, end))
+            if "xodr_road_id" in tags and "xodr_lane_id" in tags:
+                endpoints.add((str(tags["xodr_road_id"]), str(tags["xodr_lane_id"]), end))
+    return endpoints
+
+
+def _has_link(connection, pair, endpoints):
+    a, b = pair
+    if connection.incoming_road is None:
+        return (None, a, "end") in endpoints and (None, b, "start") in endpoints
+    return (str(connection.incoming_road), str(a), "end") in endpoints and (
+        str(connection.connecting_road),
+        str(b),
+        "start",
+    ) in endpoints
+
+
+def _junction(source, endpoints, region):
     local = deepcopy(source)
-    if source.incoming_road is None:
-        local.lane_links = [(a, b) for a, b in source.lane_links if a in lanes and b in lanes]
+    local.lane_links = [pair for pair in source.lane_links if _has_link(source, pair, endpoints)]
     local.connections = {}
     for key, connection in source.connections.items():
-        child = _junction(connection, lanes, original, region)
+        child = _junction(connection, endpoints, region)
         if child is not None:
             local.connections[key] = child
     tags = source.custom_tags or {}
     if "x" in tags and "y" in tags and region.covers(Point(float(tags["x"]), float(tags["y"]))):
         return local
-    if source.incoming_road is not None:
-        roads = {str((original.lanes[i].custom_tags or {}).get("road_id")) for i in lanes}
-        if str(source.incoming_road) not in roads or str(source.connecting_road) not in roads:
-            return None
     return local if local.connections or local.lane_links else None
+
+
+def _separate_links(result, cuts=()):
+    external = {}
+    retained = result.lanes.keys()
+    for key, lane in result.lanes.items():
+        for rel in RELATIONS:
+            values = getattr(lane, rel)
+            removed = values - retained
+            if rel in ("predecessors", "successors"):
+                a, b = ("start", "end") if rel == "predecessors" else ("end", "start")
+                removed.update(i for i in values if (key, a) in cuts or (i, b) in cuts)
+            if removed:
+                external.setdefault(key, {})[rel] = removed
+            setattr(lane, rel, values - removed)
+    return external
 
 
 def _time_filter(map_, interval):
@@ -119,7 +162,7 @@ class MapFilter:
                 raise ValueError("Map clipping or buffering requires a region")
             result = deepcopy(source)
             _time_filter(result, time_range)
-            return result, {}
+            return result, _separate_links(result)
         region = check_region(region)
         if self.buffer_m:
             region = region.buffer(self.buffer_m)
@@ -135,11 +178,11 @@ class MapFilter:
                 n for k in lane_ids for rel in RELATIONS for n in getattr(source.lanes[k], rel)
             }
             lane_ids.update(neighbors.intersection(source.lanes))
-        external = {}
         result = Map(source.name, source.scenario_type, source.country)
         lines = set()
         rules = set()
         nodes = set()
+        cuts = set()
         with result.batch_load():
             for key, original in source.lanes.items():
                 if key not in lane_ids:
@@ -147,12 +190,14 @@ class MapFilter:
                 lane = deepcopy(original)
                 if self.mode == "clip":
                     _clip_lane(lane, region)
-                for rel in RELATIONS:
-                    values = getattr(lane, rel)
-                    removed = values - lane_ids
-                    if removed:
-                        external.setdefault(key, {})[rel] = removed
-                    setattr(lane, rel, values & lane_ids)
+                    for index, end in ((0, "start"), (-1, "end")):
+                        if any(
+                            getattr(original, side).coords[index]
+                            != getattr(lane, side).coords[index]
+                            for side in ("left_side", "right_side")
+                            if getattr(lane, side) is not None
+                        ):
+                            cuts.add((key, end))
                 result.add_lane(lane)
                 lines.update(_lines(lane))
                 rules.update(lane.regulatory_ids)
@@ -208,15 +253,16 @@ class MapFilter:
             for key, node in source.nodes.items():
                 if key in nodes or region.covers(node.location):
                     result.add_node(deepcopy(node))
+            endpoints = _endpoints(result.lanes, cuts)
             for junction in source.junctions.values():
-                local = _junction(junction, lane_ids, source, region)
+                local = _junction(junction, endpoints, region)
                 if local is not None:
                     result.add_junction(local)
         _time_filter(result, time_range)
-        return result, external
+        return result, _separate_links(result, cuts)
 
 
-def validate_map(map_):
+def validate_map(map_, interval):
     """Check references and travel-oriented connections without repairing source data."""
     warnings = []
     for element in [*map_.lanes.values(), *map_.areas.values()]:
@@ -225,7 +271,15 @@ def validate_map(map_):
         )
         if missing:
             raise ValueError(f"Element {element.id_!r} references missing map IDs {missing}")
-        if element.geometry is None or not element.geometry.is_valid:
+        if element.geometry is None or element.geometry.is_empty:
+            raise ValueError(f"Missing geometry on element {element.id_!r}")
+        if not _shape(element).is_valid:
+            center = getattr(element, "explicit_centerline", None)
+            if center is not None and center.is_valid and not center.is_empty:
+                warnings.append(
+                    f"Invalid outline on lane {element.id_!r}, source geometry retained"
+                )
+                continue
             raise ValueError(f"Invalid geometry on element {element.id_!r}")
     for key, lane in map_.lanes.items():
         for relation, inverse in zip(
@@ -234,6 +288,33 @@ def validate_map(map_):
             for peer in getattr(lane, relation):
                 if peer not in map_.lanes:
                     raise ValueError(f"Lane {key!r} references missing lane {peer!r}")
+                # Opposite travel directions can put a shared divider on the same side.
+                if relation in ("left_neighbors", "right_neighbors") and key in getattr(
+                    map_.lanes[peer], relation
+                ):
+                    continue
                 if key not in getattr(map_.lanes[peer], inverse):
                     warnings.append(f"Asymmetric {relation} from {key!r} to {peer!r}")
+    for key, rule in map_.regulations.items():
+        tags = rule.custom_tags or {}
+        missing = (set(rule.nodes) - map_.nodes.keys()) | (
+            (set(rule.ways) | set(rule.relations)) - map_.ids.keys()
+        )
+        lane_refs = set(tags.get("lane_ids", []))
+        if "lane_id" in tags:
+            lane_refs.add(tags["lane_id"])
+        missing.update(lane_refs - map_.lanes.keys())
+        if missing:
+            raise ValueError(f"Rule {key!r} references missing map IDs {missing}")
+        times = [entry["time_ms"] for entry in tags.get("states", [])]
+        if any(not interval[0] <= t < interval[1] for t in times):
+            raise ValueError(f"Out-of-window state in rule {key!r}")
+    endpoints = _endpoints(map_.lanes, ())
+    pending = list(map_.junctions.values())
+    while pending:
+        junction = pending.pop()
+        pending.extend(junction.connections.values())
+        for pair in junction.lane_links:
+            if not _has_link(junction, pair, endpoints):
+                raise ValueError(f"Unresolved lane link {pair!r} in junction {junction.id_!r}")
     return warnings

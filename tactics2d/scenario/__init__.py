@@ -3,9 +3,16 @@
 
 """Offline, self-contained traffic scenes built from native Tactics2D objects."""
 
-from .builder import ScenarioBuilder
+from .builder import ScenarioBuilder, validate_manifests
 from .map_extraction import MapFilter
 from .scenario import Scenario
 from .selection import ParticipantFilter, Region
 
-__all__ = ["Scenario", "ScenarioBuilder", "ParticipantFilter", "Region", "MapFilter"]
+__all__ = [
+    "Scenario",
+    "ScenarioBuilder",
+    "ParticipantFilter",
+    "Region",
+    "MapFilter",
+    "validate_manifests",
+]
