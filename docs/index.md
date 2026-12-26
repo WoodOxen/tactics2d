@@ -14,6 +14,12 @@
 > This is the official codebase for Course AU7043 in Shanghai Jiao Tong University.
 > **For those who are taking this course, please download this repository by `git pull` command!**
 
+<span id="tactics2d"></span>
+
+## Quick start
+
+Follow the [installation guide](installation.md) to get started with Tactics2D.
+
 ## About
 
 Welcome to the official documentation of Python Library tactics2d!

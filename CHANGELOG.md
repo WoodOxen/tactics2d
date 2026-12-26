@@ -5,6 +5,7 @@
 
 ### Added
 
+- Generate Chinese documentation for guides, notebooks and API descriptions from a shared translation catalog.
 - Infer missing Lanelet2 connections and neighbors from geometry with `Map.build_lane_topology()`.
 - Parse directed SUMO and OpenDRIVE lane links, turns, markings and access rules.
   Use `Router(participant=...)` to restrict endpoint matching and routing to eligible lanes.

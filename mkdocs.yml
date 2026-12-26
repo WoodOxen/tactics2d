@@ -95,6 +95,7 @@ theme:
 hooks:
   - hooks/notebook_pages.py
   - hooks/notebook_admonitions.py
+  - hooks/translation.py
 
 plugins:
   - glightbox

@@ -1,0 +1,81 @@
+{
+  "api/map.md": {
+    "imported-geometry": "_2",
+    "lane-centerlines": "_1",
+    "routing-on-opendrive-networks": "opendrive",
+    "routing-on-sumo-networks": "sumo"
+  },
+  "api/participant.md": {
+    "cyclist-models": "_3",
+    "four-wheel-vehicle-models": "_2",
+    "pedestrian-models": "_4",
+    "templates-for-traffic-participants": "_1"
+  },
+  "api/routing.md": {
+    "route-by-road-user": "_1"
+  },
+  "community.md": {
+    "community": "_1",
+    "discord-group": "discord",
+    "how-to-contribute": "_2",
+    "star-history": "_3"
+  },
+  "dataset_support/index.md": {
+    "dataset-support": "_1"
+  },
+  "index.md": {
+    "about": "_1",
+    "quick-start": "_2"
+  },
+  "installation.md": {
+    "install-from-source": "_3",
+    "install-with-pypi": "pypi",
+    "installation": "_1",
+    "installation-on-linux": "linux",
+    "installation-on-windows": "windows",
+    "system-requirements": "_2",
+    "troubleshooting": "_5",
+    "verify-the-installation": "_4"
+  },
+  "publication.md": {
+    "publication": "_1",
+    "works-based-on-tactics2d": "tactics2d"
+  },
+  "release_notes.md": {
+    "added": "_4",
+    "added_3": "_7",
+    "changed": "_6",
+    "changed_3": "_8",
+    "changed_4": "_11",
+    "fixed": "_5",
+    "fixed_3": "_9",
+    "fixed_4": "_10",
+    "new-features": "_12",
+    "release-notes": "_1",
+    "removed": "_3",
+    "template": "_13",
+    "unreleased": "_2",
+    "version-016-2024-04-01": "016-2024-04-01",
+    "version-017-2024-05-22": "017-2024-05-22",
+    "version-018-2025-05-22": "018-2025-05-22"
+  },
+  "tutorial/browser_frontend.md": {
+    "browser-frontend": "_1",
+    "dataset-discovery": "_5",
+    "frame-rates-up-to-100-hz": "100-hz",
+    "frame-recording-and-replay-server": "_9",
+    "integration-with-environments": "_13",
+    "multiple-environments-on-one-server": "_6",
+    "offline-rendering-python": "python_1",
+    "practical-notes": "_10",
+    "preview-a-demo-map-or-dataset": "_4",
+    "recording": "_7",
+    "recording-output": "_14",
+    "remote-mode": "_3",
+    "screen-recording-browser": "_8",
+    "send-live-frames-from-python": "python",
+    "start-the-frontend": "_2",
+    "unified-display-backend": "_11",
+    "using-the-factory": "_12"
+  }
+}

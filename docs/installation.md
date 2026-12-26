@@ -39,6 +39,21 @@ cd tactics2d
 pip install -v .
 ```
 
-If no errors occurs, you should have installed `tactics2d` successfully.
+## Installation on Windows
+
+Install Microsoft Visual C++ Build Tools to build the native extensions from source.
+
+## Verify the installation
+
+Print the installed version to check that Python can import Tactics2D.
+
+```bash
+python -c "import tactics2d; print(tactics2d.__version__)"
+```
+
+## Troubleshooting
+
+- If the build cannot find a C++ compiler, install g++ on Linux or Microsoft Visual C++ Build Tools on Windows.
+- If package versions conflict, install Tactics2D in a fresh virtual or Conda environment.
 
 ## Configure Datasets
