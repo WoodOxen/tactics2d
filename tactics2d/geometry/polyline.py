@@ -146,13 +146,9 @@ def sample_uniformly(
         n_samples: Number of output points. Values below 2 are raised to 2.
 
     Returns:
-        A tuple ``(positions, headings, right_normals)``:
-
-        - **positions**: sampled points with shape ``(n_samples, 2)``.
-        - **headings**: tangent heading angles in radians with shape
-          ``(n_samples,)``.
-        - **right_normals**: unit right-normal vectors with shape
-          ``(n_samples, 2)``.
+        positions (np.ndarray): Sampled points with shape `(n_samples, 2)`.
+        headings (np.ndarray): Tangent angles in radians with shape `(n_samples,)`.
+        right_normals (np.ndarray): Unit right normals with shape `(n_samples, 2)`.
 
     Raises:
         ValueError: If ``pts`` does not have shape ``(N, 2)`` or contains

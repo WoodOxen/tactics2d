@@ -12,7 +12,7 @@ def as_point(point, name: str = "point") -> np.ndarray:
     """Convert input to a validated 2D point array.
 
     Args:
-        point: Array-like with exactly 2 elements.
+        point (ArrayLike): Coordinates with shape `(2,)`.
         name: Field name used in the error message.
 
     Returns:
@@ -59,8 +59,8 @@ def euclidean_distance(a, b) -> float:
     """Compute the Euclidean distance between two 2D points.
 
     Args:
-        a: First point as an array-like with at least 2 elements.
-        b: Second point as an array-like with at least 2 elements.
+        a (ArrayLike): First point with at least two coordinates.
+        b (ArrayLike): Second point with at least two coordinates.
 
     Returns:
         Euclidean distance between the first two coordinates of ``a`` and ``b``.
@@ -72,7 +72,7 @@ def transform_point(point, transform: np.ndarray) -> np.ndarray:
     """Apply a 3x3 homogeneous transform to a 2D point.
 
     Args:
-        point: Array-like point with at least two coordinates.
+        point (ArrayLike): Point with at least two coordinates.
         transform: Homogeneous transform matrix with shape ``(3, 3)``.
 
     Returns:
@@ -130,8 +130,8 @@ def boxes_overlap(box_a, box_b, margin: float = 1.0) -> bool:
     makes every pair overlap.
 
     Args:
-        box_a: First box as ``(x, y, yaw, length, width)``. Units are m and rad.
-        box_b: Second box as ``(x, y, yaw, length, width)``.
+        box_a (Sequence[float]): First box as `(x, y, yaw, length, width)` in metres and radians.
+        box_b (Sequence[float]): Second box in the same format.
         margin: Multiplicative scale applied to both boxes before testing.
             Defaults to 1.0, which keeps them at full size.
 
@@ -202,12 +202,12 @@ def oriented_box_corners(x, y, heading, length, width) -> np.ndarray:
     Broadcasts over the inputs.
 
     Args:
-        x: Centre x-coordinate in metres.
-        y: Centre y-coordinate in metres.
-        heading: Orientation in radians, counter-clockwise from the positive
+        x (ArrayLike): Centre x-coordinate in metres.
+        y (ArrayLike): Centre y-coordinate in metres.
+        heading (ArrayLike): Orientation in radians, counter-clockwise from the positive
             x-axis.
-        length: Box length along the heading direction in metres.
-        width: Box width perpendicular to the heading direction in metres.
+        length (ArrayLike): Box length along the heading direction in metres.
+        width (ArrayLike): Box width perpendicular to the heading direction in metres.
 
     Returns:
         An array of shape ``(..., 4, 2)`` holding the corner coordinates,
@@ -243,9 +243,9 @@ def rounded_box_distance(box_a, box_b, rounding: float = 0.7) -> np.ndarray:
     overlap, by the penetration depth.
 
     Args:
-        box_a: Box or boxes as ``(..., 5)`` holding ``(x, y, heading, length,
-            width)`` in metres and radians.
-        box_b: Second box or boxes, broadcastable against ``box_a``.
+        box_a (ArrayLike): Boxes of shape `(..., 5)` holding `(x, y, heading, length, width)`
+            in metres and radians.
+        box_b (ArrayLike): Second box or boxes, broadcastable against `box_a`.
         rounding: Corner rounding factor in ``[0, 1]``. Defaults to 0.7.
 
     Returns:
