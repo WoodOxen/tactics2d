@@ -5,6 +5,9 @@
 
 ### Added
 
+- Build standalone traffic scenarios with typed participant IDs, disjoint time windows,
+  local maps and annotations. Export to `.tactics` or `.pt` and audit manifests across batches.
+
 - Infer missing Lanelet2 connections and neighbors from geometry with `Map.build_lane_topology()`.
 - Parse directed SUMO and OpenDRIVE lane links, turns, markings and access rules.
   Use `Router(participant=...)` to restrict endpoint matching and routing to eligible lanes.
