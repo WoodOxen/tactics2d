@@ -1,0 +1,192 @@
+# Copyright (C) 2026, Tactics2D Authors. Released under the GNU GPLv3.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Independent, offline traffic samples using native Tactics2D objects."""
+
+from dataclasses import dataclass, field
+from math import isfinite
+from numbers import Integral
+
+from tactics2d.map.element import Map
+from tactics2d.participant.element import ParticipantBase
+from tactics2d.participant.trajectory import State
+
+from . import io
+from .map_extraction import validate_map
+from .sampling import grid
+
+ParticipantID = int | str
+
+
+def check_id(pid):
+    if isinstance(pid, bool) or not isinstance(pid, (str, Integral)):
+        raise ValueError(f"Expected a string or integer ID, got {pid!r}")
+
+
+def checked_ids(ids, participants):
+    if isinstance(ids, str):
+        raise ValueError("Pass a collection of IDs, e.g. ['AV']")
+    ids = list(ids)
+    for pid in ids:
+        check_id(pid)
+        if pid not in participants:
+            raise ValueError(f"Unknown participant {pid!r}")
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate participant annotation")
+    return ids
+
+
+@dataclass
+class Scenario:
+    """A self-contained sample with an absolute half-open time_range in milliseconds.
+
+    IDs retain their integer or string types. fps is the output grid rate in Hz.
+    Actors may be absent on some frames. Positions are map metres and headings radians.
+    """
+
+    id_: str
+    participants: dict[ParticipantID, ParticipantBase]
+    map_: Map | None
+    time_range: tuple[int, int]
+    fps: float
+    ego_id: ParticipantID | None = None
+    target_ids: list[ParticipantID] = field(default_factory=list)
+    groups: dict[str, list[ParticipantID]] = field(default_factory=dict)
+    metadata: dict = field(default_factory=dict)
+    external_links: dict = field(default_factory=dict)
+    interpolated_frames: dict = field(default_factory=dict)
+
+    @property
+    def frames(self):
+        """Return grid timestamps in absolute milliseconds."""
+        return grid(*self.time_range, self.fps)
+
+    @property
+    def duration(self):
+        """Duration in seconds, including the final sample period."""
+        return (self.time_range[1] - self.time_range[0]) / 1000
+
+    @property
+    def num_frames(self):
+        """Number of grid points."""
+        return len(self.frames)
+
+    @property
+    def num_participants(self):
+        """Number of retained participants."""
+        return len(self.participants)
+
+    @property
+    def ego(self):
+        """Return the reference participant, if annotated."""
+        return self.participants[self.ego_id] if self.ego_id is not None else None
+
+    @property
+    def targets(self):
+        """Return target participants in annotation order."""
+        return [self.participants[key] for key in self.target_ids]
+
+    def set_ego(self, participant_id):
+        """Assign an existing ego ID or clear it with None."""
+        if participant_id is not None:
+            checked_ids([participant_id], self.participants)
+        self.ego_id = participant_id
+
+    def set_targets(self, participant_ids):
+        """Assign distinct existing IDs, independent of the ego."""
+        self.target_ids = checked_ids(participant_ids, self.participants)
+
+    def add_group(self, name, participant_ids):
+        """Add a uniquely named group. A participant can belong to many groups."""
+        if not isinstance(name, str) or not name or name in self.groups:
+            raise ValueError(f"Invalid or duplicate group name {name!r}")
+        self.groups[name] = checked_ids(participant_ids, self.participants)
+
+    def validate(self):
+        """Return nonfatal diagnostics. Raise ValueError for invalid IDs, frames or geometry."""
+        if not self.participants:
+            raise ValueError("Empty scenario")
+        if self.ego_id is not None:
+            checked_ids([self.ego_id], self.participants)
+        checked_ids(self.target_ids, self.participants)
+        for name, ids in self.groups.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"Invalid group name {name!r}")
+            checked_ids(ids, self.participants)
+        valid = set(self.frames)
+        warnings = []
+        for pid, p in self.participants.items():
+            check_id(pid)
+            traj = p.trajectory
+            if p.id_ != pid or traj.id_ != pid:
+                raise ValueError(f"Participant/trajectory ID mismatch for {pid!r}")
+            if (
+                not traj.frames
+                or traj.frames != sorted(set(traj.frames))
+                or traj.frames != list(traj.history_states)
+            ):
+                raise ValueError(f"Invalid or unordered frames for {pid!r}")
+            for frame, s in traj.history_states.items():
+                if frame not in valid or frame != s.frame:
+                    raise ValueError(f"Off-grid frame {frame} on {pid!r}")
+                if (
+                    s.x is None
+                    or s.y is None
+                    or any(
+                        v is not None and not isfinite(v)
+                        for v in (getattr(s, k) for k in State.__annotations__)
+                    )
+                ):
+                    raise ValueError(f"Invalid state on {pid!r} at {frame} ms")
+            if len(traj.frames) < len(valid):
+                warnings.append(f"{pid!r} present on {len(traj.frames)}/{len(valid)} frames")
+        for key, times in self.interpolated_frames.items():
+            if key not in self.participants or not set(times).issubset(
+                self.participants[key].trajectory.frames
+            ):
+                raise ValueError(f"Invalid interpolation provenance for {key!r}")
+        if self.map_ is not None:
+            warnings.extend(validate_map(self.map_))
+            if self.map_.lanes:
+                xmin, xmax, ymin, ymax = self.map_.boundary
+                for pid, p in self.participants.items():
+                    if any(
+                        not (xmin <= s.x <= xmax and ymin <= s.y <= ymax)
+                        for s in p.trajectory.history_states.values()
+                    ):
+                        warnings.append(f"{pid!r} leaves the local map bounds")
+        return warnings
+
+    def save(self, path):
+        """Write this sample to .tactics or .pt according to the path suffix."""
+        io.save(self, path)
+
+    @classmethod
+    def load(cls, path):
+        """Load and validate an independent sample from a .tactics or .pt path."""
+        scene = cls(**io.load(path))
+        scene.validate()
+        return scene
+
+    def visualize(self, ax=None):
+        """Draw a static XY overview in metres. Return a Matplotlib axes without calling show."""
+        from matplotlib import pyplot as plt
+
+        if ax is None:
+            _, ax = plt.subplots()
+        if self.map_ is not None:
+            for lane in self.map_.lanes.values():
+                ax.plot(*lane.geometry.xy, color="0.75", linewidth=0.8)
+            for line in self.map_.roadlines.values():
+                ax.plot(*line.geometry.xy, color="0.5", linewidth=0.5)
+        for key, actor in self.participants.items():
+            color = (
+                "tab:red"
+                if key == self.ego_id
+                else "tab:orange" if key in self.target_ids else "tab:blue"
+            )
+            states = actor.trajectory.history_states.values()
+            ax.plot([s.x for s in states], [s.y for s in states], color=color, marker=".")
+        ax.set_aspect("equal")
+        ax.set(xlabel="x (m)", ylabel="y (m)")
+        return ax
