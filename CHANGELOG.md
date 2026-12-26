@@ -5,6 +5,9 @@
 
 ### Added
 
+- Read renumbered 10 Hz CitySim recordings, downsample raw 30 Hz tracks on their
+  original clock and preview calibrated GPS tracks on a sibling OpenDRIVE map.
+
 - Infer missing Lanelet2 connections and neighbors from geometry with `Map.build_lane_topology()`.
 - Parse directed SUMO and OpenDRIVE lane links, turns, markings and access rules.
   Use `Router(participant=...)` to restrict endpoint matching and routing to eligible lanes.
@@ -28,6 +31,9 @@
 - Improved behavior-model fidelity and rollout efficiency while keeping CPU smoke coverage for checkpoint-backed integrations.
 
 ### Fixed
+
+- Sort CitySim observations by vehicle and timestamp, reject duplicate samples,
+  convert mph to m/s precisely and start previews at the first available frame.
 
 - Fix discrete control in `ParkingEnv` so actions 0 through 4 match its `Discrete(5)` space.
 - Detect when a vehicle leaves the combined lane surface. In `RacingEnv`, report

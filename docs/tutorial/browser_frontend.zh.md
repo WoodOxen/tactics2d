@@ -114,10 +114,14 @@ OSM 地图。检测到的数据集、录像和地图会以两级下拉的形式�
 | NGSIM | `NGSIM/<location>/trajectories*.csv` | csv 同级 `gis-files/*.shp` 街道中心线（航向由运动方向推导） |
 | INTERACTION | `INTERACTION*/recorded_trackfiles/<scenario>/vehicle_tracks_XXX.csv` | `recorded_trackfiles/` 同级的 `maps/<scenario>.osm` |
 | DLP | `DLP/data/DJI_XXXX_*.json` | 数据目录内或上级的 `DLP.osm` |
-| CitySim | `CitySim/**/*.csv` | 无 |
+| CitySim | `CitySim/**/*.csv` | 可选，按同目录的 `citysim.json` 加载 XODR |
 | Argoverse 2 | `Argoverse2/<split>/<scenario>/`（parquet + `log_map_archive_*.json`） | 场景目录内的地图 json |
 | DriveInsightD | `DriveInsightD/<id>_scenario.xosc` | 同目录任意 `.xodr`（可选） |
 | WOMD | `WOMD/**/*.tfrecord*` 分片 | 分片内自带的逐场景矢量地图 |
+
+CitySim 默认按 30 Hz 读取并从首个有效时间戳开始回放。每个目录只放同一地点、
+同一帧率的录制。仅含 `{"fps": 10}` 的配置适用于已重新编号的 10 Hz 文件。
+原始文件降采样和矢量地图叠加见 [CitySim 配置](../api/dataset_parser.zh.md)。
 
 LevelX 录像按其注册的地图位置分组显示；路径式录像（NuPlan、NGSIM、INTERACTION、
 CitySim、Argoverse 2、WOMD）按顶层目录分组。不超过 32 MB 的 WOMD 分片会按场景

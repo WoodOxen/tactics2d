@@ -6,5 +6,36 @@ Read recorded trajectories and maps, then match participants to lanes.
 
 [Supported datasets](../dataset_support/index.md) · [Visualize a recording](../tutorial/dataset_visualization.ipynb)
 
+## CitySim clocks and maps
+
+Use `CitySimParser()` for raw 30 Hz frame numbers, `CitySimParser(fps=10)` for
+renumbered 10 Hz files or `CitySimParser(target_fps=10)` to keep multiples of
+three from raw data. Windows include both endpoints in absolute milliseconds.
+Gaps remain gaps and duplicate vehicle timestamps raise an error. Local tracks
+use the original axes in metres, course in radians and speed in m/s.
+
+Map mode requires vehicle center longitude and latitude, a metric horizontal
+OpenDRIVE projection and a site calibration. Save the following example as
+`citysim.json` beside the CSV. Replace the illustrative values with measured ones.
+
+```json
+{"fps": 30, "target_fps": 10, "xodr_file": "site.xodr", "course_axis_deg": 90, "offset_m": [0, 0]}
+```
+
+```python
+from tactics2d.dataset_parser import CitySimParser
+from tactics2d.map.parser import XODRParser
+
+parser = CitySimParser.from_config("site/citysim.json")
+road_map = XODRParser().parse(str(parser.xodr_file))
+agents, interval = parser.parse_trajectory("recording.csv", "site", time_range=(0, 3900))
+```
+
+Map yaw is counterclockwise from positive X, computed as `course_axis_deg - course`
+and converted to radians. The fixed XY translation `offset_m` is applied after
+projection. Calibrate each site separately. A missing GPS pair `(-1, -1)` raises
+by default. Set `"skip_missing_gps": true` to warn and omit those samples.
+Omit map options for recordings without GPS.
+
 ::: tactics2d.dataset_parser
     options: {toc_label: Dataset parser API}

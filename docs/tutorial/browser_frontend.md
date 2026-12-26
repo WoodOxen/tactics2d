@@ -124,10 +124,15 @@ without typing any path. Manual path fields remain available under the advanced
 | NGSIM | `NGSIM/<location>/trajectories*.csv` | `gis-files/*.shp` street centerlines next to the csv (headings derived from motion) |
 | INTERACTION | `INTERACTION*/recorded_trackfiles/<scenario>/vehicle_tracks_XXX.csv` | `maps/<scenario>.osm` next to `recorded_trackfiles/` |
 | DLP | `DLP/data/DJI_XXXX_*.json` | `DLP.osm` in or next to the data folder |
-| CitySim | `CitySim/**/*.csv` | none |
+| CitySim | `CitySim/**/*.csv` | optional sibling XODR named by `citysim.json` |
 | Argoverse 2 | `Argoverse2/<split>/<scenario>/` (parquet + `log_map_archive_*.json`) | per-scenario map json |
 | DriveInsightD | `DriveInsightD/<id>_scenario.xosc` | any `.xodr` in the same folder (optional) |
 | WOMD | `WOMD/**/*.tfrecord*` shards | per-scenario vector map inside the shard |
+
+CitySim defaults to 30 Hz and starts at the first available timestamp.
+Keep one site and source clock per directory. Use `{"fps": 10}` for renumbered
+10 Hz files. See [CitySim configuration](../api/dataset_parser.md) for
+downsampling and calibrated vector maps.
 
 LevelX recordings are grouped by their registered map location; path-style
 recordings (NuPlan, NGSIM, INTERACTION, CitySim, Argoverse 2, WOMD) are grouped

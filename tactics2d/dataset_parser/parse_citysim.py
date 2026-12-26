@@ -4,12 +4,16 @@
 """CitySim dataset parser implementation."""
 
 
+import json
 import logging
+import math
+import re
 from pathlib import Path
 from typing import Tuple
 
 import numpy as np
 import polars as pl
+from defusedxml import ElementTree
 
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
@@ -22,145 +26,242 @@ class CitySimParser:
         Zheng, Ou, et al. "CitySim: A drone-based vehicle trajectory dataset for safety-oriented research and digital twins." Transportation research record 2678.4 (2024): 606-621.
     """
 
-    def get_time_range(self, file: str, folder: str) -> Tuple[int, int]:
-        """This function gets the time range of a single trajectory data file.
+    def __init__(
+        self,
+        *,
+        fps: int = 30,
+        target_fps: int | None = None,
+        xodr_file: str | Path | None = None,
+        course_axis_deg: float | None = None,
+        offset_m: tuple[float, float] = (0.0, 0.0),
+        skip_missing_gps: bool = False,
+    ):
+        """Configure the source clock and optional GPS-to-OpenDRIVE conversion.
 
         Args:
-            file (str): The name of the trajectory data file. The file is expected to be a csv file.
-            folder (str): The path to the folder containing the trajectory data.
+            fps: Source frame numbers per second, 30 for raw or 10 for renumbered CSVs.
+            target_fps: Output rate. A 30 to 10 Hz conversion keeps multiples of three
+                on the original frame grid without interpolation or resetting time.
+            xodr_file: Local OpenDRIVE map with a metric horizontal geoReference.
+            course_axis_deg: Angle of local course zero in map degrees counterclockwise
+                from positive X. Required for projection. Course increases clockwise
+                in this map frame, so map yaw is axis minus course.
+            offset_m: Fixed XY translation in metres applied to projected positions.
+            skip_missing_gps: Warn and omit CitySim (-1, -1) GPS sentinels instead
+                of raising. No interpolation is performed.
 
-        Returns:
-            actual_time_range (Tuple[int, int]): The time range of the trajectory data. The first element is the start time. The second element is the end time. The unit of time stamp is millisecond.
+        Raises:
+            ValueError: For unsupported rates or an incomplete map calibration.
         """
-        df_track = pl.read_csv(Path(folder) / file)
+        if target_fps is None:
+            target_fps = fps
+        if fps not in (10, 30) or target_fps not in (10, 30) or target_fps > fps:
+            raise ValueError("CitySim requires 10 or 30 Hz and does not upsample")
+        self.fps = int(fps)
+        self.target_fps = int(target_fps)
+        self.xodr_file = Path(xodr_file) if xodr_file is not None else None
+        self.course_axis_deg = course_axis_deg
+        self.offset_m = tuple(offset_m)
+        if not isinstance(skip_missing_gps, bool):
+            raise ValueError("skip_missing_gps must be boolean")
+        self.skip_missing_gps = skip_missing_gps
+        if len(self.offset_m) != 2 or not all(math.isfinite(v) for v in self.offset_m):
+            raise ValueError("offset_m must contain two finite offsets in metres")
+        if self.xodr_file is None:
+            if course_axis_deg is not None or any(self.offset_m) or skip_missing_gps:
+                raise ValueError("Map calibration requires xodr_file")
+        elif course_axis_deg is None or not math.isfinite(course_axis_deg):
+            raise ValueError("GPS projection requires a calibrated course_axis_deg")
+        self._projector = None
 
-        start_frame = min(df_track["frameNum"])
-        end_frame = max(df_track["frameNum"])
+    @classmethod
+    def from_config(cls, path: str | Path) -> "CitySimParser":
+        """Read constructor options from a JSON file beside a recording.
 
-        actual_time_range = (int(start_frame * 1000 / 30), int(end_frame * 1000 / 30))
-        return actual_time_range
+        Args:
+            path: Path to a CitySim JSON configuration. The optional xodr_file
+                must be a file name in the same directory.
+        Raises:
+            ValueError: For an invalid configuration or map name.
+            OSError: If the configuration cannot be read.
+        """
+        path = Path(path)
+        options = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(options, dict) or "fps" not in options:
+            raise ValueError("CitySim configuration must specify fps")
+        if "xodr_file" in options:
+            name = options["xodr_file"]
+            if not isinstance(name, str) or Path(name).name != name or not name.endswith(".xodr"):
+                raise ValueError("xodr_file must be a sibling .xodr file")
+            options["xodr_file"] = path.parent / name
+        try:
+            return cls(**options)
+        except TypeError as exc:
+            raise ValueError(f"Invalid CitySim configuration in {path}: {exc}") from exc
+
+    def _valid_gps(self, df, path):
+        missing = (pl.col("carCenterLon") == -1) & (pl.col("carCenterLat") == -1)
+        count = df.select(missing.sum()).item()
+        if count:
+            if not self.skip_missing_gps:
+                raise ValueError(f"{count} missing GPS positions (-1, -1) in {path}")
+            logging.warning("Skipping %s missing GPS positions in %s", count, path)
+            df = df.filter(~missing.fill_null(False))
+        lon = df["carCenterLon"].to_numpy()
+        lat = df["carCenterLat"].to_numpy()
+        if not (np.all(np.abs(lon) <= 180) and np.all(np.abs(lat) <= 90)):
+            raise ValueError(f"Invalid CitySim GPS position in {path}")
+        return df
+
+    def _project(self, df):
+        from pyproj import Proj
+
+        if self._projector is None:
+            header = ElementTree.parse(self.xodr_file).find("header")
+            reference = header.findtext("geoReference") if header is not None else None
+            if not reference or not reference.strip():
+                raise ValueError(f"Missing geoReference in {self.xodr_file}")
+            if header.find("offset") is not None:
+                raise ValueError("OpenDRIVE header offsets are not supported for CitySim")
+            # CitySim uses horizontal GPS positions only, without a vertical datum grid.
+            reference = re.sub(r"\+(?:geoidgrids|vunits)=\S+", "", reference)
+            if "+units=m" not in reference.split():
+                raise ValueError("Expected a metric CitySim geoReference (+units=m)")
+            projection = Proj(reference.strip())
+            if not projection.crs.is_projected:
+                raise ValueError("Expected a projected CitySim geoReference")
+            self._projector = projection
+        lon = df["carCenterLon"].to_numpy()
+        lat = df["carCenterLat"].to_numpy()
+        x, y = self._projector(lon, lat, errcheck=True)
+        yaw = np.deg2rad(self.course_axis_deg - df["course"].to_numpy())
+        return df.with_columns(
+            pl.Series("carCenterX (m)", np.asarray(x) + self.offset_m[0]),
+            pl.Series("carCenterY (m)", np.asarray(y) + self.offset_m[1]),
+            pl.Series("heading (radian)", np.arctan2(np.sin(yaw), np.cos(yaw))),
+        )
+
+    def _on_grid(self, df):
+        frames = df["frameNum"].to_numpy()
+        if not np.isfinite(frames).all() or (frames < 0).any() or (frames % 1 != 0).any():
+            raise ValueError("CitySim frameNum must be a nonnegative integer")
+        frame = pl.col("frameNum").cast(pl.Int64)
+        return df.filter(frame % (self.fps // self.target_fps) == 0).with_columns(
+            (frame * 1000 // self.fps).alias("frameNum (ms)")
+        )
+
+    def _read_grid(self, path, columns):
+        if self.xodr_file is not None:
+            columns = [*columns, "carCenterLat", "carCenterLon"]
+        try:
+            data = pl.read_csv(path, columns=columns, infer_schema_length=2000)
+        except pl.exceptions.ColumnNotFoundError as exc:
+            raise ValueError(f"Missing CitySim columns in {path}: {exc}") from exc
+        return self._on_grid(data)
+
+    def get_time_range(self, file: str, folder: str) -> Tuple[int, int]:
+        """Return inclusive first and last millisecond stamps on the configured grid.
+
+        Args:
+            file: CitySim CSV file name.
+            folder: Directory containing the file.
+        Raises:
+            ValueError: If the frame numbers are invalid or no frames survive sampling.
+        """
+        path = Path(folder) / file
+        df = self._read_grid(path, ["frameNum"])
+        if self.xodr_file is not None:
+            df = self._valid_gps(df, path)
+        if df.is_empty():
+            raise ValueError(f"No CitySim frames on the selected grid in {file}")
+        return df["frameNum (ms)"].min(), df["frameNum (ms)"].max()
+
+    def _read_tracks(self, path, time_range=None, ids=None):
+        columns = ["carId", "frameNum", "carCenterXft", "carCenterYft", "course", "speed"]
+        columns.extend(f"boundingBox{i}{axis}ft" for i in range(1, 5) for axis in "XY")
+        df = self._read_grid(path, columns)
+        if time_range is not None:
+            df = df.filter(pl.col("frameNum (ms)").is_between(*time_range))
+        if ids is not None:
+            df = df.filter(pl.col("carId").is_in([int(i) for i in ids]))
+        keys = ["carId", "frameNum (ms)"]
+        values = df["carId"].to_numpy()
+        if not np.isfinite(values).all() or (values % 1 != 0).any():
+            raise ValueError(f"Invalid CitySim carId in {path}")
+        df = df.sort(keys)
+        duplicates = df.select(keys).is_duplicated()
+        if duplicates.any():
+            extra = df.filter(duplicates).select(keys)
+            raise ValueError(
+                f"Duplicate CitySim carId/frameNum in {path}: "
+                f"{len(extra) - extra.n_unique()} extra observations"
+            )
+        df = df.with_columns(
+            (pl.col("carCenterXft") * 0.3048).alias("carCenterX (m)"),
+            (pl.col("carCenterYft") * 0.3048).alias("carCenterY (m)"),
+            (pl.col("course") * np.pi / 180).alias("heading (radian)"),
+            (pl.col("speed") * 0.44704).alias("speed (m/s)"),
+            *[
+                (pl.col(f"boundingBox{i}{axis}ft") * 0.3048).alias(f"boundingBox{i}{axis} (m)")
+                for i in range(1, 5)
+                for axis in "XY"
+            ],
+        )
+        if self.xodr_file is not None:
+            df = self._valid_gps(df, path)
+            if not df.is_empty():
+                df = self._project(df)
+        for column in df.columns:
+            if (
+                column.endswith((" (m)", " (radian)", " (m/s)"))
+                and not np.isfinite(df[column].to_numpy()).all()
+            ):
+                raise ValueError(f"Non-finite CitySim {column} in {path}")
+        return df
 
     def parse_trajectory(
         self, file: str, folder: str, time_range: Tuple[int, int] = None, ids: list = None
     ) -> Tuple[dict, Tuple[int, int]]:
-        """This function parses the trajectory data of CitySim datasets. The states were collected at 30Hz.
+        """Read the selected CitySim tracks in local or calibrated map coordinates.
 
         Args:
-            file (str): The name of the trajectory data file. The file is expected to be a csv file.
-            folder (str): The path to the folder containing the trajectory data.
-            time_range (Tuple[int, int], optional): The time range of the trajectory data to parse. The unit of time stamp is millisecond. If the time range is not given, the parser will parse the whole trajectory data. Defaults to None.
-            ids (list, optional): The list of trajectory ids that needs to parse. If this value is not specified, the parser will parse all the trajectories within the time range. Defaults to None.
+            file: CitySim CSV file name.
+            folder: Directory containing the file.
+            time_range: Inclusive absolute millisecond bounds, or all observations.
+            ids: Vehicle IDs to keep, or all vehicles.
 
         Returns:
-            participants (dict): A dictionary of participants. The keys are the ids of the participants. The values are the participants.
-            actual_stamp_range (Tuple[int, int]): The actual time range of the trajectory data. The first element is the start time. The second element is the end time. The unit of time stamp is millisecond.
+            Participants keyed by integer ID and the actual millisecond bounds.
+            An empty selection returns an empty dictionary and (None, None).
+
+        Raises:
+            ValueError: For invalid or duplicate observations or missing calibration data.
         """
-        if time_range is None:
-            time_range = (-np.inf, np.inf)
-
-        df_track = pl.read_csv(Path(folder) / file)
-
-        # Frame number to milliseconds (30Hz -> 1000ms/30 = frame duration)
-        df_track = df_track.with_columns(
-            (pl.col("frameNum") * 1000 / 30).cast(pl.Int64).alias("frameNum (ms)")
-        )
-
-        # Filter participant IDs
-        if ids is not None:
-            participant_ids = {int(x) for x in ids}
-        else:
-            participant_ids = set(df_track.select("carId").unique().to_series().to_list())
-
-        # Filter by carId and time range
-        df_track_filtered = df_track.filter(
-            (pl.col("carId").is_in(participant_ids))
-            & (pl.col("frameNum (ms)") >= time_range[0])
-            & (pl.col("frameNum (ms)") <= time_range[1])
-        )
-
-        # Add converted columns
-        df_track_filtered = df_track_filtered.with_columns(
-            [
-                (pl.col("carCenterXft") * 0.3048).alias("carCenterX (m)"),
-                (pl.col("carCenterYft") * 0.3048).alias("carCenterY (m)"),
-                (pl.col("boundingBox1Xft") * 0.3048).alias("boundingBox1X (m)"),
-                (pl.col("boundingBox1Yft") * 0.3048).alias("boundingBox1Y (m)"),
-                (pl.col("boundingBox2Xft") * 0.3048).alias("boundingBox2X (m)"),
-                (pl.col("boundingBox2Yft") * 0.3048).alias("boundingBox2Y (m)"),
-                (pl.col("boundingBox3Xft") * 0.3048).alias("boundingBox3X (m)"),
-                (pl.col("boundingBox3Yft") * 0.3048).alias("boundingBox3Y (m)"),
-                (pl.col("boundingBox4Xft") * 0.3048).alias("boundingBox4X (m)"),
-                (pl.col("boundingBox4Yft") * 0.3048).alias("boundingBox4Y (m)"),
-                (pl.col("course") * np.pi / 180).alias("heading (radian)"),
-                (pl.col("speed") * 0.447).alias("speed (m/s)"),
+        data = self._read_tracks(Path(folder) / file, time_range, ids)
+        stamps = data["frameNum (ms)"]
+        participants = {}
+        state_columns = [
+            "frameNum (ms)",
+            "carCenterX (m)",
+            "carCenterY (m)",
+            "heading (radian)",
+            "speed (m/s)",
+        ]
+        for (vehicle_id,), group in data.group_by("carId", maintain_order=True):
+            vehicle_id = int(vehicle_id)
+            # Only side lengths use the local bounding box in projected mode.
+            corners = [
+                (group[f"boundingBox{i}X (m)"][0], group[f"boundingBox{i}Y (m)"][0])
+                for i in range(1, 5)
             ]
-        )
-
-        # Extract actual timestamp range
-        actual_stamp_range = (
-            df_track_filtered.select(pl.col("frameNum (ms)").min())[0, 0],
-            df_track_filtered.select(pl.col("frameNum (ms)").max())[0, 0],
-        )
-
-        # Initialize participants and trajectories
-        participants = dict()
-        trajectories = dict()
-
-        grouped = df_track_filtered.group_by("carId")
-
-        for trajectory_id, group in grouped:
-            trajectory_id = int(trajectory_id[0])
-
-            # Initialize vehicle
-            if trajectory_id not in participants:
-                bx1 = group["boundingBox1X (m)"][0]
-                by1 = group["boundingBox1Y (m)"][0]
-                bx2 = group["boundingBox2X (m)"][0]
-                by2 = group["boundingBox2Y (m)"][0]
-                bx3 = group["boundingBox3X (m)"][0]
-                by3 = group["boundingBox3Y (m)"][0]
-                bx4 = group["boundingBox4X (m)"][0]
-                by4 = group["boundingBox4Y (m)"][0]
-
-                b1 = np.sqrt((bx2 - bx1) ** 2 + (by2 - by1) ** 2)
-                b2 = np.sqrt((bx3 - bx2) ** 2 + (by3 - by2) ** 2)
-                b3 = np.sqrt((bx4 - bx3) ** 2 + (by4 - by3) ** 2)
-                b4 = np.sqrt((bx1 - bx4) ** 2 + (by1 - by4) ** 2)
-
-                if np.abs(b3 - b1) > 0.1 or np.abs(b4 - b2) > 0.1:
-                    logging.warning(f"The shape of Vehicle {trajectory_id} is not a rectangle.")
-
-                a = (b1 + b3) / 2
-                b = (b2 + b4) / 2
-
-                participants[trajectory_id] = Vehicle(
-                    id_=trajectory_id, length=max(a, b), width=min(a, b)
-                )
-
-            # Initialize trajectory
-            if trajectory_id not in trajectories:
-                trajectories[trajectory_id] = Trajectory(
-                    id_=trajectory_id, fps=30.0, stable_freq=False
-                )
-
-            time_stamp_idx = group.columns.index("frameNum (ms)")
-            x_center_idx = group.columns.index("carCenterX (m)")
-            y_center_idx = group.columns.index("carCenterY (m)")
-            heading_idx = group.columns.index("heading (radian)")
-            speed_idx = group.columns.index("speed (m/s)")
-
-            for state_info in group.rows():
-                state = State(
-                    state_info[time_stamp_idx],
-                    x=state_info[x_center_idx],
-                    y=state_info[y_center_idx],
-                    heading=state_info[heading_idx],
-                    speed=state_info[speed_idx],
-                )
-
-                trajectories[trajectory_id].add_state(state)
-
-        for participant_id in participants.keys():
-            participants[participant_id].bind_trajectory(trajectories[participant_id])
-
-        return participants, actual_stamp_range
+            b1, b2, b3, b4 = (math.dist(corners[i - 1], corners[i]) for i in range(4))
+            if abs(b3 - b1) > 0.1 or abs(b4 - b2) > 0.1:
+                logging.warning("The shape of Vehicle %s is not a rectangle.", vehicle_id)
+            a, b = (b1 + b3) / 2, (b2 + b4) / 2
+            vehicle = Vehicle(id_=vehicle_id, length=max(a, b), width=min(a, b))
+            track = Trajectory(id_=vehicle_id, fps=float(self.target_fps), stable_freq=False)
+            for stamp, x, y, heading, speed in group.select(state_columns).iter_rows():
+                track.add_state(State(stamp, x=x, y=y, heading=heading, speed=speed))
+            vehicle.bind_trajectory(track)
+            participants[vehicle_id] = vehicle
+        return participants, (stamps.min(), stamps.max())

@@ -82,6 +82,8 @@ def test_argoverse2_parser(sub_folder, expected):
 def test_citysim_parser(ids, expected):
     folder = "./tactics2d/data/trajectory_sample/CitySim/Intersection B (Non-Signalized Intersection)/Trajectories"
     file = "IntersectionB-01.csv"
+    if not (Path(folder) / file).is_file():
+        pytest.skip("CitySim IntersectionB-01 sample is unavailable")
     dataset_parser = CitySimParser()
 
     t1 = time.time()
