@@ -428,3 +428,48 @@ def test_filter_ids_are_typed():
         b.build(**options, participant_filter=ParticipantFilter(exclude_ids=(True,)))
     with pytest.raises(ValueError, match="Required participants"):
         b.build(**options, ego_id="AV", region=lambda actors: actors["AV"])
+
+
+def test_quality_separates_grid_and_state_counts():
+    people = {0: actor(0, frames=[0, 200], fps=5), "0": actor("0", frames=[100], fps=10)}
+    s = ScenarioBuilder(people, time_range=(0, 350)).build(
+        start_time_ms=0, duration_s=0.4, fps=20, ego_id=0
+    )
+    q = s.quality()
+    assert (q.frames, q.observed_frames, q.interpolated_only_frames, q.empty_frames) == (8, 3, 2, 3)
+    assert q.coverage == 5 / 8 and q.observed_coverage == 3 / 8
+    assert (q.states, q.interpolated_states, q.ego_observed_frames) == (6, 3, 2)
+    assert q.interpolation_fraction == 0.5
+    assert q.lanes is q.outside_bounds_states is None
+    assert q.complete_tracks == 0
+
+
+def test_quality_map_counts_and_roundtrip(tmp_path):
+    s = ScenarioBuilder({"AV": actor(x=13), 1: actor(1, x=100)}, road()).build(
+        start_time_ms=0, duration_s=4, fps=10, region=Region.bbox(12, 18, -3, 3), target_ids=[1]
+    )
+    q = s.quality()
+    assert (q.lanes, q.external_links, q.invalid_lane_outlines) == (1, 2, 0)
+    assert q.outside_bounds_states == 40
+    assert q.complete_tracks == 2 and q.ego_observed_frames is None
+    s.save(tmp_path / "local.tactics")
+    assert Scenario.load(tmp_path / "local.tactics").quality() == q
+
+
+def test_offline_inspection_escapes_labels_and_preserves_gaps(tmp_path):
+    key = "</script><script>alert(1)</script>"
+    s = ScenarioBuilder(
+        {key: actor(key, frames=[0, 200], fps=5)}, recording_id=key, time_range=(0, 300)
+    ).build(start_time_ms=0, duration_s=0.4, fps=10, ego_id=key, groups={"pair": [key]})
+    path = s.inspect_html(tmp_path / "inspection.html")
+    html = path.read_text(encoding="utf-8")
+    assert key not in html
+    raw = html.split('<script id="scene" type="application/json">')[1].split("</script>")[0]
+    payload = json.loads(raw)
+    assert payload["name"] == s.id_
+    entry = payload["actors"][0]
+    assert entry["ego"] and entry["groups"] == ["pair"]
+    assert entry["states"][1][-1] is True and entry["states"][3] is None
+    assert payload["quality"]["empty_frames"] == 1
+    with pytest.raises(ValueError, match="html"):
+        s.inspect_html(tmp_path / "inspection.pt")

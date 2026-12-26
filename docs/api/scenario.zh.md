@@ -66,5 +66,20 @@ scene.save("annotated.pt")  # 可改用 annotated.tactics
 - `MapFilter(mode="clip")` 仅支持可可靠恢复的单段几何，要求拓扑扩展深度为零。断裂、边界缺失、分段通行规则或无法匹配的轮廓会报错。存在有效显式中心线的原始自交车道可原样保留并报告警告，禁止精裁。使用 `validate()` 查看缺帧、越界和地图警告。
 - `.tactics` 使用 gzip 压缩的 JSON，几何用 WKB 表示。可选 `.pt` 使用相同的版本化数据记录，以 `weights_only=True` 在 CPU 读取。两者都使用 `tactics2d.scenario/1`，不直接加载旧版任意 Python 对象。自定义参与者、地图扩展和模型运行状态需要另行适配。
 
+## 离线检查
+
+```python
+scene = Scenario.load("scene_0.tactics")
+quality = scene.quality()
+print(quality.coverage, quality.observed_coverage, quality.interpolation_fraction)
+scene.inspect_html("inspection.html")
+```
+
+浏览器打开生成的 HTML 即可逐帧播放、缩放、拖动、点击参与者或时间条。没有状态的时刻会留空，轨迹线在缺口处断开。文件内嵌轨迹、角色、地图轮廓和警告，分享时应视同场景数据。
+
+- `coverage` 按网格时刻计数，有任一参与者状态就计入。`observed_coverage` 要求至少一个状态没有被当前制样器标为插值。上游已做过的插值无法追溯。
+- `interpolation_fraction` 以全部参与者状态为分母。`complete_tracks` 统计覆盖所有网格时刻的参与者，包含插值。
+- 无地图时车道数为 `None`。越界统计使用地图外包矩形，不能据此判断车辆是否在车道内。
+
 ::: tactics2d.scenario
     options: {toc_label: 场景制样 API}

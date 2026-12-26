@@ -12,6 +12,7 @@ from tactics2d.participant.trajectory import State
 
 from . import io
 from .map_extraction import validate_map
+from .quality import ScenarioQuality, summarize
 from .sampling import grid
 from .selection import ParticipantID, check_id
 
@@ -162,6 +163,21 @@ class Scenario:
         scene = cls(**io.load(path))
         scene.validate()
         return scene
+
+    def quality(self) -> ScenarioQuality:
+        """Validate and count grid coverage, actor observations, gaps and map diagnostics."""
+        self.validate()
+        return summarize(self)
+
+    def inspect_html(self, path):
+        """Write a self-contained .html playback and quality report. Return its Path.
+
+        The report embeds participant positions, IDs, lane outlines and diagnostics.
+        No server or external resource is needed. Invalid samples raise ValueError.
+        """
+        from .inspection import write_inspection
+
+        return write_inspection(self, path)
 
     def visualize(self, ax=None, *, labels=False):
         """Draw trajectories in metres, optionally labeling IDs and groups. Return the axes."""

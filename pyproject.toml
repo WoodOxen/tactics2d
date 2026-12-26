@@ -69,6 +69,7 @@ include-package-data = true
 tactics2d = [
     "participant/trajectory_classifier.m",
     "display/renderers/web/static/**",
+    "scenario/inspection.html",
 ]
 
 [tool.setuptools.packages.find]

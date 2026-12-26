@@ -95,5 +95,23 @@ Both formats store data records tagged `tactics2d.scenario/1`. The native file u
 JSON with WKB geometry. PyTorch files load on CPU with `weights_only=True`. Legacy pickled
 objects, custom actors or map extensions and model runtime state require separate adapters.
 
+## Offline inspection
+
+```python
+scene = Scenario.load("scene_0.tactics")
+quality = scene.quality()
+print(quality.coverage, quality.observed_coverage, quality.interpolation_fraction)
+scene.inspect_html("inspection.html")
+```
+
+Open the HTML locally to play or scrub frames, pan, zoom, and select participants.
+Missing states break the trail. The report embeds positions, annotations, map outlines and
+diagnostics. Treat the file as scenario data when sharing.
+
+Grid coverage counts timestamps with any state. Observed coverage requires at least one
+state without a builder interpolation flag. Upstream interpolation is not identifiable.
+Interpolation fraction counts actor-state pairs. A complete track may contain interpolation.
+Map bounds are an axis-aligned extent, independent of lane membership.
+
 ::: tactics2d.scenario
     options: {toc_label: Scenario API}

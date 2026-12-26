@@ -5,11 +5,13 @@
 
 from .builder import ScenarioBuilder, validate_manifests
 from .map_extraction import MapFilter
+from .quality import ScenarioQuality
 from .scenario import Scenario
 from .selection import ParticipantFilter, Region
 
 __all__ = [
     "Scenario",
+    "ScenarioQuality",
     "ScenarioBuilder",
     "ParticipantFilter",
     "Region",
