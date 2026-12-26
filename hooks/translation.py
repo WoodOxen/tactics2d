@@ -4,7 +4,6 @@
 """Localize rendered documentation using reviewed translations."""
 
 import json
-import os
 import re
 from html import escape
 from pathlib import Path
@@ -20,7 +19,6 @@ LITERAL = re.compile(r"(\{\d+\}|\$\$.*?\$\$|\$[^$\n]+?\$|\\\(.*?\\\)|\\\[.*?\\\]
 # Some examples and field names arrive as plain paragraphs or table cells.
 VERBATIM = re.compile(r"https?://|[\w.]+@|[\w.]*_\w+\*?$|(?:from [\w.]+ )?import |[\w.]+ = ")
 translations = {}
-sources = set()
 anchors = json.loads(CATALOG.with_name("anchors.json").read_text(encoding="utf-8"))
 
 
@@ -48,16 +46,11 @@ def segments(document):
             yield tag, source, slots
 
 
-def validate(source, target):
-    """Reject missing, duplicated or invented inline elements."""
+def translate(source):
+    """Keep unmatched English text and preserve every inline element."""
+    target = translations.get(source, source)
     if not target.strip() or sorted(SLOT.findall(source)) != sorted(SLOT.findall(target)):
         raise ValueError(f"Invalid translation for {source!r}")
-
-
-def translate(source):
-    sources.add(source)
-    target = translations.get(source, source)
-    validate(source, target)
     return target
 
 
@@ -74,7 +67,6 @@ def localize(document):
 
 def on_pre_build(config):
     if config.plugins["i18n"].current_language == "zh":
-        sources.clear()
         translations.clear()
         translations.update(json.loads(CATALOG.read_text(encoding="utf-8")))
 
@@ -113,10 +105,3 @@ def on_page_content(html, page, config, files):
 
     update_toc(page.toc)
     return str(document)
-
-
-def on_post_build(config):
-    """Export the current catalog keys only for the separate translation job."""
-    path = os.getenv("TACTICS2D_MESSAGES")
-    if path and config.plugins["i18n"].current_language == "zh":
-        Path(path).write_text(json.dumps(sorted(sources), ensure_ascii=False), encoding="utf-8")
