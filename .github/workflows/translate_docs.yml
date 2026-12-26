@@ -45,28 +45,30 @@ jobs:
       - name: Show pending messages without blocking English changes
         run: python -m hooks.update_translations "$TACTICS2D_MESSAGES" --report
       - name: Keep pending translations available for review
-        if: github.event_name != 'pull_request' && vars.DOCS_TRANSLATION_MODEL != ''
+        if: github.ref == 'refs/heads/master' && vars.DOCS_TRANSLATION_MODEL != ''
         id: pending
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           count=$(gh pr list --base master --limit 500 --json headRefName,isCrossRepository \
             --jq '[.[] | select(.isCrossRepository == false and (.headRefName | startswith("docs/zh-sync-")))] | length')
-          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [[ "$count" == "0" ]]; then
+            echo "propose=yes" >> "$GITHUB_OUTPUT"
+          fi
       - name: Translate only missing messages
-        if: steps.pending.outputs.count == '0'
+        if: github.ref == 'refs/heads/master' && steps.pending.outputs.propose == 'yes'
         env:
           DOCS_TRANSLATION_URL: ${{ vars.DOCS_TRANSLATION_URL }}
           DOCS_TRANSLATION_MODEL: ${{ vars.DOCS_TRANSLATION_MODEL }}
           DOCS_TRANSLATION_KEY: ${{ secrets.DOCS_TRANSLATION_KEY }}
         run: python -m hooks.update_translations "$TACTICS2D_MESSAGES" --update
       - name: Verify the translated site without credentials
-        if: steps.pending.outputs.count == '0'
+        if: github.ref == 'refs/heads/master' && steps.pending.outputs.propose == 'yes'
         run: |
           python -m mkdocs build --strict
           python -m hooks.update_translations "$TACTICS2D_MESSAGES"
       - name: Open a translation PR for review
-        if: steps.pending.outputs.count == '0'
+        if: github.ref == 'refs/heads/master' && steps.pending.outputs.propose == 'yes'
         env:
           GH_TOKEN: ${{ secrets.DOCS_PR_TOKEN }}
         run: |
