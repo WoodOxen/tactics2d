@@ -96,6 +96,20 @@ def build(source: Path, *, allow_partial=False):
     return _layers(meta, data, config, allow_partial)
 
 
+def _project_shape(item, matrix, geometry):
+    """Validate source coordinates and the resulting geometry as one operation."""
+    pixels = np.asarray(item["points"], dtype=float)
+    if pixels.ndim != 2 or pixels.shape[1] != 2 or not np.isfinite(pixels).all():
+        raise ValueError("Expected finite XY pixel pairs")
+    points = pixels @ matrix[:2] + matrix[2]
+    if not np.isfinite(points).all():
+        raise ValueError("Nonfinite ground coordinates")
+    geom = geometry(points)
+    if not geom.is_valid or geom.is_empty:
+        raise ValueError(sh.is_valid_reason(geom))
+    return geom
+
+
 def _layers(meta, data, config, allow_partial):
     result = dict(
         schema="swiftraj-map/1",
@@ -139,15 +153,7 @@ def _layers(meta, data, config, allow_partial):
             else:
                 continue
             try:
-                pixels = np.asarray(item["points"], dtype=float)
-                if pixels.ndim != 2 or pixels.shape[1] != 2 or not np.isfinite(pixels).all():
-                    raise ValueError("Expected finite XY pixel pairs")
-                points = pixels @ matrix[:2] + matrix[2]
-                if not np.isfinite(points).all():
-                    raise ValueError("Nonfinite ground coordinates")
-                geom = geometry(points)
-                if not geom.is_valid or geom.is_empty:
-                    raise ValueError(sh.is_valid_reason(geom))
+                geom = _project_shape(item, matrix, geometry)
             except (KeyError, TypeError, ValueError, OverflowError, sh.errors.ShapelyError) as exc:
                 reason = f"{result['recording']} shape {i} ({label}): {exc}"
                 if not allow_partial:
