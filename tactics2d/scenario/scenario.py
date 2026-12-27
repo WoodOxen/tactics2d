@@ -3,16 +3,18 @@
 
 """Independent, offline traffic samples using native Tactics2D objects."""
 
+from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from math import isfinite
 
 from tactics2d.map.element import Map
-from tactics2d.participant.element import ParticipantBase
-from tactics2d.participant.trajectory import State
+from tactics2d.map.extraction import validate_map
+from tactics2d.participant.element import Obstacle, ParticipantBase
+from tactics2d.participant.trajectory import State, frame_grid
 
 from . import io
-from .map_extraction import validate_map
-from .sampling import grid
 from .selection import ParticipantID, check_id
 
 
@@ -79,7 +81,7 @@ class Scenario:
     @property
     def frames(self):
         """Return grid timestamps in absolute milliseconds."""
-        return grid(*self.time_range, self.fps)
+        return frame_grid(*self.time_range, self.fps)
 
     @property
     def duration(self):
@@ -133,13 +135,20 @@ class Scenario:
             if not isinstance(name, str) or not name:
                 raise ValueError(f"Invalid group name {name!r}")
             checked_ids(ids, self.participants)
-        valid = set(self.frames)
+        grid = self.frames
+        valid = set(grid)
         warnings = []
         for pid, p in self.participants.items():
             traj = p.trajectory
             _validate_track(pid, p, valid)
-            if len(traj.frames) < len(valid):
-                warnings.append(f"{pid!r} present on {len(traj.frames)}/{len(valid)} frames")
+            count = len(traj.frames)
+            if isinstance(p, Obstacle) and p.static_time_range is not None:
+                first, last = p.static_time_range
+                if traj.first_frame < first or traj.last_frame > last:
+                    raise ValueError(f"Observation outside static lifetime for {pid!r}")
+                count = bisect_right(grid, last) - bisect_left(grid, first)
+            if count < len(grid):
+                warnings.append(f"{pid!r} present on {count}/{len(grid)} frames")
         for key, times in self.interpolated_frames.items():
             if key not in self.participants or not set(times).issubset(
                 self.participants[key].trajectory.frames
@@ -171,14 +180,17 @@ class Scenario:
     def visualize(self, ax=None, *, labels=False):
         """Draw trajectories in metres, optionally labeling IDs and groups. Return the axes."""
         from matplotlib import pyplot as plt
+        from shapely.geometry.polygon import orient
+        from shapely.plotting import patch_from_polygon
 
         if ax is None:
             _, ax = plt.subplots()
         if self.map_ is not None:
             for area in self.map_.areas.values():
-                ax.fill(*area.geometry.exterior.xy, color="0.92")
+                ax.add_patch(patch_from_polygon(orient(area.geometry), color="0.92"))
             for lane in self.map_.lanes.values():
-                ax.plot(*lane.geometry.xy, color="0.75", linewidth=0.8)
+                line = lane.geometry if lane.geometry is not None else lane.explicit_centerline
+                ax.plot(*line.xy, color="0.75", linewidth=0.8)
             for line in self.map_.roadlines.values():
                 ax.plot(*line.geometry.xy, color="0.5", linewidth=0.5)
         for key, actor in self.participants.items():

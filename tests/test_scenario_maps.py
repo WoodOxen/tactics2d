@@ -8,9 +8,11 @@ import json
 from pathlib import Path
 
 import pytest
-from shapely.geometry import LineString, Point, box
+from shapely.geometry import GeometryCollection, LineString, Point, box
 
 from tactics2d.map.element import Junction, Lane, Map, Regulatory
+from tactics2d.map.element.lane import link_lanes
+from tactics2d.map.extraction.topology import Movements
 from tactics2d.map.parser import NetXMLParser, XODRParser
 from tactics2d.map.query import SemanticMapQuery
 from tactics2d.map.writer.sumo_writer import SumoWriter
@@ -18,7 +20,6 @@ from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 from tactics2d.routing.graph_builder import GraphBuilder
 from tactics2d.scenario import MapFilter, Scenario, ScenarioBuilder
-from tactics2d.scenario.map_index import Movements
 
 pytestmark = pytest.mark.map_parser
 CASES = Path(__file__).parent / "cases"
@@ -38,6 +39,60 @@ def roundtrip(source, region, tmp_path):
     path = tmp_path / "local.tactics"
     scene.save(path)
     return Scenario.load(path).map_
+
+
+@pytest.mark.parametrize("suffix", [".tactics", ".pt"])
+@pytest.mark.parametrize("mode", ["select", "clip"])
+def test_local_access_and_stops_survive_roundtrip(tmp_path, suffix, mode):
+    if suffix == ".pt":
+        pytest.importorskip("torch")
+    source = Map()
+    for key, x0, x1, subtype in (
+        (1, 0, 10, "road"),
+        (2, 10, 60, "lane_connector"),
+        (3, 60, 70, "bicycle_lane"),
+    ):
+        source.add_lane(
+            Lane(
+                key,
+                LineString([(x0, 1), (x1, 1)]),
+                LineString([(x0, -1), (x1, -1)]),
+                subtype=subtype,
+            )
+        )
+    link_lanes(source.lanes[1], source.lanes[2])
+    link_lanes(source.lanes[2], source.lanes[3])
+    source.add_regulatory(
+        Regulatory("sign", subtype="stop_sign", position=Point(57, 0), ways={2: "refers"})
+    )
+    scene = builder(source).build(
+        start_time_ms=0,
+        duration_s=0.2,
+        fps=10,
+        region=box(-1, -2, 55, 2),
+        map_filter=MapFilter(mode=mode),
+    )
+    path = tmp_path / ("connector" + suffix)
+    scene.save(path)
+    restored = Scenario.load(path)
+    assert restored.external_links[2]["successors"] == {3}
+    query = SemanticMapQuery(restored.map_)
+    assert not query.can_pass(2, "car")
+    assert query.can_pass(2, "bicycle")
+    stop = query.get_stop_line_geometry(2)
+    if mode == "clip":
+        assert stop is None
+    else:
+        assert stop.centroid.x == pytest.approx(57)
+
+
+@pytest.mark.parametrize("roi", [None, box(0, -1, 3, 1)])
+def test_centerline_only_roundtrip(tmp_path, roi):
+    source = Map()
+    source.add_lane(Lane("line", centerline=LineString([(0, 0), (50, 0)])))
+    local = roundtrip(source, roi, tmp_path)
+    assert local.match_lane(1, 0, 0) == "line"
+    assert local.boundary == pytest.approx((0, 50, 0, 0))
 
 
 def test_reverse_native_contact_and_repeated_section_numbers():
@@ -130,20 +185,43 @@ def test_batch_uses_index_and_preserves_source_order(monkeypatch):
         source.add_lane(
             Lane(key, LineString([(0, y + 1), (10, y + 1)]), LineString([(0, y - 1), (10, y - 1)]))
         )
-    from tactics2d.scenario import map_extraction
+    from tactics2d.map.extraction import selection
 
     seen = []
-    original = map_extraction._shape
+    original = selection.lane_shape
 
     def count(lane):
         seen.append(lane.id_)
         return original(lane)
 
-    monkeypatch.setattr(map_extraction, "_shape", count)
+    monkeypatch.setattr(selection, "lane_shape", count)
     scenes = list(builder(source).windows(duration_s=0.2, fps=10, region=box(1, -1, 3, 1)))
     assert [list(s.map_.lanes) for s in scenes] == [[9, 3], [9, 3]]
     assert set(seen) == {9, 3}
     assert scenes[0].map_.lanes[9] is not scenes[1].map_.lanes[9]
+
+
+def test_custom_map_filter_does_not_require_spatial_index(monkeypatch):
+    source = Map()
+
+    class FullMap:
+        def extract(self, map_, region, interval):
+            return map_.extract(time_range=interval)
+
+    def unused(*args):
+        pytest.fail("A custom map filter needs no default index")
+
+    monkeypatch.setattr(source, "query_bbox", unused)
+    scenes = builder(source).windows(
+        duration_s=0.2, fps=10, region=box(0, -1, 2, 1), map_filter=FullMap()
+    )
+    assert [scene.num_frames for scene in scenes] == [2, 2]
+
+
+def test_mixed_geometry_is_not_a_polygonal_region():
+    region = GeometryCollection([box(0, -1, 2, 1), Point(5, 0)])
+    with pytest.raises(ValueError, match="polygonal"):
+        Map().extract(region)
 
 
 def test_indexed_export_validates_each_sample_once(tmp_path, monkeypatch):

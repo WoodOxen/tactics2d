@@ -3,33 +3,25 @@
 
 """Spatial selection of participants using Shapely regions in map coordinates."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
-from math import isfinite
+from heapq import nsmallest
+from math import inf, isfinite
 from numbers import Integral
-from typing import Callable
+from typing import Callable, Union
 
 from shapely.geometry import LineString, Point, Polygon, box
-from shapely.geometry.base import BaseGeometry
 
+from tactics2d.map.extraction.selection import check_region
 from tactics2d.participant.element import ParticipantBase
 
-ParticipantID = int | str
+ParticipantID = Union[int, str]
 
 
 def check_id(pid):
     if isinstance(pid, bool) or not isinstance(pid, (str, Integral)):
         raise ValueError(f"Expected a string or integer ID, got {pid!r}")
-
-
-def check_region(region):
-    if (
-        not isinstance(region, BaseGeometry)
-        or region.is_empty
-        or not region.is_valid
-        or region.area <= 0
-    ):
-        raise ValueError("Expected a non-empty valid polygonal region in map coordinates")
-    return region
 
 
 class Region:
@@ -88,6 +80,27 @@ class ParticipantFilter:
     def __post_init__(self):
         if self.custom_filter is not None and not callable(self.custom_filter):
             raise ValueError("custom_filter must be callable")
+        # A filter may be reused across multiple windows or worker threads.
+        for name in ("include_ids", "exclude_ids"):
+            ids = getattr(self, name)
+            if isinstance(ids, str):
+                raise ValueError("Pass a collection of IDs, e.g. ['AV']")
+            ids = tuple(ids)
+            for pid in ids:
+                check_id(pid)
+            object.__setattr__(self, name, ids)
+        if self.types is not None:
+            if isinstance(self.types, str):
+                raise ValueError("Pass a collection of participant types, e.g. ['vehicle']")
+            object.__setattr__(self, "types", tuple(self.types))
+
+    def matches_type(self, actor):
+        """Match a parser label or a lowercase participant class name."""
+        return (
+            self.types is None
+            or actor.type_ in self.types
+            or type(actor).__name__.lower() in self.types
+        )
 
     def select(self, actors, region, required, fps):
         """Return selected participants, raising ValueError on conflicting rules."""
@@ -99,36 +112,42 @@ class ParticipantFilter:
             raise ValueError("at_frame requires reference_time_ms")
         if region is None and self.buffer_m:
             raise ValueError("A participant buffer requires a region")
-        for ids in (self.include_ids, self.exclude_ids):
-            if isinstance(ids, str):
-                raise ValueError("Pass a collection of IDs, e.g. ['AV']")
-            for pid in ids:
-                check_id(pid)
+        excluded = set(self.exclude_ids)
         required = required.union(self.include_ids)
         if missing := required.difference(actors):
             raise ValueError(f"Required participants missing in window: {missing}")
-        if conflict := required.intersection(self.exclude_ids):
+        if conflict := required.intersection(excluded):
             raise ValueError(f"Cannot exclude required participants: {conflict}")
         if self.max_count is not None and (
-            not isinstance(self.max_count, int) or self.max_count < len(required)
+            type(self.max_count) is not int or self.max_count < len(required)
         ):
             raise ValueError("max_count cannot drop required participants")
-        candidates = []
-        for pid, actor in actors.items():
-            if pid in required or pid in self.exclude_ids:
-                continue
-            distance = self._distance(actor, region, fps)
-            if distance is None:
-                continue
-            candidates.append((distance, type(pid).__name__, pid))
-        available = None if self.max_count is None else self.max_count - len(required)
-        chosen = required.union(row[2] for row in sorted(candidates)[:available])
+        bounds = None
+        if region is not None:
+            xmin, ymin, xmax, ymax = region.bounds
+            bounds = (
+                xmin - self.buffer_m,
+                ymin - self.buffer_m,
+                xmax + self.buffer_m,
+                ymax + self.buffer_m,
+            )
+
+        def candidates():
+            for pid, actor in actors.items():
+                if pid in required or pid in excluded:
+                    continue
+                distance = self._distance(actor, region, fps, bounds)
+                if distance is not None:
+                    yield distance, type(pid).__name__, pid
+
+        ranked = candidates()
+        if self.max_count is not None:
+            ranked = nsmallest(self.max_count - len(required), ranked)
+        chosen = required.union(row[2] for row in ranked)
         return {pid: p for pid, p in actors.items() if pid in chosen}
 
-    def _distance(self, actor, region, fps):
-        if self.types is not None and not {actor.type_, type(actor).__name__.lower()}.intersection(
-            self.types
-        ):
+    def _distance(self, actor, region, fps, bounds):
+        if not self.matches_type(actor):
             return None
         states = actor.trajectory.history_states
         if len(states) / fps < self.min_duration_s:
@@ -141,10 +160,23 @@ class ParticipantFilter:
             observed = [states[self.reference_time_ms]]
         else:
             observed = states.values()
-        distance = 0
-        if region is not None:
-            reduce_distance = max if self.selection_mode == "all_frames" else min
-            distance = reduce_distance(region.distance(Point(s.location)) for s in observed)
-            if distance > self.buffer_m:
-                return None
-        return distance
+        if region is None:
+            return 0
+
+        # A bounding-box miss rules out a hit even when ranking by distance.
+        xmin, ymin, xmax, ymax = bounds
+        every = self.selection_mode == "all_frames"
+        best = 0 if every else inf
+        for state in observed:
+            distance = inf
+            if xmin <= state.x <= xmax and ymin <= state.y <= ymax:
+                distance = region.distance(Point(state.location))
+            if every:
+                if distance > self.buffer_m:
+                    return None
+                best = max(best, distance)
+            elif distance <= self.buffer_m:
+                if distance == 0 or self.max_count is None:
+                    return distance
+                best = min(best, distance)
+        return best if best <= self.buffer_m else None

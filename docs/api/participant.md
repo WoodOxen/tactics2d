@@ -10,6 +10,20 @@ Track the position and motion of vehicles, cyclists and pedestrians over time.
 
 Print the default parameters for [vehicles](#tactics2d.participant.element.list_vehicle_templates){#four-wheel-vehicle-models}, [cyclists](#tactics2d.participant.element.list_cyclist_templates){#cyclist-models} or [pedestrians](#tactics2d.participant.element.list_pedestrian_templates){#pedestrian-models}.
 
+## Sample one trajectory
+
+```python
+track = trajectory.resample(time_range=(0, 4000), fps=10, max_gap_ms=100)
+```
+
+The independent result contains only supported observations on the grid returned by
+`frame_grid(0, 4000, 10)`, in absolute milliseconds. The stop is exclusive. Interpolation
+uses two observations in this window and the shortest heading change. Use `max_gap_ms=0`
+to keep exact matches only. Inspect `track.frames` for missing samples.
+For a fixed obstacle, `Obstacle(static_time_range=(first, last), ...)` declares a constant
+pose for the inclusive lifetime in milliseconds. Use `get_states(frames=...)` to sample
+that pose at specific times. A `frame_range` selects recorded observations only.
+
 ::: tactics2d.participant.trajectory
     options: {toc_label: State and trajectory API}
 

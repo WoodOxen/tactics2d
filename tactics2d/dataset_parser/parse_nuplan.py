@@ -21,6 +21,8 @@ from tactics2d.map.element.lane import link_lanes
 from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
+from .boundary_references import resolve_boundary_ids
+
 
 class NuPlanParser:
     """Parser for the NuPlan dataset.
@@ -227,7 +229,9 @@ class NuPlanParser:
 
         Coordinates use the projected CRS specified by the map. Lanes and connectors
         reuse their boundary lines when both are available. Only polygons needed
-        to supply missing boundaries are read and projected.
+        to supply missing boundaries are read and projected. Unresolved boundary IDs
+        remain in ``lane.custom_tags["missing_line_ids"]`` by side. A missing speed
+        limit is represented by ``None``.
 
         Args:
             file: The path or name of a NuPlan ``map.gpkg`` file.
@@ -235,6 +239,10 @@ class NuPlanParser:
 
         Returns:
             A Tactics2D map populated with common lane-level semantics.
+
+        Raises:
+            ValueError: A speed limit is negative or infinite, or a required lane
+                outline is missing.
         """
 
         file_path = self._resolve_path(file, folder)
@@ -383,8 +391,8 @@ class NuPlanParser:
             keys = polygons["lane_connector_fid"].astype(np.int64)
             rows = polygons.loc[keys.isin(connector_ids) & ~keys.duplicated(keep="last")]
 
-        left = rows["left_boundary_fid"].astype(np.int64)
-        right = rows["right_boundary_fid"].astype(np.int64)
+        left = rows["left_boundary_fid"].astype("Int64")
+        right = rows["right_boundary_fid"].astype("Int64")
         missing = rows.index[~(left.isin(boundary_ids) & right.isin(boundary_ids))]
         if missing.empty:
             return
@@ -414,10 +422,20 @@ class NuPlanParser:
         self, map_: Map, polygon, lane_id: str, subtype: str, centerline, speed_limit, tags: dict
     ) -> Lane:
         """Reuse the boundary lines, falling back to the projected exterior if either is absent."""
-        left_id = self._as_int_str(polygon.left_boundary_fid)
-        right_id = self._as_int_str(polygon.right_boundary_fid)
-        left = map_.roadlines.get(left_id)
-        right = map_.roadlines.get(right_id)
+        line_ids = {
+            side: [] if pd.isna(fid) else [self._as_int_str(fid)]
+            for side, fid in (
+                ("left", polygon.left_boundary_fid),
+                ("right", polygon.right_boundary_fid),
+            )
+        }
+        resolve_boundary_ids(line_ids, map_.roadlines, tags)
+        left = map_.roadlines[line_ids["left"][0]] if line_ids["left"] else None
+        right = map_.roadlines[line_ids["right"][0]] if line_ids["right"] else None
+        if pd.isna(speed_limit):
+            speed_limit = None
+        elif not np.isfinite(speed_limit) or speed_limit < 0:
+            raise ValueError(f"Invalid speed limit on lane {lane_id!r}: {speed_limit!r} m/s")
         tags["from_edge_fid"] = self._as_int_str(polygon.from_edge_fid)
         tags["to_edge_fid"] = self._as_int_str(polygon.to_edge_fid)
         lane = Lane(
@@ -426,7 +444,7 @@ class NuPlanParser:
             left_side=left.geometry if left is not None else None,
             right_side=right.geometry if right is not None else None,
             geometry=polygon.outline if left is None or right is None else None,
-            line_ids={"left": [left_id], "right": [right_id]},
+            line_ids=line_ids,
             subtype=subtype,
             location="urban",
             speed_limit=speed_limit,
