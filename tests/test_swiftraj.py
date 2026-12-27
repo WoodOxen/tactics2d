@@ -280,3 +280,51 @@ def test_reference_layer_contrasts_with_pygame_background(recording, tmp_path, l
     background = renderer.get_observation()
     renderer.render({"map_data": data})
     assert np.any(renderer.get_observation() != background)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_road_fill_does_not_hide_lane_or_workzone(recording, tmp_path, reverse):
+    pytest.importorskip("pygame")
+    from matplotlib import pyplot as plt
+    from shapely.geometry import Point
+
+    from tactics2d.display.renderers.config import COLOR_PALETTE
+    from tactics2d.display.renderers.matplotlib.renderer import MatplotlibRenderer
+    from tactics2d.display.renderers.pygame.renderer import PygameRenderer
+    from tactics2d.display.sensor import BEVCamera
+
+    shapes = [
+        dict(
+            label=label,
+            shape_type="polygon",
+            points=[[10 - r, 20 - r], [10 + r, 20 - r], [10 + r, 20 + r], [10 - r, 20 + r]],
+        )
+        for label, r in [("road", 12), ("lane_23", 8), ("workzone", 4)]
+    ]
+    if reverse:
+        shapes.reverse()
+    source = recording(
+        range(6), [0, 1, 2, 1, 0, 1], y=[0, 0, 0, 1, 1, 1], config={"shapes": shapes}
+    )
+    path = tmp_path / "overlap.json"
+    path.write_text(json.dumps(build(source.with_suffix(".zip"))))
+    result = SWIFTrajParser().parse_map(path)
+    assert {a.custom_tags["swiftraj"] for a in result.areas.values()} == {
+        "road",
+        "workzone",
+        "lane_23",
+    }
+    data, _, _ = BEVCamera(1, result).update(0, {}, [], position=Point(0, 0), heading=np.pi / 2)
+    renderer = MatplotlibRenderer((160, 160), (-8, 8), (-8, 8), dpi=100, auto_scale=False)
+    try:
+        renderer.update(data)
+        renderer.fig.canvas.draw()
+        mpl = np.asarray(renderer.fig.canvas.buffer_rgba())[:, :, :3]
+        pygame = PygameRenderer((160, 160), 10, (8, 8, 8, 8))
+        pygame.render(data)
+        for pixels in (mpl, pygame.get_observation()):
+            for color in ("black", "dark-gray", "yellow"):
+                rgb = tuple(bytes.fromhex(COLOR_PALETTE[color][1:]))
+                assert np.any(np.all(pixels == rgb, axis=-1)), color
+    finally:
+        plt.close(renderer.fig)

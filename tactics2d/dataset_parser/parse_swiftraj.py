@@ -101,6 +101,16 @@ def _motion(frames, xy, dt, smooth):
     return position, velocity, heading
 
 
+def _reference_area(element_id, geom, tags):
+    """Use shared display types while retaining the recording's lane label."""
+    label = tags["swiftraj"]
+    subtype = "lane_annotation" if label.startswith("lane_") else label
+    color = {"observed_coverage": "light-gray", "workzone": "yellow", "road": "black"}.get(
+        subtype, "dark-gray"
+    )
+    return Area(element_id, geom, subtype=subtype, color=color, custom_tags=tags)
+
+
 class SWIFTrajParser:
     """Load one recording from flat CSV, nested Parquet or a single-recording ZIP.
 
@@ -187,7 +197,8 @@ class SWIFTrajParser:
         """Load a swiftraj-map/1 JSON in local metres, optionally checking its recording.
 
         Returns a Map with numeric string IDs for BEVCamera. Original feature IDs
-        are retained in `custom_tags["source_id"]`. Observed coverage is not a lane
+        and labels are retained in `custom_tags["source_id"]` and
+        `custom_tags["swiftraj"]`. Observed coverage is not a lane
         network. Raises ValueError for invalid geometry or a mismatched recording.
         """
         obj = json.loads((Path(folder) / file).read_bytes())
@@ -197,6 +208,7 @@ class SWIFTrajParser:
             raise ValueError(f"Wrong recording for {file}")
         result = Map(name=obj["recording"])
         seen = set()
+        areas = []
         with result.batch_load():
             for number, item in enumerate(obj["features"], start=1):
                 key = item["id"]
@@ -219,16 +231,13 @@ class SWIFTrajParser:
                         )
                     )
                 elif geom.geom_type == "Polygon" and geom.area > 0:
-                    color = {
-                        "observed_coverage": "light-gray",
-                        "workzone": "yellow",
-                        "road": "black",
-                    }.get(item["label"], "dark-gray")
-                    result.add_area(
-                        Area(element_id, geom, subtype=item["label"], color=color, custom_tags=tags)
-                    )
+                    areas.append(_reference_area(element_id, geom, tags))
                 else:
                     raise ValueError(f"Unsupported geometry {key} in {file}")
+            # Pygame draws areas in insertion order. Keep IDs tied to the input order.
+            overlays = {"lane_annotation": 1, "workzone": 2}
+            for area in sorted(areas, key=lambda a: overlays.get(a.subtype, 0)):
+                result.add_area(area)
         if not seen:
             raise ValueError(f"Empty SWIFTraj map in {file}")
         return result
