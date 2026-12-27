@@ -5,6 +5,8 @@
 
 ### Added
 
+- Load checksum-verified, quality-screened CitySim windows and local lane graphs with `CitySimCatalog`.
+
 - Read renumbered 10 Hz CitySim recordings, downsample raw 30 Hz tracks on their
   original clock and preview calibrated GPS tracks on a sibling OpenDRIVE map.
 

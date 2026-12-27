@@ -35,5 +35,25 @@ agents, interval = parser.parse_trajectory("recording.csv", "site", time_range=(
 `(-1, -1)` 缺失坐标，显式设置 `"skip_missing_gps": true` 可告警并跳过。
 没有经纬度时请省略所有地图参数。
 
+## CitySim 质量筛选
+
+解压可信的 CitySim 4.0 或 5.0 资源包，使用包内工具绑定原始 CSV。
+目录会核对文件校验值，默认只读取目标车和邻车均未触发异常规则的窗口。
+5.0 的局部车道图使用以米为单位的影像坐标，Y 轴向下。
+参见[运行示例](../dataset_support/citysim_catalog.ipynb)。
+
+```python
+from tactics2d.dataset_parser import CitySimCatalog
+
+catalog = CitySimCatalog("CitySim-5.0")
+starts = catalog.windows("RoundaboutB-03.csv")
+agents, targets, road = catalog.load_window("RoundaboutB-03.csv", starts[0])
+```
+
+使用自己的 CSV 和标定文件时，运行
+`python tools/citysim/build_catalog.py site/recording.csv site/citysim.json out`，
+加载窗口时传入 `source="site/recording.csv"`。筛选范围和特定版本的修图方法见
+`tools/citysim/README.md`。
+
 ::: tactics2d.dataset_parser
     options: {toc_label: 数据解析 API}

@@ -37,5 +37,26 @@ projection. Calibrate each site separately. A missing GPS pair `(-1, -1)` raises
 by default. Set `"skip_missing_gps": true` to warn and omit those samples.
 Omit map options for recordings without GPS.
 
+## CitySim quality catalog
+
+Use a trusted, unpacked CitySim 4.0 or 5.0 resource pack with the original CSVs
+bound by its CLI. The manifest is checked for data integrity. The default
+selection excludes flagged targets and neighbours. The 5.0 local graphs use
+image coordinates in metres with positive Y downwards. See the
+[worked example](../dataset_support/citysim_catalog.ipynb).
+
+```python
+from tactics2d.dataset_parser import CitySimCatalog
+
+catalog = CitySimCatalog("CitySim-5.0")
+starts = catalog.windows("RoundaboutB-03.csv")
+agents, targets, road = catalog.load_window("RoundaboutB-03.csv", starts[0])
+```
+
+Build a catalog from your own CSV and calibration with
+`python tools/citysim/build_catalog.py site/recording.csv site/citysim.json out`.
+Supply the original CSV via `source="site/recording.csv"` when loading a window.
+See `tools/citysim/README.md` for screening limits and version-specific map repairs.
+
 ::: tactics2d.dataset_parser
     options: {toc_label: Dataset parser API}

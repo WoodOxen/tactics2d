@@ -5,6 +5,7 @@
 
 LEVELX_DATASETS = ("highD", "inD", "rounD", "exiD", "uniD")
 
+from .citysim_catalog import CitySimCatalog
 from .parse_argoverse2 import Argoverse2Parser
 from .parse_citysim import CitySimParser
 from .parse_dlp import DLPParser
@@ -18,6 +19,7 @@ from .route_extractor import extract_all_lane_sequences, extract_lane_sequence, 
 
 __all__ = [
     "Argoverse2Parser",
+    "CitySimCatalog",
     "CitySimParser",
     "DLPParser",
     "InteractionParser",

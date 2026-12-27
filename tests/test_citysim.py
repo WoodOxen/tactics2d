@@ -152,3 +152,109 @@ def test_preview_uses_sibling_clock_and_calibrated_map(tmp_path, road):
     path.write_text(json.dumps(dict(options, xodr_file="../site.xodr")))
     with pytest.raises(ValueError, match="sibling"):
         CitySimParser.from_config(path)
+
+
+@pytest.fixture
+def local_catalog(tmp_path):
+    import hashlib
+
+    from tactics2d.dataset_parser import CitySimCatalog
+
+    folder = tmp_path / "catalog/tracks/CitySim/Test"
+    folder.mkdir(parents=True)
+    (tmp_path / "report").mkdir()
+    name = recording(folder, range(240))
+    f = folder / name
+    path = "tracks/CitySim/Test/" + name
+    (folder / "citysim.json").write_text('{"fps":30,"target_fps":10}')
+    (folder / "lane_graph.json").write_text(
+        json.dumps(dict(site="Test", unit="m", axis="image X right, Y down", lanes=[]))
+    )
+    sha = hashlib.sha256(f.read_bytes()).hexdigest()
+    (tmp_path / "report/recordings.csv").write_text(
+        f"file,mode,site,sha256\n{name},track_only,Test,{sha}\n"
+    )
+    (tmp_path / "report/windows.csv").write_text(
+        f"file,start_ms,grade\n{path},0,A\n{path},4000,C\n"
+    )
+    (tmp_path / "catalog/windows.jsonl").write_text(
+        "".join(
+            json.dumps(
+                dict(file=path, start_ms=t, end_ms=t + 3900, target_track_ids=[7], projected=False)
+            )
+            + "\n"
+            for t in (0, 4000)
+        )
+    )
+    hashes = {
+        p.relative_to(tmp_path).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in tmp_path.rglob("*")
+        if p.is_file() and p != f
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(dict(version="5.0", sha256=hashes)))
+    return CitySimCatalog(tmp_path), f
+
+
+def test_catalog_gates_flagged_windows_and_preserves_clock(local_catalog):
+    cat, f = local_catalog
+    assert cat.windows(f.name, mode="local") == [0]
+    assert cat.windows(f.name, mode="local", quality="AB") == [0]
+    with pytest.raises(ValueError, match="Unavailable"):
+        cat.windows(f.name)
+    with pytest.raises(ValueError, match="No eligible"):
+        cat.load_window(f.name, 4000, mode="local")
+    agents, ids, road = cat.load_window(f.name, 4000, mode="local", quality="all")
+    assert ids == (7,) and road is None
+    assert agents[7].trajectory.frames == list(range(4000, 8000, 100))
+    assert cat.local_lanes(f.name)["unit"] == "m"
+
+
+def test_catalog_rejects_changed_source_or_graph(local_catalog):
+    cat, f = local_catalog
+    f.write_text("modified")
+    with pytest.raises(ValueError, match="checksum"):
+        cat.load_window(f.name, 0, mode="local")
+    f.with_name("lane_graph.json").write_text("{}")
+    with pytest.raises(ValueError, match="checksum"):
+        cat.local_lanes(f.name)
+
+
+def test_catalog_verifies_projected_map_before_parsing(tmp_path, road):
+    import hashlib
+
+    from tactics2d.dataset_parser import CitySimCatalog
+
+    pytest.importorskip("pyproj")
+    folder = tmp_path / "catalog/CitySim/Test"
+    folder.mkdir(parents=True)
+    (tmp_path / "report").mkdir()
+    name = recording(folder, range(120), gps=[(-81, 0)] * 120)
+    source = folder / name
+    path = "CitySim/Test/" + name
+    xodr = folder / road.name
+    xodr.write_bytes(road.read_bytes())
+    (folder / "citysim.json").write_text(
+        json.dumps(dict(fps=30, target_fps=10, xodr_file=road.name, course_axis_deg=90))
+    )
+    sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    (tmp_path / "report/recordings.csv").write_text(
+        f"file,mode,site,sha256\n{name},joint,Test,{sha}\n"
+    )
+    (tmp_path / "report/windows.csv").write_text(f"file,start_ms,grade\n{path},0,A\n")
+    (tmp_path / "catalog/windows.jsonl").write_text(
+        json.dumps(dict(file=path, start_ms=0, end_ms=3900, target_track_ids=[7], projected=True))
+    )
+    hashes = {
+        p.relative_to(tmp_path).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in tmp_path.rglob("*")
+        if p.is_file() and p != source
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(dict(version="4.0", sha256=hashes)))
+    cat = CitySimCatalog(tmp_path)
+    dest = source.rename(tmp_path / name)
+    agents, ids, asset = cat.load_window(name, 0, source=dest)
+    assert ids == (7,) and asset == xodr
+    assert agents[7].trajectory.history_states[0].x == pytest.approx(500000, abs=1e-5)
+    xodr.write_text("modified")
+    with pytest.raises(ValueError, match="checksum"):
+        cat.load_window(name, 0, source=dest)

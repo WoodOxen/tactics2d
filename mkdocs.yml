@@ -14,6 +14,7 @@ nav:
   - Dataset Support:
     - "dataset_support/index.md"
     - CitySim: "dataset_support/citysim.ipynb"
+    - CitySim catalog: "dataset_support/citysim_catalog.ipynb"
     - Dragon Lake Parking: "dataset_support/dlp.ipynb"
     - DriveInsight: "dataset_support/driveinsightd.ipynb"
     - highD (LevelX): "dataset_support/highd.ipynb"
