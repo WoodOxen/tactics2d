@@ -83,6 +83,9 @@ class Pedestrian(ParticipantBase):
         else:
             self.physics_model = kwargs["physics_model"]
 
+        self._refresh_geometry()
+
+    def _refresh_geometry(self):
         if hasattr(self, "width") and self.width is not None:
             self._radius = self.width / 2
         else:
