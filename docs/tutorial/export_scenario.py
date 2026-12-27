@@ -45,7 +45,8 @@ def main():
                 import yaml
             except ImportError:
                 parser.error("Install PyYAML to read a YAML config")
-            config = yaml.safe_load(text)
+            else:
+                config = yaml.safe_load(text)
 
     tracks = list(args.source.glob("*.parquet"))
     maps = list(args.source.glob("*.json"))
