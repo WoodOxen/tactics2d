@@ -7,11 +7,12 @@ import csv
 import json
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
+from copy import copy, deepcopy
 from fractions import Fraction
 from pathlib import Path
 
 from .map_extraction import MapFilter
+from .map_index import MapIndex
 from .sampling import _integer, grid, milliseconds, resample
 from .scenario import Scenario, checked_ids
 from .selection import ParticipantFilter, check_id, check_region
@@ -29,6 +30,7 @@ class ScenarioBuilder:
     ):
         self.participants = participants
         self.map_ = map_
+        self._map_index = None
         if not isinstance(recording_id, str) or not recording_id.strip():
             raise ValueError("recording_id must be a non-empty string")
         self.recording_id = recording_id
@@ -51,6 +53,13 @@ class ScenarioBuilder:
         self.start, self.last = (_integer(x, "time_range") for x in time_range)
         if self.last < self.start:
             raise ValueError("Inverted source time range")
+
+    def _for_batch(self, options):
+        if self.map_ is None or options.get("region") is None:
+            return self
+        batch = copy(self)
+        batch._map_index = MapIndex(self.map_)
+        return batch
 
     def build(
         self,
@@ -75,6 +84,38 @@ class ScenarioBuilder:
         target_selector receives the unfiltered window-local participant dictionary.
         Missing mandatory IDs or an empty sample raise ValueError.
         """
+        scene = self._assemble(
+            start_time_ms=start_time_ms,
+            duration_s=duration_s,
+            fps=fps,
+            ego_id=ego_id,
+            target_ids=target_ids,
+            groups=groups,
+            region=region,
+            participant_filter=participant_filter,
+            map_filter=map_filter,
+            max_gap_ms=max_gap_ms,
+            target_selector=target_selector,
+        )
+        scene.validate()
+        return scene
+
+    def _assemble(
+        self,
+        *,
+        start_time_ms,
+        duration_s,
+        fps,
+        ego_id=None,
+        target_ids=(),
+        groups=None,
+        region=None,
+        participant_filter=None,
+        map_filter=None,
+        max_gap_ms=None,
+        target_selector=None,
+    ):
+        # Public build validates immediately. Export validates once when saving.
         start = _integer(start_time_ms, "start_time_ms")
         stop = start + milliseconds(duration_s)
         frames = grid(start, stop, fps)
@@ -114,8 +155,13 @@ class ScenarioBuilder:
             raise ValueError(f"No participants in window [{start}, {stop})")
         map_, external = None, {}
         if self.map_ is not None:
-            map_, external = (map_filter or MapFilter()).extract(self.map_, region, (start, stop))
-        scene = Scenario(
+            selector = map_filter or MapFilter()
+            interval = (start, source_stop)
+            if self._map_index is not None and type(selector) is MapFilter:
+                map_, external = selector._extract(self.map_, region, interval, self._map_index)
+            else:
+                map_, external = selector.extract(self.map_, region, interval)
+        return Scenario(
             id_=f"{self.recording_id}:{start}:{stop}",
             participants=selected,
             map_=map_,
@@ -128,8 +174,6 @@ class ScenarioBuilder:
             external_links=external,
             interpolated_frames={k: v for k, v in provenance.items() if k in selected},
         )
-        scene.validate()
-        return scene
 
     def _starts(self, duration_s, fps, stride_s, start_time_ms):
         width = milliseconds(duration_s)
@@ -144,8 +188,10 @@ class ScenarioBuilder:
 
     def windows(self, *, duration_s, fps, stride_s=None, start_time_ms=None, **options):
         """Yield full non-overlapping windows. Stride defaults to duration, both in seconds."""
-        for start in self._starts(duration_s, fps, stride_s, start_time_ms):
-            yield self.build(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
+        starts = self._starts(duration_s, fps, stride_s, start_time_ms)
+        batch = self._for_batch(options)
+        for start in starts:
+            yield batch.build(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
 
     def export(
         self,
@@ -174,8 +220,10 @@ class ScenarioBuilder:
         if any(root.iterdir()):
             raise FileExistsError(f"Use an empty export directory: {root}")
 
+        batch = self._for_batch(options)
+
         def write(start):
-            scene = self.build(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
+            scene = batch._assemble(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
             name = f"scene_{start}.{format}"
             diagnostics = scene.save(root / name)
             return (

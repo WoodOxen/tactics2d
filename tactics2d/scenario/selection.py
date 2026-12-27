@@ -6,9 +6,12 @@
 from dataclasses import dataclass
 from math import isfinite
 from numbers import Integral
+from typing import Callable
 
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
+
+from tactics2d.participant.element import ParticipantBase
 
 ParticipantID = int | str
 
@@ -80,7 +83,11 @@ class ParticipantFilter:
     reference_time_ms: int | None = None
     include_ids: tuple = ()
     exclude_ids: tuple = ()
-    custom_filter: object = None
+    custom_filter: Callable[[ParticipantBase], bool] | None = None
+
+    def __post_init__(self):
+        if self.custom_filter is not None and not callable(self.custom_filter):
+            raise ValueError("custom_filter must be callable")
 
     def select(self, actors, region, required, fps):
         """Return selected participants, raising ValueError on conflicting rules."""
@@ -110,29 +117,34 @@ class ParticipantFilter:
         for pid, actor in actors.items():
             if pid in required or pid in self.exclude_ids:
                 continue
-            if self.types is not None and not {
-                actor.type_,
-                type(actor).__name__.lower(),
-            }.intersection(self.types):
+            distance = self._distance(actor, region, fps)
+            if distance is None:
                 continue
-            states = actor.trajectory.history_states
-            if len(states) / fps < self.min_duration_s:
-                continue
-            if self.custom_filter is not None and not self.custom_filter(actor):
-                continue
-            if self.selection_mode == "at_frame":
-                if self.reference_time_ms not in states:
-                    continue
-                observed = [states[self.reference_time_ms]]
-            else:
-                observed = states.values()
-            distance = 0
-            if region is not None:
-                reduce_distance = max if self.selection_mode == "all_frames" else min
-                distance = reduce_distance(region.distance(Point(s.location)) for s in observed)
-                if distance > self.buffer_m:
-                    continue
             candidates.append((distance, type(pid).__name__, pid))
         available = None if self.max_count is None else self.max_count - len(required)
         chosen = required.union(row[2] for row in sorted(candidates)[:available])
         return {pid: p for pid, p in actors.items() if pid in chosen}
+
+    def _distance(self, actor, region, fps):
+        if self.types is not None and not {actor.type_, type(actor).__name__.lower()}.intersection(
+            self.types
+        ):
+            return None
+        states = actor.trajectory.history_states
+        if len(states) / fps < self.min_duration_s:
+            return None
+        if self.custom_filter is not None and not self.custom_filter(actor):
+            return None
+        if self.selection_mode == "at_frame":
+            if self.reference_time_ms not in states:
+                return None
+            observed = [states[self.reference_time_ms]]
+        else:
+            observed = states.values()
+        distance = 0
+        if region is not None:
+            reduce_distance = max if self.selection_mode == "all_frames" else min
+            distance = reduce_distance(region.distance(Point(s.location)) for s in observed)
+            if distance > self.buffer_m:
+                return None
+        return distance

@@ -321,7 +321,7 @@ def test_map_diagnostics_and_signal_isolation(tmp_path):
     assert scene.external_links[1]["successors"] == {"missing"}
     assert not scene.map_.lanes[1].geometry.is_valid
     states = scene.map_.regulations["signal"].custom_tags["states"]
-    assert [s["time_ms"] for s in states] == [4000, 7999]
+    assert [s["time_ms"] for s in states] == [4000]  # The recording ends at 7960 ms.
     states.append({"time_ms": 3999})
     with pytest.raises(ValueError, match="Out-of-window"):
         scene.validate()
@@ -428,3 +428,56 @@ def test_filter_ids_are_typed():
         b.build(**options, participant_filter=ParticipantFilter(exclude_ids=(True,)))
     with pytest.raises(ValueError, match="Required participants"):
         b.build(**options, ego_id="AV", region=lambda actors: actors["AV"])
+
+
+@pytest.mark.parametrize("roi", [None, box(0, -3, 22, 3)])
+def test_signal_states_obey_inclusive_recording_end(roi):
+    source = road()
+    source.regulations["signal"].custom_tags["states"].append({"time_ms": 3950})
+    b = ScenarioBuilder({"AV": actor()}, source, time_range=(0, 3900))
+    scene = next(b.windows(duration_s=4, fps=10, region=roi))
+    assert scene.time_range == (0, 4000)
+    assert [s["time_ms"] for s in scene.map_.regulations["signal"].custom_tags["states"]] == [
+        0,
+        3900,
+    ]
+
+
+def test_derived_speed_is_independent_of_prior_reads():
+    p = actor(frames=[0, 100], fps=10)
+    p.get_state(100).vx = -1
+    b = ScenarioBuilder({"AV": p})
+
+    def midpoint():
+        return b.build(start_time_ms=0, duration_s=0.15, fps=20, ego_id="AV").ego.get_state(50)
+
+    before = midpoint()
+    assert p.get_state(0).speed == p.get_state(100).speed == 1
+    after = midpoint()
+    assert before.speed == after.speed == 0
+    p.get_state(0).set_speed(3)
+    p.get_state(100).set_speed(5)
+    assert midpoint().speed == 4
+
+
+@pytest.mark.parametrize("suffix", [".tactics", ".pt"])
+def test_array_dimensions_and_rejected_dtypes(tmp_path, suffix):
+    if suffix == ".pt":
+        pytest.importorskip("torch")
+    s = ScenarioBuilder({"AV": actor()}).build(start_time_ms=0, duration_s=4, fps=10)
+    path = tmp_path / ("sample" + suffix)
+    s.metadata["arrays"] = [
+        np.zeros(shape, dtype=np.float32) for shape in [(0, 3), (2, 0, 3), (), (2, 3)]
+    ]
+    s.save(path)
+    for a, b in zip(s.metadata["arrays"], Scenario.load(path).metadata["arrays"]):
+        assert a.dtype == b.dtype and np.array_equal(a, b)
+    s.metadata["invalid"] = np.array([1, 2], dtype=object)
+    with pytest.raises(ValueError, match="dtype"):
+        s.save(path)
+    assert "invalid" not in Scenario.load(path).metadata
+
+
+def test_callback_must_be_callable():
+    with pytest.raises(ValueError, match="callable"):
+        ParticipantFilter(custom_filter=42)

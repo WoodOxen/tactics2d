@@ -55,7 +55,9 @@ def _encode(x):
     if isinstance(x, np.generic):
         return _encode(x.item())
     if isinstance(x, np.ndarray):
-        return {"array": _encode(x.tolist()), "dtype": str(x.dtype)}
+        if x.dtype.kind not in "biufU":
+            raise ValueError(f"Unsupported array dtype: {x.dtype}")
+        return {"array": _encode(x.tolist()), "dtype": str(x.dtype), "shape": list(x.shape)}
     if isinstance(x, BaseGeometry):
         return {"wkb": x.wkb_hex, "ring": isinstance(x, LinearRing)}
     if isinstance(x, dict):
@@ -97,7 +99,19 @@ def _decode(x):
         dtype = np.dtype(x["dtype"])
         if dtype.kind not in "biufUS":
             raise ValueError("Unsupported array dtype")
-        return np.asarray(_decode(x["array"]), dtype=dtype)
+        array = np.asarray(_decode(x["array"]), dtype=dtype)
+        # Older records omitted the dimensions trailing an empty axis.
+        shape = x.get("shape")
+        if shape is None:
+            return array
+        if (
+            not isinstance(shape, list)
+            or any(type(n) is not int or n < 0 for n in shape)
+            or tuple(shape[: array.ndim]) != array.shape
+            or (array.size and len(shape) != array.ndim)
+        ):
+            raise ValueError("Array shape disagrees with stored values")
+        return array.reshape(shape)
     if "wkb" in x:
         geom = shapely.from_wkb(x["wkb"])
         return LinearRing(geom.coords) if x["ring"] else geom
