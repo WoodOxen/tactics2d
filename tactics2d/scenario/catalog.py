@@ -13,7 +13,6 @@ from zipfile import ZIP_STORED, ZipFile
 
 from .batch import ordered_map
 from .builder import _manifest_row, validate_manifests
-from .quality import summarize
 from .sampling import _integer
 from .scenario import Scenario
 from .selection import check_id
@@ -33,12 +32,18 @@ class ScenarioEntry:
     ego_id: int | str | None
     observed_coverage: float | None
     lanes: int | None
+    target_ids: tuple[int | str, ...] | None = None
+    fps: float | None = None
 
     def load(self):
-        """Load one sample, rejecting stale manifest IDs, timing or counts."""
+        """Load a sample, rejecting mismatched roles, timing, counts or filter metrics."""
+        scene, _ = self._load_checked()
+        return scene
+
+    def _load_checked(self):
         if self.path.is_symlink():
             raise ValueError(f"Unsafe scenario filename: {self.path}")
-        scene = Scenario.load(self.path)
+        scene, diagnostics = Scenario._load_checked(self.path)
         if (
             scene.id_ != self.id_
             or scene.metadata.get("recording_id") != self.recording_id
@@ -46,9 +51,32 @@ class ScenarioEntry:
             or scene.num_frames != self.frames
             or scene.num_participants != self.participants
             or scene.ego_id != self.ego_id
+            or (self.target_ids is not None and tuple(scene.target_ids) != self.target_ids)
+            or (self.fps is not None and scene.fps != self.fps)
         ):
             raise ValueError(f"Manifest mismatch for {self.path}")
-        return scene
+        if self.observed_coverage is not None:
+            # Only recompute searchable counts here. Full geometry metrics are
+            # calculated separately when publishing a new manifest.
+            observed = set()
+            for pid, actor in scene.participants.items():
+                times = actor.trajectory.history_states.keys()
+                observed.update(times - scene.interpolated_frames.get(pid, ()))
+            lanes = len(scene.map_.lanes) if scene.map_ is not None else None
+            if len(observed) / self.frames != self.observed_coverage or lanes != self.lanes:
+                raise ValueError(f"Stale quality metrics for {self.path}")
+        return scene, diagnostics
+
+
+def _targets(row):
+    if "targets" not in row:
+        return None
+    ids = json.loads(row["targets"])
+    if not isinstance(ids, list):
+        raise ValueError("Expected a list of target IDs")
+    for pid in ids:
+        check_id(pid)
+    return tuple(ids)
 
 
 def _entry(root, row):
@@ -82,6 +110,8 @@ def _entry(root, row):
         ego,
         coverage,
         int(row["lanes"]) if row.get("lanes") else None,
+        _targets(row),
+        float(row["fps"]) if "fps" in row else None,
     )
 
 
@@ -171,18 +201,10 @@ class ScenarioCatalog:
                 with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
                     writer = None
                     for index, entry in enumerate(self.search(**filters)):
-                        scene = entry.load()
-                        quality = summarize(scene)
-                        if entry.observed_coverage is not None and (
-                            entry.observed_coverage != quality.observed_coverage
-                            or entry.lanes != quality.lanes
-                        ):
-                            raise ValueError(f"Stale quality metrics for {entry.path}")
+                        scene, diagnostics = entry._load_checked()
                         name = f"scene_{index:08d}{entry.path.suffix}"
                         archive.write(entry.path, name)
-                        row = _manifest_row(
-                            scene, name, entry.path.stat().st_size, scene.validate()
-                        )
+                        row = _manifest_row(scene, name, entry.path.stat().st_size, diagnostics)
                         if writer is None:
                             writer = csv.DictWriter(rows, fieldnames=list(row))
                             writer.writeheader()

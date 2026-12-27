@@ -826,3 +826,71 @@ def test_export_tutorial_missing_yaml(tmp_path, monkeypatch, capsys):
         run_path(str(script), run_name="__main__")
     assert error.value.code == 2
     assert "Install PyYAML" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("changed", ["targets", "coverage", "lanes", "fps"])
+def test_stale_catalog_rejected_across_readers(tmp_path, changed):
+    b = ScenarioBuilder({1: actor(1), "1": actor("1")}, road())
+    manifest = b.export(tmp_path, duration_s=4, fps=10, target_ids=[1], limit=1)
+    path = tmp_path / "scene_0.tactics"
+    scene = Scenario.load(path)
+    if changed == "targets":
+        scene.set_targets(["1"])
+    elif changed == "coverage":
+        scene.interpolated_frames = {pid: scene.frames[1:] for pid in scene.participants}
+    elif changed == "lanes":
+        scene.map_ = None
+    else:
+        with manifest.open(newline="") as stream:
+            row = next(csv.DictReader(stream))
+        row["fps"] = "20"
+        with manifest.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(row))
+            writer.writeheader()
+            writer.writerow(row)
+    scene.save(path)
+    catalog = ScenarioCatalog(manifest)
+    filters = dict(min_observed_coverage=0.5, require_lanes=True)
+    entry = next(catalog.search(**filters))
+    for action in (
+        entry.load,
+        lambda: next(catalog.iter_batches(1, workers=2, **filters)),
+        lambda: catalog.pack(tmp_path / "bad.zip", **filters),
+    ):
+        with pytest.raises(ValueError, match="mismatch|Stale quality"):
+            action()
+    assert not (tmp_path / "bad.zip").exists()
+
+
+def test_process_worker_requires_initializer(monkeypatch):
+    from tactics2d.scenario import batch
+
+    monkeypatch.setattr(batch, "_worker_function", None)
+    with pytest.raises(RuntimeError, match="initialized"):
+        batch._process(None)
+
+
+def test_process_roi_matches_inline(tmp_path):
+    b = ScenarioBuilder({"AV": actor()}, road())
+    options = dict(duration_s=4, fps=10, region=box(0, -5, 20, 5), ego_id="AV")
+    inline = b.export(tmp_path / "inline", **options)
+    pool = b.export(tmp_path / "pool", **options, backend="process", workers=2)
+    assert inline.read_bytes() == pool.read_bytes()
+    for entry in ScenarioCatalog(pool).search():
+        assert entry.path.read_bytes() == (inline.parent / entry.path.name).read_bytes()
+
+
+def test_batch_failure_cancels_queued_work():
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+
+    from tactics2d.scenario.batch import _ordered
+
+    pending = [Future() for _ in range(4)]
+    pending[0].set_exception(ValueError("bad window"))
+    pool = Mock()
+    pool.submit.side_effect = pending
+    with pytest.raises(ValueError, match="bad window"):
+        list(_ordered(pool, str, range(8), workers=2))
+    assert pool.submit.call_count == 4
+    assert all(job.cancelled() for job in pending[1:])

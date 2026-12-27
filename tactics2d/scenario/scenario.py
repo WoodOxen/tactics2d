@@ -169,9 +169,13 @@ class Scenario:
     @classmethod
     def load(cls, path):
         """Load and validate an independent sample from a .tactics or .pt path."""
-        scene = cls(**io.load(path))
-        scene.validate()
+        scene, _ = cls._load_checked(path)
         return scene
+
+    @classmethod
+    def _load_checked(cls, path):
+        scene = cls(**io.load(path))
+        return scene, scene.validate()
 
     def quality(self) -> ScenarioQuality:
         """Validate and count grid coverage, actor observations, gaps and map diagnostics."""

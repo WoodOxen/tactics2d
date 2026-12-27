@@ -221,6 +221,12 @@ in memory. Searching by recording, typed ego ID, participant count, observed cov
 lane presence does not decode scene files. Older manifests support basic searches but
 raise an error for filters requiring unavailable quality counts.
 
+Individual loads, batches and ZIP exports verify matching rows against the stored sample.
+They reject stale role IDs, timing, counts, observed coverage or lane counts when those
+columns are present. Search alone uses the CSV and cannot detect changed files or rows
+excluded by a stale filter. After reannotation, regenerate the manifest before querying.
+These checks do not verify every coordinate or provide a file checksum.
+
 The threshold below is an example. Packing loads and checks matching samples, assigns unique
 filenames and includes a new manifest. Choose a new file. Extract it to query the subset.
 

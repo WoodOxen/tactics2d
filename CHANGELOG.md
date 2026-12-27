@@ -41,6 +41,9 @@
 
 ### Fixed
 
+- Reject stale target annotations, frame rates and quality filters on scenario reads and ZIP
+  exports. Cancel queued work after a batch failure.
+
 - Keep derived speed separate from explicit speed measurements when reading or resampling states.
 - Preserve local junction movements, signal references and empty array dimensions in standalone
   scenarios. Restrict dynamic signals to the original recording interval.

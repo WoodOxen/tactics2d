@@ -9,6 +9,8 @@ from contextlib import contextmanager
 
 from .sampling import _integer
 
+_worker_function = None
+
 
 def _init_process(function):
     # Install the recording once per worker. Tasks carry only time and participant IDs.
@@ -17,17 +19,23 @@ def _init_process(function):
 
 
 def _process(item):
+    if _worker_function is None:
+        raise RuntimeError("Scenario worker has not been initialized")
     return _worker_function(item)
 
 
 def _ordered(pool, function, items, workers):
     pending = deque()
-    for item in items:
-        pending.append(pool.submit(function, item))
-        if len(pending) >= 2 * workers:
+    try:
+        for item in items:
+            pending.append(pool.submit(function, item))
+            if len(pending) >= 2 * workers:
+                yield pending.popleft().result()
+        while pending:
             yield pending.popleft().result()
-    for future in pending:
-        yield future.result()
+    finally:
+        for future in pending:
+            future.cancel()
 
 
 @contextmanager
