@@ -4,9 +4,15 @@
 """Exercise all passenger edge pairs, retaining lane-level evidence and conversion warnings."""
 import argparse
 import csv
-import subprocess
-import xml.etree.ElementTree as ET
+import math
+import os
+import shutil
+import subprocess  # nosec B404
+import xml.etree.ElementTree as ET  # nosec B405
 from pathlib import Path
+
+# All XML reads use SafeET. The standard library only builds and writes elements.
+from defusedxml import ElementTree as SafeET
 
 OPTIONS = [
     "--opendrive.curve-resolution",
@@ -24,21 +30,71 @@ def allowed(node):
     ) and not classes.intersection(node.get("disallow", "").split())
 
 
-def check(f, output):
-    """Convert one XODR in a fresh directory and report each tested connection."""
+def _executable(name, sumo_bin):
+    """Resolve a native executable without falling back from an explicit installation."""
+    if sumo_bin is None and os.environ.get("SUMO_HOME"):
+        sumo_bin = Path(os.environ["SUMO_HOME"]) / "bin"
+    binary = name + ".exe" if os.name == "nt" else name
+    if sumo_bin is not None:
+        candidates = [Path(sumo_bin).expanduser().resolve()]
+    else:
+        # Skip relative entries and avoid implicit current-directory searches on Windows.
+        candidates = [Path(entry) for entry in os.get_exec_path() if Path(entry).is_absolute()]
+    for folder in candidates:
+        path = shutil.which(str(folder / binary))
+        if path:
+            return Path(path).resolve()
+    location = str(sumo_bin) if sumo_bin is not None else "PATH"
+    raise FileNotFoundError(
+        f"Cannot find {binary} in {location}. Install SUMO and set --sumo-bin to its bin directory."
+    )
+
+
+def _run(executable, arguments, log, timeout):
+    """Run a resolved tool with separate arguments and preserve diagnostics on failure."""
+    with log.open("w") as out:
+        try:
+            # Only absolute paths to the two SUMO tools are used, with no shell.
+            subprocess.run(  # nosec B603
+                [executable, *arguments],
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                check=True,
+                shell=False,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(f"{executable.name} timed out after {timeout} s. See {log}") from exc
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(
+                f"{executable.name} exited with code {exc.returncode}. See {log}"
+            ) from exc
+
+
+def check(f, output, *, sumo_bin=None, timeout=300):
+    """Return passed and total passenger connections for an OpenDRIVE file.
+
+    The output directory must be new. Set sumo_bin to a trusted directory containing
+    both executables. The positive timeout in seconds applies to each process.
+    Missing tools raise FileNotFoundError. Failed or timed-out runs raise RuntimeError
+    or TimeoutError with the log location.
+    """
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("SUMO timeout must be positive and finite in seconds")
+    netconvert = _executable("netconvert", sumo_bin)
+    sumo = _executable("sumo", sumo_bin)
     output.mkdir(parents=True, exist_ok=False)
     stem = output / f.name
     site = f.stem
     net = stem.with_suffix(".net.xml")
     log = output / (site + ".convert.log")
-    with log.open("w") as out:
-        subprocess.run(
-            ["netconvert", "--opendrive-files", f, *OPTIONS, "-o", net],
-            stdout=out,
-            stderr=subprocess.STDOUT,
-            check=True,
-        )
-    root = ET.parse(net)
+    _run(
+        netconvert,
+        ["--opendrive-files", f.absolute(), *OPTIONS, "-o", net.absolute()],
+        log,
+        timeout,
+    )
+    root = SafeET.parse(net, forbid_dtd=True)
     lanes = {
         (e.get("id"), l.get("index")): l
         for e in root.findall("edge")
@@ -82,30 +138,29 @@ def check(f, output):
     p = stem.with_suffix(".rou.xml")
     ET.ElementTree(routes).write(p)
     trip = stem.with_suffix(".trips.xml")
-    with stem.with_suffix(".run.log").open("w") as out:
-        subprocess.run(
-            [
-                "sumo",
-                "-n",
-                net,
-                "-r",
-                p,
-                "--end",
-                str(len(pairs) * 8 + 900),
-                "--time-to-teleport",
-                "-1",
-                "--no-step-log",
-                "--tripinfo-output",
-                trip,
-                "--tripinfo-output.write-unfinished",
-                "--seed",
-                "2026",
-            ],
-            stdout=out,
-            stderr=subprocess.STDOUT,
-            check=True,
-        )
-    res = {int(r.get("id")): r for r in ET.parse(trip).findall("tripinfo")}
+    _run(
+        sumo,
+        [
+            "-n",
+            net.absolute(),
+            "-r",
+            p.absolute(),
+            "--end",
+            str(len(pairs) * 8 + 900),
+            "--time-to-teleport",
+            "-1",
+            "--no-step-log",
+            "--tripinfo-output",
+            trip.absolute(),
+            "--tripinfo-output.write-unfinished",
+            "--seed",
+            "2026",
+        ],
+        stem.with_suffix(".run.log"),
+        timeout,
+    )
+    results = SafeET.parse(trip, forbid_dtd=True)
+    res = {int(r.get("id")): r for r in results.findall("tripinfo")}
     rows = []
     for n, (a, i, b, j, d) in enumerate(pairs):
         x = res.get(n, ET.Element("missing"))
@@ -144,8 +199,15 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", type=Path)
     cli.add_argument("output", type=Path)
+    cli.add_argument("--sumo-bin", type=Path, help="Directory containing netconvert and sumo")
+    cli.add_argument("--timeout", type=float, default=300, help="Seconds per process (default 300)")
     args = cli.parse_args()
-    passed, total = check(args.source, args.output)
+    try:
+        passed, total = check(
+            args.source, args.output, sumo_bin=args.sumo_bin, timeout=args.timeout
+        )
+    except (OSError, RuntimeError, ValueError, SafeET.ParseError) as exc:
+        cli.error(str(exc))
     print(f"{passed}/{total} passenger lane pairs passed")
     if passed != total:
         raise SystemExit(1)

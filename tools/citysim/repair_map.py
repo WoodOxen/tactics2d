@@ -6,11 +6,14 @@ import argparse
 import hashlib
 import json
 import re
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosec B405
 from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
+
+# All XML reads use SafeET. The standard library only builds and writes elements.
+from defusedxml import ElementTree as SafeET
 from scipy.interpolate import CubicSpline
 from scipy.optimize import minimize_scalar
 
@@ -152,19 +155,27 @@ def split(r, prev, nxt):
     total = float(right.find("width").get("a"))
     length = float(r.get("length"))
     widths = []
+    links = []
     for other, side, s in [(prev, "successor", float(prev.get("length"))), (nxt, "predecessor", 0)]:
         lane = other.find("lanes/laneSection/left/lane[@id='1']")
         w = evaluate(lane, "width", s)
-        assert (
-            abs(w + evaluate(other.find("lanes/laneSection/right/lane"), "width", s) - total) < 1e-5
-        )
-        assert abs(evaluate(other.find("lanes"), "laneOffset", s) + w) < 1e-6
+        combined = w + evaluate(other.find("lanes/laneSection/right/lane"), "width", s)
+        offset = evaluate(other.find("lanes"), "laneOffset", s)
+        context = f"Road {other.get('id')} at s={s} m"
+        if not abs(combined - total) < 1e-5:
+            raise ValueError(f"{context} has width {combined} m, expected {total} m")
+        if not abs(offset + w) < 1e-6:
+            raise ValueError(f"{context} has offset {offset} m, expected {-w} m")
+        if lane.find(f"link/{side}") is not None:
+            raise ValueError(f"{context} already has a {side} for lane 1")
         widths.append(w)
+        links.append((lane, side))
+    # Only update links once both neighbours agree with the proposed split.
+    for lane, side in links:
         link = lane.find("link")
         if link is None:
             link = ET.Element("link")
             lane.insert(0, link)
-        assert link.find(side) is None
         ET.SubElement(link, side, id="1")
     left = deepcopy(right)
     left.set("id", "1")
@@ -189,14 +200,24 @@ def split(r, prev, nxt):
 def slivers(r):
     """Remove endpoint segments below numerical resolution, preserving the road length."""
     plan = r.find("planView")
-    for g in list(plan):
-        if float(g.get("length")) > 1e-10:
-            continue
-        assert g[0].tag == "line" and g in (plan[0], plan[-1])
-        plan.remove(g)
+    rid = r.get("id")
+    retained = []
+    for g in plan:
+        size = float(g.get("length"))
+        if size > 1e-10:
+            retained.append(g)
+        elif not (size >= 0 and len(g) == 1 and g[0].tag == "line" and g in (plan[0], plan[-1])):
+            raise ValueError(f"Road {rid} has an invalid sliver at s={g.get('s')} m")
+    if not retained:
+        raise ValueError(f"Road {rid} would have no geometry after removing slivers")
+    last = retained[-1]
+    start = float(last.get("s")) if len(retained) > 1 else 0
+    length = start + float(last.get("length"))
+    original = float(r.get("length"))
+    if not abs(length - original) < 1e-9:
+        raise ValueError(f"Road {rid} length would change from {original} m to {length} m")
+    plan[:] = retained
     plan[0].set("s", "0")
-    length = float(plan[-1].get("s")) + float(plan[-1].get("length"))
-    assert abs(length - float(r.get("length"))) < 1e-9
     r.set("length", str(length))
     for parent in [r.find("lanes"), *r.findall("lanes/laneSection/*/lane")]:
         for tag, key in [("laneOffset", "s"), ("width", "sOffset")]:
@@ -221,7 +242,7 @@ def repair(source: Path, output: Path):
     text = raw.decode("utf-8")
     site = source.stem
     archived = ET.Element("excludedMovements")
-    t = ET.fromstring(text)
+    t = SafeET.fromstring(text, forbid_dtd=True)
     changed = []
     loops = {
         "Intersection_A": [741, 1499, 1769],
@@ -232,8 +253,16 @@ def repair(source: Path, output: Path):
         for rid in loops:
             r = road(t, rid)
             j = t.find("junction[@id='" + r.get("junction") + "']")
-            (conn,) = j.findall(f"connection[@connectingRoad='{rid}']")
-            assert len(j.findall("connection")) > 1
+            if j is None or len(j.findall("connection")) <= 1:
+                raise ValueError(
+                    f"Removing road {rid} would leave junction {r.get('junction')} disconnected"
+                )
+            connections = j.findall(f"connection[@connectingRoad='{rid}']")
+            if len(connections) != 1:
+                raise ValueError(
+                    f"Expected one connection for road {rid}, found {len(connections)}"
+                )
+            conn = connections[0]
             archive = ET.SubElement(archived, "movement", site=site, reason="self_intersection")
             archive.extend([r, conn])
             j.remove(conn)
@@ -250,9 +279,12 @@ def repair(source: Path, output: Path):
         for i in (807, 809):
             slivers(road(t, i))
         z = road(t, 83).find(".//lane[@id='-6']")
-        assert (
-            z.find("link") is None and max(abs(evaluate(z, "width", s)) for s in range(62)) < 1e-9
-        )
+        if (
+            z is None
+            or z.find("link") is not None
+            or not all(abs(evaluate(z, "width", s)) < 1e-9 for s in range(62))
+        ):
+            raise ValueError("Road 83 requires an unlinked zero-width lane -6")
         z.set("type", "none")
         constant(z.find("width"), 0)
         r = road(t, 118)
