@@ -232,6 +232,80 @@ def slivers(r):
                 parent.remove(nodes[-1])
 
 
+def _archive_turns(tree, site, archived):
+    """Return road removals and junction updates for the audited self-intersections."""
+    changed = []
+    loops = {
+        "Intersection_A": [741, 1499, 1769],
+        "Intersection_D": [173, 580, 687, 699, 712, 724, 898],
+        "Intersection_E": [173, 580, 687, 699, 712, 724, 898],
+    }.get(site, [])
+    for rid in loops:
+        r = road(tree, rid)
+        j = tree.find(f"junction[@id='{r.get('junction')}']")
+        if j is None or len(j.findall("connection")) <= 1:
+            raise ValueError(
+                f"Removing road {rid} would leave junction {r.get('junction')} disconnected"
+            )
+        connections = j.findall(f"connection[@connectingRoad='{rid}']")
+        if len(connections) != 1:
+            raise ValueError(f"Expected one connection for road {rid}, found {len(connections)}")
+        conn = connections[0]
+        archive = ET.SubElement(archived, "movement", site=site, reason="self_intersection")
+        archive.extend([r, conn])
+        j.remove(conn)
+        changed.append((r, None))
+        changed.append((j, j))
+    return changed
+
+
+def _repair_roads(tree, site):
+    """Apply the site-specific geometry corrections and return the affected roads."""
+    if site == "Intersection_A":
+        split(road(tree, 78), road(tree, 53), road(tree, 43))
+        r = road(tree, 1435)
+        constant(r.find("lanes/laneOffset"), -3.5)
+        constant(r.find("lanes/laneSection/left/lane/width"), 3.5)
+        return [road(tree, i) for i in (53, 43, 78, 1435)]
+    if site == "Intersection_B":
+        for i in (807, 809):
+            slivers(road(tree, i))
+        z = road(tree, 83).find(".//lane[@id='-6']")
+        if (
+            z is None
+            or z.find("link") is not None
+            or not all(abs(evaluate(z, "width", s)) < 1e-9 for s in range(62))
+        ):
+            raise ValueError("Road 83 requires an unlinked zero-width lane -6")
+        z.set("type", "none")
+        constant(z.find("width"), 0)
+        r = road(tree, 118)
+        p, h = pose(r, 0)
+        q, k = pose(r, float(r.get("length")))
+        write_curve(r, through([p, q], h, k))
+        return [road(tree, i) for i in (807, 809, 83, 118)]
+    return []
+
+
+def _serialize_edits(text, changed):
+    """Replace edited elements once, preserving untouched XML and projection CDATA."""
+    edits = {}
+    for old, new in changed:
+        key = (old.tag, old.get("id"))
+        if key in edits:
+            continue
+        pattern = rf'(?m)^    <{old.tag} [^>]*?\bid="{old.get("id")}"'
+        match = re.search(pattern, text)
+        if match is None:
+            raise ValueError(f"Missing {key} in {source}")
+        start = match.start()
+        end = text.index("</" + old.tag + ">", start) + len(old.tag) + 3
+        edits[key] = (start, end, xml(new) if new is not None else "")
+    for start, end, value in sorted(edits.values(), reverse=True):
+        text = text[:start] + value + text[end:]
+    return text.encode("utf-8")
+
+
 def repair(source: Path, output: Path):
     """Upgrade one checksum-pinned V4 map in a new directory, archiving removed movements."""
     versions = json.loads(Path(__file__).with_name("map_versions.json").read_text(encoding="utf-8"))
@@ -242,73 +316,10 @@ def repair(source: Path, output: Path):
     text = raw.decode("utf-8")
     site = source.stem
     archived = ET.Element("excludedMovements")
-    t = SafeET.fromstring(text, forbid_dtd=True)
-    changed = []
-    loops = {
-        "Intersection_A": [741, 1499, 1769],
-        "Intersection_D": [173, 580, 687, 699, 712, 724, 898],
-        "Intersection_E": [173, 580, 687, 699, 712, 724, 898],
-    }.get(site, [])
-    if loops:
-        for rid in loops:
-            r = road(t, rid)
-            j = t.find("junction[@id='" + r.get("junction") + "']")
-            if j is None or len(j.findall("connection")) <= 1:
-                raise ValueError(
-                    f"Removing road {rid} would leave junction {r.get('junction')} disconnected"
-                )
-            connections = j.findall(f"connection[@connectingRoad='{rid}']")
-            if len(connections) != 1:
-                raise ValueError(
-                    f"Expected one connection for road {rid}, found {len(connections)}"
-                )
-            conn = connections[0]
-            archive = ET.SubElement(archived, "movement", site=site, reason="self_intersection")
-            archive.extend([r, conn])
-            j.remove(conn)
-            changed.append((r, None))
-            changed.append((j, j))
-    if site == "Intersection_A":
-        split(road(t, 78), road(t, 53), road(t, 43))
-        r = road(t, 1435)
-        constant(r.find("lanes/laneOffset"), -3.5)
-        constant(r.find("lanes/laneSection/left/lane/width"), 3.5)
-        for i in [53, 43, 78, 1435]:
-            changed.append((road(t, i), road(t, i)))
-    if site == "Intersection_B":
-        for i in (807, 809):
-            slivers(road(t, i))
-        z = road(t, 83).find(".//lane[@id='-6']")
-        if (
-            z is None
-            or z.find("link") is not None
-            or not all(abs(evaluate(z, "width", s)) < 1e-9 for s in range(62))
-        ):
-            raise ValueError("Road 83 requires an unlinked zero-width lane -6")
-        z.set("type", "none")
-        constant(z.find("width"), 0)
-        r = road(t, 118)
-        p, h = pose(r, 0)
-        q, k = pose(r, float(r.get("length")))
-        write_curve(r, through([p, q], h, k))
-        for i in (807, 809, 83, 118):
-            changed.append((road(t, i), road(t, i)))
-    edits = {}
-    for old, new in changed:
-        key = (old.tag, old.get("id"))
-        if key in edits:
-            continue
-        # Preserve original projection CDATA and all untouched XML byte for byte.
-        pattern = rf'(?m)^    <{old.tag} [^>]*?\bid="{old.get("id")}"'
-        match = re.search(pattern, text)
-        if match is None:
-            raise ValueError(f"Missing {key} in {source}")
-        start = match.start()
-        end = text.index("</" + old.tag + ">", start) + len(old.tag) + 3
-        edits[key] = (start, end, xml(new) if new is not None else "")
-    for start, end, value in sorted(edits.values(), reverse=True):
-        text = text[:start] + value + text[end:]
-    result = text.encode("utf-8")
+    tree = SafeET.fromstring(text, forbid_dtd=True)
+    changed = _archive_turns(tree, site, archived)
+    changed.extend((node, node) for node in _repair_roads(tree, site))
+    result = _serialize_edits(text, changed)
     if hashlib.sha256(result).hexdigest() != version["v5_sha256"]:
         raise ValueError(f"Unexpected V5 output for {source}. Check numerical library versions.")
     output.mkdir(parents=True, exist_ok=False)

@@ -122,6 +122,29 @@ def test_map_preserves_last_connection(tmp_path, monkeypatch):
     assert not (tmp_path / "out").exists()
 
 
+def test_shared_junction_is_updated_once_and_preserves_projection():
+    header = "<header><geoReference><![CDATA[+proj=utm +zone=17]]></geoReference></header>"
+    ids = (741, 1499, 1769)
+    roads = "".join(f'    <road id="{rid}" junction="4"></road>\n' for rid in ids)
+    connections = "".join(f'<connection connectingRoad="{rid}"/>' for rid in (*ids, 100))
+    original = (
+        f"<OpenDRIVE>{header}\n{roads}"
+        f'    <junction id="4">{connections}</junction>\n</OpenDRIVE>'
+    )
+    archive = ET.Element("excludedMovements")
+    edits = repair_map._archive_turns(ET.fromstring(original), "Intersection_A", archive)
+    result = repair_map._serialize_edits(original, edits)
+    tree = ET.fromstring(result)
+    assert header.encode() in result
+    assert tree.findall("road") == []
+    assert len(tree.findall("junction")) == 1
+    assert [c.get("connectingRoad") for c in tree.findall("junction/connection")] == ["100"]
+    assert [int(r.get("id")) for r in archive.findall("movement/road")] == list(ids)
+    assert [int(c.get("connectingRoad")) for c in archive.findall("movement/connection")] == list(
+        ids
+    )
+
+
 @pytest.mark.parametrize("content", ["<link/>", '<width sOffset="0" a="1" b="0" c="0" d="0"/>'])
 def test_map_refuses_to_retire_active_lane(tmp_path, monkeypatch, content):
     roads = "".join(
