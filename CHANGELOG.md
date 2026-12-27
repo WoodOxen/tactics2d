@@ -5,6 +5,9 @@
 
 ### Added
 
+- Build standalone traffic scenarios with typed participant IDs, disjoint time windows,
+  local maps and annotations. Export to `.tactics` or `.pt` and audit manifests across batches.
+
 - Infer missing Lanelet2 connections and neighbors from geometry with `Map.build_lane_topology()`.
 - Parse directed SUMO and OpenDRIVE lane links, turns, markings and access rules.
   Use `Router(participant=...)` to restrict endpoint matching and routing to eligible lanes.
@@ -28,6 +31,15 @@
 - Improved behavior-model fidelity and rollout efficiency while keeping CPU smoke coverage for checkpoint-backed integrations.
 
 ### Fixed
+
+- Preserve scenario map bounds on reload and remove SUMO turns when a local map
+  loses any required internal lane or directed connection.
+- Restore cyclist footprints and pedestrian radii from saved scenario dimensions.
+- Include unregistered lanes containing the region of interest and remove lateral links
+  when clipping eliminates the shared lane boundary.
+- Keep derived speed separate from explicit speed measurements when reading or resampling states.
+- Preserve local junction movements, signal references and empty array dimensions in standalone
+  scenarios. Restrict dynamic signals to the original recording interval.
 
 - Fix discrete control in `ParkingEnv` so actions 0 through 4 match its `Discrete(5)` space.
 - Detect when a vehicle leaves the combined lane surface. In `RacingEnv`, report

@@ -170,8 +170,8 @@ class State:
             return self._cached_speed
 
         if None not in [self.vx, self.vy]:
-            self._speed = np.linalg.norm([self.vx, self.vy])
-            self._cached_speed = self._speed
+            # Keep derived speed separate from an explicitly supplied measurement.
+            self._cached_speed = np.linalg.norm([self.vx, self.vy])
             return self._cached_speed
 
         return None
