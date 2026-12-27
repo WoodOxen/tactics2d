@@ -136,6 +136,7 @@ def test_real_recording_windows(dataset, tmp_path):
         assert restored.frames == scene.frames and len(scene.frames) == 40
         assert restored.participants.keys() == scene.participants.keys()
         assert restored.external_links == scene.external_links
+        assert sorted(restored.validate()) == sorted(warnings)
         for pid, actor in restored.participants.items():
             original = scene.participants[pid]
             assert actor.trajectory.frames == original.trajectory.frames
@@ -148,13 +149,24 @@ def test_real_recording_windows(dataset, tmp_path):
                     if hasattr(expected, field):
                         assert getattr(state, field) == getattr(expected, field)
         if scene.map_ is not None:
+            assert restored.map_.boundary == pytest.approx(scene.map_.boundary)
             assert restored.map_.lanes.keys() == scene.map_.lanes.keys()
+            for key, lane in scene.map_.lanes.items():
+                other = restored.map_.lanes[key]
+                assert other.successors == lane.successors
+                assert other.predecessors == lane.predecessors
+                assert other.left_neighbors == lane.left_neighbors
+                assert other.right_neighbors == lane.right_neighbors
             assert restored.map_.regulations.keys() == scene.map_.regulations.keys()
         if dataset == "WOMD":
             signals = [r for r in restored.map_.regulations.values() if r.is_traffic_light()]
             assert signals
             for rule in signals:
                 assert rule.custom_tags["states"]
+                assert (
+                    rule.custom_tags["states"]
+                    == scene.map_.regulations[rule.id_].custom_tags["states"]
+                )
                 assert all(
                     scene.time_range[0] <= s["time_ms"] < scene.time_range[1]
                     for s in rule.custom_tags.get("states", [])

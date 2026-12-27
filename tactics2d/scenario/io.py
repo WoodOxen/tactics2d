@@ -7,6 +7,8 @@ import gzip
 import json
 import os
 import tempfile
+from math import isfinite
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
@@ -193,7 +195,19 @@ def _map_record(m):
     ]
 
 
-def _restore_map(record):
+def _map_boundary(values):
+    if (
+        not isinstance(values, (list, tuple))
+        or len(values) != 4
+        or any(not isinstance(v, Real) or isinstance(v, bool) or not isfinite(v) for v in values)
+        or values[0] > values[1]
+        or values[2] > values[3]
+    ):
+        raise ValueError("Invalid map boundary (min_x, max_x, min_y, max_y)")
+    return [float(v) for v in values]
+
+
+def _restore_map(record, boundary):
     if record is None:
         return None
     name, scenario_type, country, features = record
@@ -204,6 +218,8 @@ def _restore_map(record):
                 if item.id_ in result.ids:
                     raise ValueError(f"Duplicate map ID {item.id_!r}")
                 getattr(result, "add_" + ELEMENTS[group])(item)
+    if boundary is not None:
+        result.set_boundary(tuple(_map_boundary(boundary)))
     return result
 
 
@@ -250,6 +266,9 @@ def _save_validated(scenario, path, compression_level):
     fields["participants"] = [_participant(actor) for actor in scenario.participants.values()]
     fields["map_"] = _map_record(scenario.map_)
     record = {"schema": "tactics2d.scenario/1", "data": _encode(fields)}
+    # Keep the v1 map tuple readable by earlier readers that ignore optional fields.
+    if scenario.map_ is not None:
+        record["map_boundary"] = _map_boundary(scenario.map_.boundary)
     handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     try:
         with handle:
@@ -291,5 +310,5 @@ def load(path):
             raise ValueError(f"Duplicate participant {actor.id_!r}")
         actors[actor.id_] = actor
     fields["participants"] = actors
-    fields["map_"] = _restore_map(fields["map_"])
+    fields["map_"] = _restore_map(fields["map_"], record.get("map_boundary"))
     return fields

@@ -44,6 +44,8 @@
 - Reject stale target annotations, frame rates and quality filters on scenario reads and ZIP
   exports. Cancel queued work after a batch failure.
 
+- Preserve scenario map bounds on reload and remove SUMO turns when a local map
+  loses any required internal lane or directed connection.
 - Restore cyclist footprints and pedestrian radii from saved scenario dimensions.
 - Include unregistered lanes containing the region of interest and remove lateral links
   when clipping eliminates the shared lane boundary.

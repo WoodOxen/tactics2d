@@ -3,6 +3,8 @@
 
 """Local-map regressions for native parser semantics and indexed extraction."""
 
+import gzip
+import json
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,7 @@ from shapely.geometry import LineString, Point, box
 from tactics2d.map.element import Junction, Lane, Map, Regulatory
 from tactics2d.map.parser import NetXMLParser, XODRParser
 from tactics2d.map.query import SemanticMapQuery
+from tactics2d.map.writer.sumo_writer import SumoWriter
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 from tactics2d.routing.graph_builder import GraphBuilder
@@ -211,3 +214,93 @@ def test_clipped_lateral_point_contact_is_not_passable():
     assert not local.lanes[1].left_neighbors
     assert not local.lanes[2].right_neighbors
     assert links == {1: {"left_neighbors": {2}}, 2: {"right_neighbors": {1}}}
+
+
+def test_sumo_multistage_turn_requires_every_internal_lane(tmp_path):
+    source = NetXMLParser().parse(str(CASES / "NetXMLSamples/lefthand.net.xml"))
+    # EC_1 -> :C_8_0 -> :C_22_0 -> CN_1. Omit just the second internal stage.
+    roi = box(125, 98, 126, 99).union(box(107, 98, 108, 99)).union(box(98, 125, 99, 126))
+    partial = roundtrip(source, roi, tmp_path)
+    lanes = {lane.custom_tags["sumo_id"]: lane for lane in partial.lanes.values()}
+    assert {"EC_1", ":C_8_0", "CN_1"} <= lanes.keys()
+    assert ":C_22_0" not in lanes
+    assert not lanes[":C_8_0"].successors
+    turn = "./connection[@from='EC'][@fromLane='1'][@to='CN'][@toLane='1']"
+    assert SumoWriter().build(partial).find(turn) is None
+
+    complete = roundtrip(source, roi.union(box(100, 101, 102, 103)), tmp_path)
+    assert SumoWriter().build(complete).find(turn) is not None
+    assert SumoWriter().build(source).find(turn) is not None
+
+
+def test_sumo_validation_rejects_broken_internal_path():
+    source = NetXMLParser().parse(str(CASES / "NetXMLSamples/lefthand.net.xml"))
+    scene = builder(source).build(start_time_ms=0, duration_s=0.2, fps=10)
+    lanes = {lane.custom_tags["sumo_id"]: lane for lane in scene.map_.lanes.values()}
+    second = lanes[":C_22_0"]
+    second.successors = {lanes[":C_8_0"].id_}
+    with pytest.raises(ValueError, match="SUMO.*:C_8_0"):
+        scene.validate()
+
+
+@pytest.mark.parametrize("suffix", [".tactics", ".pt"])
+@pytest.mark.parametrize("signal_only", [False, True])
+def test_explicit_map_boundary_roundtrip(tmp_path, suffix, signal_only):
+    if suffix == ".pt":
+        pytest.importorskip("torch")
+    source = Map()
+    source.add_regulatory(Regulatory("light", subtype="traffic_light", position=Point(1, 0)))
+    if not signal_only:
+        source.add_lane(Lane(1, LineString([(5, 1), (10, 1)]), LineString([(5, -1), (10, -1)])))
+    bounds = (-50.25, 50.5, -20, 20)
+    source.set_boundary(bounds)
+    scene = builder(source).build(start_time_ms=0, duration_s=0.2, fps=10)
+    path = tmp_path / ("bounds" + suffix)
+    assert scene.save(path) == []
+    restored = Scenario.load(path)
+    assert restored.map_.boundary == pytest.approx(bounds)
+    assert restored.validate() == scene.validate()
+    assert source.boundary == bounds
+
+
+def test_legacy_map_without_boundary_uses_geometry(tmp_path):
+    source = Map()
+    source.add_lane(Lane(1, LineString([(0, 1), (10, 1)]), LineString([(0, -1), (10, -1)])))
+    path = tmp_path / "legacy.tactics"
+    builder(source).build(start_time_ms=0, duration_s=0.2, fps=10).save(path)
+    with gzip.open(path, "rt") as stream:
+        record = json.load(stream)
+    record.pop("map_boundary")
+    with gzip.open(path, "wt") as stream:
+        json.dump(record, stream)
+    assert Scenario.load(path).map_.boundary == pytest.approx((0, 10, -1, 1))
+
+
+def test_sumo_internal_path_blocks_cuts_and_ordinary_road_detours():
+    source = NetXMLParser().parse(str(CASES / "NetXMLSamples/lefthand.net.xml"))
+    tags = next(
+        c.custom_tags
+        for j in source.junctions.values()
+        for c in j.connections.values()
+        if c.custom_tags["via"] == ":C_8_0"
+    )
+    lanes = {lane.custom_tags["sumo_id"]: lane for lane in source.lanes.values()}
+    second = lanes[":C_22_0"]
+    assert Movements(source.lanes).has_sumo(tags)
+    for end in ("start", "end"):
+        assert not Movements(source.lanes, {(second.id_, end)}).has_sumo(tags)
+    second.custom_tags["is_internal"] = False
+    assert not Movements(source.lanes).has_sumo(tags)
+
+
+@pytest.mark.parametrize("bounds", [(1, 0, 0, 1), (0, 1, 2), (0, 1, 0, float("inf"))])
+def test_invalid_stored_map_boundary_is_rejected(tmp_path, bounds):
+    path = tmp_path / "invalid.tactics"
+    builder(Map()).build(start_time_ms=0, duration_s=0.2, fps=10).save(path)
+    with gzip.open(path, "rt") as stream:
+        record = json.load(stream)
+    record["map_boundary"] = bounds
+    with gzip.open(path, "wt") as stream:
+        json.dump(record, stream)
+    with pytest.raises(ValueError, match="Invalid map boundary"):
+        Scenario.load(path)
