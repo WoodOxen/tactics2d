@@ -30,7 +30,8 @@ sample = Scenario.load("example.tactics")
 ## 参与者与地图
 
 - 整数 `0`、字符串 `"0"` 和 `"001"` 是不同 ID。主车、目标、分组成员和 `include_ids` 在各窗都必须存在且不能排除。固定目标和分组可用一次性迭代器，在批次开始时读取一次。逐窗选择可用 `target_selector(actors)`，它接收筛选前的窗内副本。
-- `ParticipantFilter` 依据参与者中心点匹配任一观测、全部观测或指定毫秒时刻，入选后保留整窗可用轨迹。位置使用米，航向使用弧度。并行导出时回调应线程安全，批次内请勿修改源对象。
+- `ParticipantFilter.matches_type(actor)` 仅检查解析器给出的类型标签或小写类名是否在 `types` 中。未设置 `types` 时返回 `True`。
+- `ParticipantFilter.select` 依据参与者中心点匹配任一观测、全部观测或指定毫秒时刻，入选后保留整窗可用轨迹。位置使用米，航向使用弧度。并行导出时回调应线程安全，批次内请勿修改源对象。
 - `MapFilter` 沿用[局部地图提取](map.zh.md)规则。默认 `select` 保留完整要素，`clip` 仅裁剪可恢复的连续几何。各窗口共用源地图索引。信号状态同时受场景窗口和录制结束时刻限制。被移除的车道关系见 `external_links`。用 `validate()` 查看缺帧、越界和地图诊断。
 
 ## 文件格式

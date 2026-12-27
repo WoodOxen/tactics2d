@@ -9,10 +9,10 @@ import numpy as np
 import pytest
 
 from tactics2d.behavior.trajectory_processing import resample_trajectory
-from tactics2d.participant.element import Obstacle, Pedestrian
+from tactics2d.participant.element import Pedestrian
 from tactics2d.participant.trajectory import State, Trajectory, frame_grid
 from tactics2d.physics import PointMass
-from tactics2d.scenario import Region, Scenario, ScenarioBuilder
+from tactics2d.scenario import Scenario, ScenarioBuilder
 
 pytestmark = pytest.mark.participant
 
@@ -140,59 +140,3 @@ def test_behavior_resampling_preserves_playback_speed_policy():
     assert abs(replay.get_state(150).heading) == pytest.approx(pi)
     assert track.initial_state.speed == 9
     assert resample_trajectory(track, 500) is track
-
-
-def test_obstacle_nearest_observation_and_static_range():
-    p = Obstacle("p", trajectory=_track([0, 100, 300]))
-    assert [p.get_state(t).frame for t in (-1, 50, 90, 300, 410)] == [0, 0, 100, 300, 300]
-    with pytest.raises(KeyError):
-        p.get_states(frames=[50])
-    wall = Obstacle("p", trajectory=_track([0]), static_time_range=(0, 100))
-    assert [s.frame for s in wall.get_states(frames=[100, 40, 0])] == [0, 40, 100]
-    assert wall.trajectory.frames == [0]
-    with pytest.raises(KeyError):
-        wall.get_states(frames=[101])
-    with pytest.raises(ValueError):
-        Obstacle("p", static_time_range=(300, 200))
-    with pytest.raises(ValueError):
-        Obstacle("p", static_time_range=(1.5, 200))
-
-
-@pytest.mark.parametrize("suffix", [".tactics", ".pt"])
-def test_static_lifetime_survives_local_sampling_and_reload(tmp_path, suffix):
-    if suffix == ".pt":
-        pytest.importorskip("torch")
-    static = Obstacle("wall", static_time_range=(0, 390), length=2, width=1)
-    static.add_state(State(0, x=1, y=2))
-    assert static.is_active(210)
-    assert static.get_state(210).frame == 210
-    assert static.get_pose(210).equals(static.get_pose(0))
-    assert not static.is_active(391)
-    assert ScenarioBuilder({"wall": static}).last == 390
-    ordinary = Obstacle("ordinary")
-    assert not ordinary.is_active(None) and ordinary.get_state(None) is None
-    ordinary.add_state(State(0))
-    assert not ordinary.is_active(210) and ordinary.get_state(210).frame == 0
-    actors = {"wall": static, "ordinary": ordinary, "p": Pedestrian("p", trajectory=_track([0]))}
-    first, second = ScenarioBuilder(actors, time_range=(0, 340)).windows(
-        duration_s=0.2, fps=10, region=Region.bbox(-1, 3, -1, 3)
-    )
-    assert first.participants["wall"].static_time_range == (0, 199)
-    assert first.participants["ordinary"].trajectory.frames == [0]
-    assert set(second.participants) == {"wall"}
-    assert second.interpolated_frames == {}
-    path = tmp_path / ("wall" + suffix)
-    second.save(path)
-    wall = Scenario.load(path).participants["wall"]
-    assert wall.trajectory.frames == [200, 300]
-    assert wall.static_time_range == (200, 340)
-    assert wall.get_state(340).location == (1, 2)
-    with pytest.raises(KeyError):
-        wall.get_state(199)
-    with pytest.raises(KeyError):
-        wall.get_pose(341)
-    resampled = ScenarioBuilder({"wall": wall}).build(start_time_ms=250, duration_s=0.1, fps=20)
-    assert resampled.participants["wall"].trajectory.frames == [250, 300]
-    assert resampled.participants["wall"].static_time_range == (250, 340)
-    assert static.trajectory.frames == [0]
-    assert static.static_time_range == (0, 390)

@@ -37,6 +37,8 @@
   Report unresolved OpenDRIVE connections and missing boundary IDs in WOMD and nuPlan.
 - Keep sparse timestamps, fractional sampling periods and participant selections consistent
   across windows. Check motion using the actual time between observations.
+- Preserve participant type labels passed to constructors and keep the generic
+  `other` camera marker when no specific label is available.
 - Treat missing nuPlan speed limits as unknown and reject non-finite fields in both sample formats.
 - Preserve scenario map bounds on reload and remove SUMO turns when a local map
   loses any required internal lane or directed connection.

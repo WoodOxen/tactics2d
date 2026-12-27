@@ -49,7 +49,9 @@ IDs retain their types, including `0`, `"0"` and `"001"`. Ego, targets, group me
 group members can be iterators, consumed once per batch. For per-window targets use
 `target_selector(actors)`, which receives isolated window-local actors before filtering.
 
-`ParticipantFilter` tests centers at any observation, all observations or a specified
+`ParticipantFilter.matches_type(actor)` checks only the parser label or lowercase class
+name against `types`. It returns `True` when `types` is unset.
+`ParticipantFilter.select` tests centers at any observation, all observations or a specified
 absolute time in ms. Selected actors retain their full in-window tracks. Positions use
 metres and headings use radians. Keep callbacks thread-safe and source data unchanged.
 

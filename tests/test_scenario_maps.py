@@ -235,8 +235,11 @@ def test_indexed_export_validates_each_sample_once(tmp_path, monkeypatch):
         return validate(scene)
 
     monkeypatch.setattr(Scenario, "validate", record)
-    builder(source).export(tmp_path, duration_s=0.2, fps=10, workers=2, region=box(0, -1, 2, 1))
+    batch = builder(source)
+    batch.export(tmp_path, duration_s=0.2, fps=10, workers=2, region=box(0, -1, 2, 1))
     assert sorted(calls) == [(0, 200), (200, 400)]
+    batch.build(start_time_ms=0, duration_s=0.2, fps=10)
+    assert calls[2:] == [(0, 200)]
     assert "light" in Scenario.load(tmp_path / "scene_0.tactics").map_.regulations
 
 

@@ -26,11 +26,18 @@ from tactics2d.map.element import (
     RegulatoryMember,
     RoadLine,
 )
-from tactics2d.map.extraction.selection import ELEMENTS
 from tactics2d.map.extraction.topology import RELATIONS
 from tactics2d.participant.element import Cyclist, Obstacle, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
+_ELEMENTS = {
+    "nodes": "node",
+    "roadlines": "roadline",
+    "lanes": "lane",
+    "areas": "area",
+    "junctions": "junction",
+    "regulations": "regulatory",
+}
 _ACTORS = {cls.__name__: cls for cls in (Vehicle, Other, Cyclist, Pedestrian, Obstacle)}
 _FEATURES = {
     cls.__name__: cls
@@ -209,7 +216,7 @@ def _map_record(m):
         m.name,
         m.scenario_type,
         m.country,
-        {group: list(getattr(m, group).values()) for group in ELEMENTS},
+        {group: list(getattr(m, group).values()) for group in _ELEMENTS},
     ]
 
 
@@ -235,7 +242,7 @@ def _restore_map(record, boundary):
             for item in items:
                 if item.id_ in result.ids:
                     raise ValueError(f"Duplicate map ID {item.id_!r}")
-                getattr(result, "add_" + ELEMENTS[group])(item)
+                getattr(result, "add_" + _ELEMENTS[group])(item)
     if boundary is not None:
         result.set_boundary(tuple(_map_boundary(boundary)))
     return result

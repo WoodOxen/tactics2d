@@ -29,6 +29,20 @@ def straight(key, x0, x1, subtype="road", **kwargs):
     )
 
 
+def test_local_rule_preserves_member_metadata():
+    source = Map()
+    source.add_lane(straight(1, 0, 10))
+    source.add_lane(straight(2, 10, 20))
+    ways = {1: "refers", 2: "refers"}
+    source.add_regulatory(
+        Regulatory("stop", ways=ways, subtype="stop_sign", custom_tags={"source_ways": ways})
+    )
+    local, _ = source.extract(box(1, -2, 9, 2))
+    rule = local.regulations["stop"]
+    assert rule.ways == {1: "refers"}
+    assert rule.custom_tags["source_ways"] == ways == {1: "refers", 2: "refers"}
+
+
 @pytest.mark.parametrize("mode", ["select", "clip"])
 @pytest.mark.parametrize("tags", [{}, {"participant:car": "yes"}, {"access": "no"}])
 def test_connector_access(mode, tags):
@@ -151,6 +165,26 @@ def test_regulations_follow_osm_members(tmp_path, lanelet2, mode):
         selected, _ = source.extract(region)
         assert set(selected.regulations[20].ways) == {11, 12}
         assert not validate_map(selected)
+
+
+def test_index_uses_local_queries_and_includes_unregistered_lanes(monkeypatch):
+    source = Map()
+    source.add_lane(straight(1, 0, 10))
+    # Some generators populate the lane dictionary without building the native index.
+    source.lanes[2] = straight(2, 10, 20)
+    queries = []
+    query = source.query_bbox
+
+    def record(bounds):
+        queries.append(bounds)
+        return query(bounds)
+
+    monkeypatch.setattr(source, "query_bbox", record)
+    index = MapIndex(source)
+    for x, expected in ((2, 1), (12, 2)):
+        local, _ = MapFilter().extract(source, box(x, -0.5, x + 1, 0.5), index=index)
+        assert list(local.lanes) == [expected]
+    assert queries == [(2, 3, -0.5, 0.5), (12, 13, -0.5, 0.5)]
 
 
 def test_centerline_only_updates_refresh_spatial_queries():

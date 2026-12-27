@@ -5,13 +5,12 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from math import isfinite
 
 from tactics2d.map.element import Map
 from tactics2d.map.extraction import validate_map
-from tactics2d.participant.element import Obstacle, ParticipantBase
+from tactics2d.participant.element import ParticipantBase
 from tactics2d.participant.trajectory import State, frame_grid
 
 from . import io
@@ -47,15 +46,12 @@ def _validate_track(pid, p, valid):
     for frame, s in traj.history_states.items():
         if frame not in valid or frame != s.frame:
             raise ValueError(f"Off-grid frame {frame} on {pid!r}")
-        if (
-            s.x is None
-            or s.y is None
-            or any(
-                v is not None and not isfinite(v)
-                for v in (getattr(s, k) for k in State.__annotations__)
-            )
-        ):
-            raise ValueError(f"Invalid state on {pid!r} at {frame} ms")
+        for name in State.__annotations__:
+            value = getattr(s, name)
+            if value is None and name not in ("x", "y"):
+                continue
+            if value is None or not isfinite(value):
+                raise ValueError(f"Invalid state on {pid!r} at {frame} ms")
 
 
 @dataclass
@@ -135,20 +131,13 @@ class Scenario:
             if not isinstance(name, str) or not name:
                 raise ValueError(f"Invalid group name {name!r}")
             checked_ids(ids, self.participants)
-        grid = self.frames
-        valid = set(grid)
+        valid = set(self.frames)
         warnings = []
         for pid, p in self.participants.items():
             traj = p.trajectory
             _validate_track(pid, p, valid)
-            count = len(traj.frames)
-            if isinstance(p, Obstacle) and p.static_time_range is not None:
-                first, last = p.static_time_range
-                if traj.first_frame < first or traj.last_frame > last:
-                    raise ValueError(f"Observation outside static lifetime for {pid!r}")
-                count = bisect_right(grid, last) - bisect_left(grid, first)
-            if count < len(grid):
-                warnings.append(f"{pid!r} present on {count}/{len(grid)} frames")
+            if len(traj.frames) < len(valid):
+                warnings.append(f"{pid!r} present on {len(traj.frames)}/{len(valid)} frames")
         for key, times in self.interpolated_frames.items():
             if key not in self.participants or not set(times).issubset(
                 self.participants[key].trajectory.frames

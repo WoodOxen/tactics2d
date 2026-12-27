@@ -16,7 +16,6 @@ from threading import Lock
 
 from tactics2d.map.extraction import MapFilter, MapIndex
 from tactics2d.map.extraction.selection import check_region
-from tactics2d.participant.element import Obstacle
 from tactics2d.participant.trajectory import frame_grid
 from tactics2d.participant.trajectory.sampling import integer
 
@@ -38,6 +37,7 @@ class ScenarioBuilder:
         self.participants = participants
         self.map_ = map_
         self._map_index = None
+        self._validate_on_build = True
         if not isinstance(recording_id, str) or not recording_id.strip():
             raise ValueError("recording_id must be a non-empty string")
         self.recording_id = recording_id
@@ -52,10 +52,7 @@ class ScenarioBuilder:
             if frames:
                 if any(p.trajectory.get_state(t).frame != t for t in frames):
                     raise ValueError(f"Inconsistent state timestamps for {key!r}")
-                if isinstance(p, Obstacle) and p.static_time_range is not None:
-                    ranges.append(p.static_time_range)
-                else:
-                    ranges.append((frames[0], frames[-1]))
+                ranges.append((frames[0], frames[-1]))
         if not ranges:
             raise ValueError("No source observations")
         if time_range is None:
@@ -64,7 +61,7 @@ class ScenarioBuilder:
         if self.last < self.start:
             raise ValueError("Inverted source time range")
 
-    def _for_batch(self, options):
+    def _for_batch(self, options, *, validate=True):
         # **options is private to the batch. Consume fixed iterators before spawning workers.
         if "target_ids" in options:
             options["target_ids"] = checked_ids(options["target_ids"], self.participants)
@@ -72,15 +69,15 @@ class ScenarioBuilder:
             options["groups"] = {
                 name: checked_ids(ids, self.participants) for name, ids in options["groups"].items()
             }
+        batch = copy(self)
+        batch._validate_on_build = validate
         selector = options.get("map_filter")
         if (
-            self.map_ is None
-            or options.get("region") is None
-            or (selector is not None and type(selector) is not MapFilter)
+            self.map_ is not None
+            and options.get("region") is not None
+            and (selector is None or type(selector) is MapFilter)
         ):
-            return self
-        batch = copy(self)
-        batch._map_index = MapIndex(self.map_)
+            batch._map_index = MapIndex(self.map_)
         return batch
 
     def build(
@@ -106,38 +103,6 @@ class ScenarioBuilder:
         target_selector receives the unfiltered window-local participant dictionary.
         Missing mandatory IDs or an empty sample raise ValueError.
         """
-        scene = self._assemble(
-            start_time_ms=start_time_ms,
-            duration_s=duration_s,
-            fps=fps,
-            ego_id=ego_id,
-            target_ids=target_ids,
-            groups=groups,
-            region=region,
-            participant_filter=participant_filter,
-            map_filter=map_filter,
-            max_gap_ms=max_gap_ms,
-            target_selector=target_selector,
-        )
-        scene.validate()
-        return scene
-
-    def _assemble(
-        self,
-        *,
-        start_time_ms,
-        duration_s,
-        fps,
-        ego_id=None,
-        target_ids=(),
-        groups=None,
-        region=None,
-        participant_filter=None,
-        map_filter=None,
-        max_gap_ms=None,
-        target_selector=None,
-    ):
-        # Public build validates immediately. Export validates once when saving.
         start = integer(start_time_ms, "start_time_ms")
         stop = start + milliseconds(duration_s)
         frames = frame_grid(start, stop, fps)
@@ -157,32 +122,33 @@ class ScenarioBuilder:
         for ids in groups.values():
             required.update(ids)
 
-        # User callbacks must see isolated, complete window-local actors.
+        # Callbacks and custom selectors must see every actor in an isolated window.
         policy = participant_filter or ParticipantFilter()
-        prefilter = (
+        candidates = self.participants.items()
+        defer_copy = False
+        if (
             type(policy) is ParticipantFilter
             and not callable(region)
             and target_selector is None
             and policy.custom_filter is None
-        )
-        if prefilter:
-            protected = required.union(policy.include_ids)
-            excluded = set(policy.exclude_ids)
-        defer_copy = prefilter and (
-            region is not None
-            or policy.max_count is not None
-            or policy.min_duration_s > 0
-            or policy.selection_mode == "at_frame"
-        )
+        ):
+            if policy.exclude_ids or policy.types is not None:
+                protected = required.union(policy.include_ids)
+                excluded = set(policy.exclude_ids)
+                candidates = (
+                    (pid, actor)
+                    for pid, actor in self.participants.items()
+                    if pid in protected or (pid not in excluded and policy.matches_type(actor))
+                )
+            defer_copy = (
+                region is not None
+                or policy.max_count is not None
+                or policy.min_duration_s > 0
+                or policy.selection_mode == "at_frame"
+            )
         actors = {}
         provenance = {}
-        for pid, p in self.participants.items():
-            if (
-                prefilter
-                and pid not in protected
-                and (pid in excluded or not policy.matches_type(p))
-            ):
-                continue
+        for pid, p in candidates:
             local, interpolated = resample(
                 p, frames, source_stop, fps, max_gap_ms, defer_copy=defer_copy
             )
@@ -216,7 +182,7 @@ class ScenarioBuilder:
                 )
             else:
                 map_, external = selector.extract(self.map_, region, interval)
-        return Scenario(
+        scene = Scenario(
             id_=f"{self.recording_id}:{start}:{stop}",
             participants=selected,
             map_=map_,
@@ -229,6 +195,10 @@ class ScenarioBuilder:
             external_links=external,
             interpolated_frames={k: v for k, v in provenance.items() if k in selected},
         )
+
+        if self._validate_on_build:
+            scene.validate()
+        return scene
 
     def _starts(self, duration_s, fps, stride_s, start_time_ms):
         width = milliseconds(duration_s)
@@ -275,10 +245,11 @@ class ScenarioBuilder:
         if any(root.iterdir()):
             raise FileExistsError(f"Use an empty export directory: {root}")
 
-        batch = self._for_batch(options)
+        # Scenario.save validates each window and returns diagnostics for the manifest.
+        batch = self._for_batch(options, validate=False)
 
         def write(start):
-            scene = batch._assemble(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
+            scene = batch.build(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
             name = f"scene_{start}.{format}"
             diagnostics = scene.save(root / name)
             return (
