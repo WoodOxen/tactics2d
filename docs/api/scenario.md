@@ -91,14 +91,19 @@ to protect mandatory actors. Use read-only, thread-safe callbacks with concurren
 By default `MapFilter` selects whole features and can expand relation hops. Removed
 lane relations are recorded in `external_links`. Exact clipping requires zero hops and
 simple contiguous paired boundaries. After a cut, lateral neighbors must still share
-a boundary segment. Point contact alone leaves the link in `external_links`.
-Split or ambiguous shapes and segmented rules raise
-errors. Invalid source outlines with usable explicit centerlines are retained with a
+a boundary segment. For existing neighbors on the same SUMO edge, independently
+offset borders may differ by up to 0.05 m over their longitudinal overlap.
+Point contact alone leaves the link in `external_links`. Split or ambiguous shapes
+and segmented rules raise errors. Invalid source outlines with usable explicit centerlines are retained with a
 warning in selection mode. Use `validate()` for map and trajectory diagnostics.
 
 ROI batches reuse the map bounding-box index and build extra spatial and association
 lookups once per batch. Do not modify the source during iteration. Junction polygons,
-signal positions and referenced lights participate in selection. OpenDRIVE movements
+signal positions and referenced lights participate in selection. Independently
+selected signs and stop lines also bring in rules that reference them through
+`ways`. Whole-feature selection includes referenced roadlines. Clipping retains
+only references to surviving roadlines and excludes standalone markings that
+merely touch the region. OpenDRIVE movements
 follow native travel direction and section-specific links. A local SUMO turn must follow
 directed successors through the specified via lane and all subsequent internal
 stages to the exit. A cut along this path removes the turn. A selected junction

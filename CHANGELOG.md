@@ -41,6 +41,8 @@
 
 ### Fixed
 
+- Keep valid lane changes between clipped SUMO curves and retain traffic rules
+  that reference locally selected road markings.
 - Reject stale target annotations, frame rates and quality filters on scenario reads and ZIP
   exports. Cancel queued work after a batch failure.
 

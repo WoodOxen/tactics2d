@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 from shapely.geometry import LineString, Point, box
 
-from tactics2d.map.element import Junction, Lane, Map, Regulatory
-from tactics2d.map.parser import NetXMLParser, XODRParser
+from tactics2d.map.element import Junction, Lane, Map, Regulatory, RoadLine
+from tactics2d.map.parser import NetXMLParser, OSMParser, XODRParser
 from tactics2d.map.query import SemanticMapQuery
 from tactics2d.map.writer.sumo_writer import SumoWriter
 from tactics2d.participant.element import Vehicle
@@ -304,3 +304,128 @@ def test_invalid_stored_map_boundary_is_rejected(tmp_path, bounds):
         json.dump(record, stream)
     with pytest.raises(ValueError, match="Invalid map boundary"):
         Scenario.load(path)
+
+
+@pytest.mark.parametrize("suffix", [".tactics", ".pt"])
+def test_clipped_sumo_curve_keeps_native_lane_changes(tmp_path, suffix):
+    if suffix == ".pt":
+        pytest.importorskip("torch")
+    path = tmp_path / "curve.net.xml"
+    path.write_text(
+        """<net><edge id="a">
+        <lane id="a_0" index="0" width="3.2" shape="0,0 10,1 20,0"/>
+        <lane id="a_1" index="1" width="3.2" shape="0,3.2 10,4.2 20,3.2"/>
+        </edge></net>"""
+    )
+    source = NetXMLParser().parse(str(path))
+    first, second = source.lanes.values()
+    assert first.left_neighbors == {second.id_}
+    assert first.left_side.intersection(second.right_side).length == 0
+    scene = builder(source).build(
+        start_time_ms=0,
+        duration_s=0.2,
+        fps=10,
+        ego_id="AV",
+        region=box(3, -8, 17, 9),
+        map_filter=MapFilter(mode="clip"),
+    )
+    sample = tmp_path / ("curve" + suffix)
+    scene.save(sample)
+    restored = Scenario.load(sample)
+    query = SemanticMapQuery(restored.map_)
+    assert query.get_passable_neighbors(first.id_, "left") == {second.id_}
+    assert query.get_passable_neighbors(second.id_, "right") == {first.id_}
+    assert not restored.external_links
+    graph = GraphBuilder(include_neighbors=True).build(restored.map_)
+    assert graph.edge_relations == {(0, 1): "neighbor", (1, 0): "neighbor"}
+
+
+@pytest.mark.parametrize(
+    "start, gap, edge", [(10, 0.01, "a"), (10.01, 0.01, "a"), (5, 0.5, "a"), (5, 0.01, "b")]
+)
+def test_approximate_dividers_need_overlap_on_the_same_edge(start, gap, edge):
+    source = Map()
+    first = Lane(
+        1,
+        LineString([(0, 2), (10, 2)]),
+        LineString([(0, 0), (10, 0)]),
+        custom_tags={"sumo_edge_id": "a", "sumo_lane_index": 0, "sumo_id": "a_0"},
+    )
+    second = Lane(
+        2,
+        LineString([(start, 4), (20, 4)]),
+        LineString([(start, 2 + gap), (20, 2 + gap)]),
+        custom_tags={"sumo_edge_id": edge, "sumo_lane_index": 1, "sumo_id": f"{edge}_1"},
+    )
+    first.left_neighbors.add(2)
+    second.right_neighbors.add(1)
+    source.add_lane(first)
+    source.add_lane(second)
+    local, links = MapFilter(mode="clip").extract(source, box(2, -1, 19, 5))
+    assert not local.lanes[1].left_neighbors
+    assert not local.lanes[2].right_neighbors
+    assert links == {1: {"left_neighbors": {2}}, 2: {"right_neighbors": {1}}}
+
+
+@pytest.mark.parametrize("mode", ["select", "clip"])
+def test_independent_osm_stop_line_keeps_rule_after_reload(tmp_path, mode):
+    path = tmp_path / "sign.osm"
+    path.write_text(
+        """<osm version="0.6">
+        <node id="1" lon="0" lat="0"/>
+        <node id="2" lon="0" lat="0.0001"/>
+        <way id="3"><nd ref="1"/><nd ref="2"/><tag k="type" v="stop_line"/></way>
+        <relation id="4">
+            <member type="way" ref="3" role="ref_line"/>
+            <tag k="type" v="regulatory_element"/><tag k="subtype" v="stop_sign"/>
+        </relation></osm>"""
+    )
+    source = OSMParser(lanelet2=True).parse(str(path))
+    assert source.regulations[4].ways == {3: "ref_line"}
+    scene = builder(source).build(
+        start_time_ms=0,
+        duration_s=0.2,
+        fps=10,
+        ego_id="AV",
+        region=box(-1, 2, 1, 8),
+        map_filter=MapFilter(mode=mode),
+    )
+    sample = tmp_path / "stop.tactics"
+    scene.save(sample)
+    local = Scenario.load(sample).map_
+    assert set(local.roadlines) == {3}
+    assert local.regulations[4].ways == {3: "ref_line"}
+    assert local.regulations[4].is_stop_sign()
+    expected = 6 if mode == "clip" else source.roadlines[3].geometry.length
+    assert local.roadlines[3].geometry.length == pytest.approx(expected)
+    assert source.roadlines[3].geometry.length > 10
+
+
+@pytest.mark.parametrize("mode", ["select", "clip"])
+def test_rule_discovery_uses_retained_lines_only(mode):
+    source = Map()
+    for key, points in {
+        "inside": [(1, -1), (1, 3)],
+        "outside": [(5, -1), (5, 3)],
+        "touch": [(2, 0), (2, 2)],
+        "miss": [(-1, 1), (-1, 3), (1, 3)],
+    }.items():
+        source.add_roadline(RoadLine(key, LineString(points)))
+    source.add_regulatory(
+        Regulatory("stop", subtype="stop_sign", ways={"inside": "ref_line", "outside": "refers"})
+    )
+    for key in ("touch", "miss"):
+        source.add_regulatory(
+            Regulatory(key + "_rule", subtype="stop_sign", ways={key: "ref_line"})
+        )
+
+    local, _ = MapFilter(mode=mode).extract(source, box(0, 0, 2, 2))
+    if mode == "select":
+        assert set(local.roadlines) == {"inside", "outside", "touch"}
+        assert set(local.regulations) == {"stop", "touch_rule"}
+        assert local.regulations["stop"].ways == source.regulations["stop"].ways
+    else:
+        assert set(local.roadlines) == {"inside"}
+        assert set(local.regulations) == {"stop"}
+        assert local.regulations["stop"].ways == {"inside": "ref_line"}
+    assert "outside" in source.regulations["stop"].ways

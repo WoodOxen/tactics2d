@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from math import isfinite
 
 from shapely.geometry import LinearRing, LineString, Point, Polygon
+from shapely.ops import substring
 
 from tactics2d.map.element import Map
 
@@ -69,6 +70,13 @@ def _clip_lane(lane, region):
     lane.set_centerline(_clip_line(center, region, lane.id_) if center is not None else None)
 
 
+def _overlapping_section(line, other):
+    """Limit a divider to the longitudinal span of the opposite divider."""
+    start = line.project(Point(other.coords[0]))
+    end = line.project(Point(other.coords[-1]))
+    return substring(line, start, end)
+
+
 def _shares_divider(lane, relation, peer):
     side = lane.left_side if relation == "left_neighbors" else lane.right_side
     if side is None:
@@ -78,7 +86,20 @@ def _shares_divider(lane, relation, peer):
     sides = (peer.left_side, peer.right_side)
     if peer.left_side is None or peer.right_side is None:
         sides = (_shape(peer).boundary,)
-    return any(side.intersection(other, grid_size=1e-7).length > 0 for other in sides)
+    if any(side.intersection(other, grid_size=1e-7).length > 0 for other in sides):
+        return True
+
+    # SUMO offsets centimetre-rounded centerlines independently. Allow 5 cm
+    # between facing borders only for native neighbors on the same edge.
+    edge = (lane.custom_tags or {}).get("sumo_edge_id")
+    if edge is None or edge != (peer.custom_tags or {}).get("sumo_edge_id"):
+        return False
+    other = peer.right_side if relation == "left_neighbors" else peer.left_side
+    if other is None or side.is_ring or other.is_ring:
+        return False
+    a = _overlapping_section(side, other)
+    b = _overlapping_section(other, side)
+    return min(a.length, b.length) > 1e-7 and a.hausdorff_distance(b) <= 0.05
 
 
 def _separate_links(result, cuts=()):
@@ -120,9 +141,16 @@ def _overlaps(region, shape):
     return region.intersects(shape) and not region.touches(shape)
 
 
-def _add_rules(index, result, candidates, rules, lines, nodes):
+def _spatial_lines(source, candidates, region, clip):
+    # Bounding boxes can hit a corner or a hole without retaining the marking.
+    for key in source.roadlines.keys() & candidates:
+        geometry = source.roadlines[key].geometry
+        if region.intersects(geometry) and not (clip and region.touches(geometry)):
+            yield key
+
+
+def _add_rules(index, result, rules, lines, nodes, clip):
     source = index.source
-    rules.update(candidates & source.regulations.keys())
     for member in (*result.ids, *lines):
         rules.update(index.rules.get(member, ()))
     # A stop polygon may reference a signal outside the ROI.
@@ -143,7 +171,8 @@ def _add_rules(index, result, candidates, rules, lines, nodes):
         if "crosswalk_ids" in tags:
             tags["crosswalk_ids"] = [i for i in tags["crosswalk_ids"] if i in result.areas]
         nodes.update(rule.nodes)
-        lines.update(source.roadlines.keys() & rule.ways.keys())
+        if not clip:
+            lines.update(source.roadlines.keys() & rule.ways.keys())
         for attr in ("ways", "relations"):
             members = getattr(rule, attr)
             setattr(
@@ -232,30 +261,29 @@ class MapFilter:
             lane_ids.update(neighbors.intersection(source.lanes))
         result = Map(source.name, source.scenario_type, source.country)
         lines = set()
-        rules = set()
+        rules = candidates & source.regulations.keys()
         nodes = set()
+        clip = self.mode == "clip"
         cuts = set()
         with result.batch_load():
             for key, original in index.ordered(source.lanes, lane_ids):
-                lane = _local_lane(original, region, self.mode == "clip", cuts)
+                lane = _local_lane(original, region, clip, cuts)
                 result.add_lane(lane)
                 lines.update(_lines(lane))
                 rules.update(lane.regulatory_ids)
             for key, original in index.ordered(source.areas, candidates):
                 if not _overlaps(region, original.geometry):
                     continue
-                area = _local_area(original, region, self.mode == "clip")
+                area = _local_area(original, region, clip)
                 result.add_area(area)
                 lines.update(_lines(area))
                 rules.update(area.regulatory_ids)
-            _add_rules(index, result, candidates, rules, lines, nodes)
-            for key, original in index.ordered(source.roadlines, lines | candidates):
-                if key not in lines and not region.intersects(original.geometry):
-                    continue
+            # A standalone stop line or sign can be the only location of a rule.
+            lines.update(_spatial_lines(source, candidates - lines, region, clip))
+            _add_rules(index, result, rules, lines, nodes, clip)
+            for key, original in index.ordered(source.roadlines, lines):
                 line = deepcopy(original)
-                if self.mode == "clip":
-                    if key not in lines and region.touches(line.geometry):
-                        continue
+                if clip:
                     line.geometry = _clip_line(line.geometry, region, key)
                 result.add_roadline(line)
             for key, node in index.ordered(source.nodes, nodes | candidates):
