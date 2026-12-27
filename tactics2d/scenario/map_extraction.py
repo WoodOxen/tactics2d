@@ -342,6 +342,16 @@ def _validate_junctions(map_):
     while pending:
         junction = pending.pop()
         pending.extend(junction.connections.values())
+        tags = junction.custom_tags or {}
+        if "from_edge" in tags and not movements.has_sumo(tags):
+            # Full NetXML maps retain the source records for U-turns whose
+            # high-curvature internal lanes the parser intentionally omits.
+            via = tags.get("via")
+            if not (tags.get("dir") == "T" and via and via not in movements.via):
+                raise ValueError(
+                    f"Unresolved SUMO connection {junction.id_!r} from {tags['from_edge']!r} "
+                    f"to {tags.get('to_edge')!r} via {via!r}"
+                )
         for pair in junction.lane_links:
             if not movements.has_link(junction, pair):
                 raise ValueError(f"Unresolved lane link {pair!r} in junction {junction.id_!r}")

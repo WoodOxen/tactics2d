@@ -99,12 +99,17 @@ warning in selection mode. Use `validate()` for map and trajectory diagnostics.
 ROI batches reuse the map bounding-box index and build extra spatial and association
 lookups once per batch. Do not modify the source during iteration. Junction polygons,
 signal positions and referenced lights participate in selection. OpenDRIVE movements
-follow native travel direction and section-specific links. SUMO movements require the
-retained endpoints and any named via lane. A selected junction can have no surviving
-movements. Selection preserves complete shapes, including parts outside the ROI.
+follow native travel direction and section-specific links. A local SUMO turn must follow
+directed successors through the specified via lane and all subsequent internal
+stages to the exit. A cut along this path removes the turn. A selected junction
+can have no surviving movements. Selection preserves complete shapes, including parts outside the ROI.
 
 NumPy arrays in metadata retain their shape, including empty axes. Use boolean, integer,
 floating-point or Unicode arrays. Object arrays are rejected before writing.
+
+Both formats preserve the sample map's effective boundary in the optional
+`map_boundary` field, ordered as `(min_x, max_x, min_y, max_y)` in metres.
+Readers derive bounds from geometry for older samples that omit the field.
 
 Both formats store data records tagged `tactics2d.scenario/1`. The native file uses gzip
 JSON with WKB geometry. PyTorch files load on CPU with `weights_only=True`. Legacy pickled

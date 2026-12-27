@@ -73,10 +73,33 @@ class Movements:
     def has_sumo(self, tags):
         a = self.sumo.get((tags["from_edge"], str(tags.get("from_lane"))))
         b = self.sumo.get((tags.get("to_edge"), str(tags.get("to_lane"))))
-        if tags.get("via"):
-            via = self.via.get(tags["via"])
-            return self.connected(a, via) and self.connected(via, b)
-        return self.connected(a, b)
+        if not tags.get("via"):
+            return self.connected(a, b) and b in self.lanes[a].successors
+
+        first = self.via.get(tags["via"])
+        if (
+            b not in self.lanes
+            or not self.connected(a, first)
+            or first not in self.lanes[a].successors
+        ):
+            return False
+
+        # A turn can span several internal stages. Never detour through another
+        # ordinary road, even if it eventually reaches the same destination.
+        pending = [first]
+        seen = set()
+        while pending:
+            current = pending.pop()
+            if current in seen or not (self.lanes[current].custom_tags or {}).get("is_internal"):
+                continue
+            seen.add(current)
+            for peer in self.lanes[current].successors:
+                if not self.connected(current, peer):
+                    continue
+                if peer == b:
+                    return True
+                pending.append(peer)
+        return False
 
     def junction(self, source, spatial=False):
         tags = source.custom_tags or {}
