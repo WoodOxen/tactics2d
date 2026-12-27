@@ -14,7 +14,7 @@ from tactics2d.dataset_parser import CitySimParser
 pytestmark = pytest.mark.dataset_parser
 
 
-def recording(folder, frames, gps=None):
+def recording(folder, frames, gps=None, *, speed=25):
     file = folder / "recording.csv"
     header = ["carId", "frameNum", "carCenterXft", "carCenterYft", "course", "speed"]
     header += [f"boundingBox{i}{axis}ft" for i in range(1, 5) for axis in "XY"]
@@ -24,7 +24,7 @@ def recording(folder, frames, gps=None):
         writer = csv.writer(stream)
         writer.writerow(header)
         for i, frame in enumerate(frames):
-            row = [7, frame, 10, 20, 90, 25, 0, 0, 10, 0, 10, 5, 0, 5]
+            row = [7, frame, 10, 20, 90, speed, 0, 0, 10, 0, 10, 5, 0, 5]
             writer.writerow(row if gps is None else row + list(gps[i]))
     return file.name
 
@@ -258,3 +258,132 @@ def test_catalog_verifies_projected_map_before_parsing(tmp_path, road):
     xodr.write_text("modified")
     with pytest.raises(ValueError, match="checksum"):
         cat.load_window(name, 0, source=dest)
+
+
+def test_build_local_catalog_grades_partial_neighbour(tmp_path):
+    from tactics2d.dataset_parser import CitySimCatalog
+    from tools.citysim.build_catalog import build
+
+    source = tmp_path / recording(tmp_path, range(240), speed=0)
+    with source.open("a") as f:
+        f.write("8,126,100,200,90,25,0,0,10,0,10,5,0,5\n")
+    config = tmp_path / "citysim.json"
+    config.write_text('{"fps":30,"target_fps":10}')
+    regions = tmp_path / "lane_regions.json"
+    regions.write_text(
+        json.dumps(
+            dict(
+                site=tmp_path.name,
+                unit="m",
+                axis="image X right, Y down",
+                polygons=[dict(xy=[[0, 0], [10, 0], [10, 10], [0, 10]])],
+            )
+        )
+    )
+    output = tmp_path / "index"
+    build(source, config, output)
+    assert not list(output.rglob(source.name))
+    catalog = CitySimCatalog(output)
+    assert catalog.windows(source.name, mode="local") == [0]
+    assert catalog.windows(source.name, mode="local", quality="AB") == [0, 4000]
+    agents, targets, road = catalog.load_window(
+        source.name, 4000, mode="local", quality="AB", source=source
+    )
+    assert targets == (7,) and road is None
+    assert agents[8].trajectory.frames == [4200]
+    assert "local_out" in (output / "report/windows.csv").read_text()
+    with pytest.raises(FileExistsError):
+        build(source, config, output)
+
+
+def test_build_projected_catalog_rejects_outside_neighbour(tmp_path, road):
+    from tactics2d.dataset_parser import CitySimCatalog
+    from tools.citysim.build_catalog import build
+
+    source = tmp_path / recording(tmp_path, range(120), [(-81, 0)] * 120)
+    with source.open("a") as f:
+        f.write("8,3,10,20,90,25,0,0,10,0,10,5,0,5,-81,0.001\n")
+    config = tmp_path / "citysim.json"
+    config.write_text(
+        json.dumps(
+            dict(fps=30, target_fps=10, xodr_file=road.name, course_axis_deg=90, offset_m=[1, -2])
+        )
+    )
+    output = tmp_path / "index"
+    build(source, config, output)
+    cat = CitySimCatalog(output)
+    assert cat.windows(source.name, quality="AB") == []
+    assert cat.windows(source.name, quality="all") == [0]
+    assert "outside" in (output / "report/windows.csv").read_text()
+    agents, ids, asset = cat.load_window(source.name, 0, quality="all", source=source)
+    assert ids == (7,) and set(agents) == {7, 8}
+    assert asset.read_bytes() == road.read_bytes()
+
+
+def test_build_catches_duplicates_off_grid(tmp_path):
+    from tools.citysim.build_catalog import build
+
+    config = tmp_path / "citysim.json"
+    config.write_text('{"fps":30,"target_fps":10}')
+    source = tmp_path / recording(tmp_path, [*range(120), 1])
+    with pytest.raises(ValueError, match="Duplicate"):
+        build(source, config, tmp_path / "index")
+    assert not (tmp_path / "index").exists()
+
+
+def test_map_recipe_refuses_unknown_input(tmp_path, road):
+    from tools.citysim.repair_map import repair
+
+    source = road.rename(tmp_path / "Intersection_A.xodr")
+    original = source.read_bytes()
+    with pytest.raises(ValueError, match="verified V4"):
+        repair(source, tmp_path / "output")
+    assert source.read_bytes() == original
+    assert not (tmp_path / "output").exists()
+
+
+def test_map_recipe_preserves_curve_endpoints_and_tangents():
+    import xml.etree.ElementTree as ET
+
+    import numpy as np
+
+    from tools.citysim.repair_map import through, write_curve
+
+    road = ET.fromstring('<road length="10"><planView/></road>')
+    start, end = np.array([0.0, 0.0]), np.array([10.0, 2.0])
+    tangent = np.array([1.0, 0.0])
+    write_curve(road, through([start, end], tangent, tangent))
+    segments = road.findall("planView/geometry")
+    assert len(segments) > 1
+    point = start
+    direction = tangent
+    for g in segments:
+        assert [float(g.get(k)) for k in ("x", "y")] == pytest.approx(point, abs=1e-8)
+        h = float(g.get("hdg"))
+        u = np.array([np.cos(h), np.sin(h)])
+        assert u == pytest.approx(direction, abs=1e-8)
+        coefficients = np.array([[float(g[0].get(k + axis)) for axis in "UV"] for k in "abcd"])
+        world = coefficients @ np.array([u, [-u[1], u[0]]])
+        point = point + world.sum(axis=0)
+        deriv = np.arange(4) @ world
+        direction = deriv / np.linalg.norm(deriv)
+    assert point == pytest.approx(end, abs=1e-8)
+    assert direction == pytest.approx(tangent, abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    "attributes, expected",
+    [
+        ({}, True),
+        ({"allow": "all"}, True),
+        ({"disallow": "all"}, False),
+        ({"allow": "truck bus"}, False),
+        ({"disallow": "passenger"}, False),
+    ],
+)
+def test_sumo_passenger_access(attributes, expected):
+    import xml.etree.ElementTree as ET
+
+    from tools.citysim.check_sumo import allowed
+
+    assert allowed(ET.Element("lane", attributes)) is expected

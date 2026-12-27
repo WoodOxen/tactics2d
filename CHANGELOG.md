@@ -5,8 +5,8 @@
 
 ### Added
 
-- Load checksum-verified, quality-screened CitySim windows and local lane graphs with `CitySimCatalog`.
-
+- Build and load quality-screened CitySim windows with `CitySimCatalog`. Reproduce
+  versioned map repairs and check passenger connections with optional SUMO tools.
 - Read renumbered 10 Hz CitySim recordings, downsample raw 30 Hz tracks on their
   original clock and preview calibrated GPS tracks on a sibling OpenDRIVE map.
 - Build standalone traffic scenarios with typed participant IDs, disjoint time windows,
