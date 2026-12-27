@@ -96,6 +96,9 @@ class Cyclist(ParticipantBase):
         else:
             self.physics_model = kwargs["physics_model"]
 
+        self._refresh_geometry()
+
+    def _refresh_geometry(self):
         self._bbox = LinearRing(
             [
                 [0.5 * self.length, -0.5 * self.width],

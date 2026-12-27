@@ -32,6 +32,9 @@
 
 ### Fixed
 
+- Restore cyclist footprints and pedestrian radii from saved scenario dimensions.
+- Include unregistered lanes containing the region of interest and remove lateral links
+  when clipping eliminates the shared lane boundary.
 - Keep derived speed separate from explicit speed measurements when reading or resampling states.
 - Preserve local junction movements, signal references and empty array dimensions in standalone
   scenarios. Restrict dynamic signals to the original recording interval.
