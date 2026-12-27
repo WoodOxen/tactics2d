@@ -134,6 +134,14 @@ pytest tests/[test_file_name]::[test_function_name]
 
 没有私有样本仓库时，安装测试依赖后可运行 `python -m pytest tests -m "not private_data"`。Dependabot 在与完整测试相同的操作系统和 Python 版本组合上运行这条命令。
 
+#### 测试来自 Fork 的 PR
+
+添加 `safe to test` 标签会允许当前提交的代码读取私有地图和轨迹样本。只有具备写入或更高权限的维护者才能授权。添加前请审核完整改动，包括构建脚本、测试和工作流。推送新提交或重新打开 PR 后，需要重新审核，移除并重新添加标签。
+
+[Test reviewed fork](.github/workflows/test_fork.yml) 使用默认分支的工作流，仓库的 [Actions 策略](https://docs.github.com/en/actions/concepts/about-actions-policies)需允许 `pull_request_target`。只有拉取样本的步骤使用 `TRAJ_DATA_SCP`。Ubuntu 运行器在断网容器中执行外部代码，使用 Python 3.11 和默认分支指定的 CPU 依赖。容器不接收密钥。缺少模型权重时，依赖这些权重的测试会跳过。工作流公开测试结果，不发布测试日志、产物或覆盖率。运行时长和成败仍然可见，授权前务必审核代码。
+
+合并前请在 **Test reviewed fork** 中核对提交 SHA 和测试结果。**Test Modules (pull_request)** 会等待该结果，但外部 PR 可以修改自己的工作流。
+
 ## Demo
 
 `tactics2d` 支持解析多种真实世界轨迹数据集，包括 Argoverse、Dragon Lake Parking (DLP)、INTERACTION、LevelX 系列（highD、inD、rounD、ExiD）、NuPlan 以及 Waymo Open Motion Dataset (WOMD)。更多演示请参考[文档](https://tactics2d.readthedocs.io/en/latest/dataset-support/)。
