@@ -56,8 +56,10 @@ def _validate_track(pid, p, valid):
 
 @dataclass
 class Scenario:
-    """A self-contained sample with an absolute half-open time_range in milliseconds.
+    """A self-contained traffic sample.
 
+    time_range is [start_ms, stop_ms) in absolute milliseconds. The last grid
+    timestamp is frames[-1].
     IDs retain their integer or string types. fps is the output grid rate in Hz.
     Actors may be absent on some frames. Positions are map metres and headings radians.
     """

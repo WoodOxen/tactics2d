@@ -27,8 +27,10 @@ from .selection import ParticipantFilter, check_id
 class ScenarioBuilder:
     """Read existing participants and map without modifying them.
 
-    time_range is the parser's inclusive (first_ms, last_ms). Output windows are
-    half-open. Keep one builder per source recording. Do not mutate inputs during export.
+    time_range includes both source endpoints in milliseconds. Omit it to infer
+    them from the tracks. Scenario.time_range excludes the stop, so use the first
+    and last entries of scene.frames to reuse a scene's grid bounds.
+    Keep one builder per source recording. Do not mutate inputs during export.
     """
 
     def __init__(
@@ -138,7 +140,7 @@ class ScenarioBuilder:
                 candidates = (
                     (pid, actor)
                     for pid, actor in self.participants.items()
-                    if pid in protected or (pid not in excluded and policy.matches_type(actor))
+                    if pid in protected or (pid not in excluded and policy._matches_type(actor))
                 )
             defer_copy = (
                 region is not None

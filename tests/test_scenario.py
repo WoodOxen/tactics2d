@@ -420,6 +420,15 @@ def test_xodr_route_after_local_export(tmp_path):
     assert planned.lane_ids == [lane.id_ for lane in route]
 
 
+def test_direct_selection_shares_actors_and_preserves_required_ids():
+    actors = {0: actor(0), 1: actor(1, kind=Pedestrian), 2: actor(2, kind=Pedestrian)}
+    policy = ParticipantFilter(types=("vehicle",))
+    selected = policy.select(actors, region=None, required={1}, fps=25)
+    assert list(selected) == [0, 1]
+    assert selected is not actors
+    assert all(selected[key] is actors[key] for key in selected)
+
+
 def test_filter_ids_are_typed():
     b = ScenarioBuilder({1: actor(1), "1": actor("1")})
     options = dict(duration_s=4, fps=10, start_time_ms=0)

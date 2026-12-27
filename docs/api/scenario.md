@@ -23,13 +23,21 @@ The [export tutorial](../tutorial/scenario_export.md) covers batches, `export_co
 
 ## Timing and batches
 
-Input times include the first and last observations in milliseconds. Output windows are
-half-open. At 10 Hz the first 4 s window starting at zero samples 0 through 3900 ms.
-The next starts at 4000 ms. Choose a whole number of periods. Each offset is rounded down
+Both `time_range` values use absolute milliseconds. Consider a 4 s window at 10 Hz.
+
+- `ScenarioBuilder(..., time_range=(0, 3900))` includes both endpoints of the recording.
+- `scene.time_range` is `(0, 4000)`. The last sample is at 3900 ms. The next window starts at 4000 ms.
+
+When rebuilding from `scene.participants`, omit `time_range` to infer the observed bounds.
+To preserve the grid bounds even with missing observations, pass
+`time_range=(scene.frames[0], scene.frames[-1])`. Passing `scene.time_range` directly
+would count the exclusive stop as another available timestamp.
+
+Choose a duration containing a whole number of periods. Each offset is rounded down
 independently. Both `windows` and `export` default to a stride of one window, reject shorter
 strides and stop when the last grid point would exceed the last input time.
 
-Use `scene.frames` for the grid and `actor.trajectory.frames` for actual observations.
+Use `scene.frames` for the grid and `actor.trajectory.frames` for available states.
 [Trajectory sampling](participant.md) interpolates only within the window, by default up
 to one source period rounded up in ms. Unknown rates default to exact matches only.
 Set `max_gap_ms=0` to disable interpolation. Per-frame dimensions and confidence survive
@@ -49,11 +57,27 @@ IDs retain their types, including `0`, `"0"` and `"001"`. Ego, targets, group me
 group members can be iterators, consumed once per batch. For per-window targets use
 `target_selector(actors)`, which receives isolated window-local actors before filtering.
 
-`ParticipantFilter.matches_type(actor)` checks only the parser label or lowercase class
-name against `types`. It returns `True` when `types` is unset.
-`ParticipantFilter.select` tests centers at any observation, all observations or a specified
-absolute time in ms. Selected actors retain their full in-window tracks. Positions use
-metres and headings use radians. Keep callbacks thread-safe and source data unchanged.
+`ParticipantFilter.types` matches parser labels or lowercase class names. Spatial tests
+use participant centers at any available frame, all available frames or one absolute
+`reference_time_ms`. Selected actors retain their full in-window tracks.
+The duration used for `min_duration_s` is the number of available states, including
+interpolated states, divided by `fps`.
+
+Pass the filter to `ScenarioBuilder` for independent window copies. To filter an
+already sampled window directly, call `ParticipantFilter.select` on its participants.
+
+```python
+from tactics2d.scenario import ParticipantFilter
+
+policy = ParticipantFilter(types=("vehicle",))
+selected = policy.select(scene.participants, region=None, required=set(), fps=scene.fps)
+```
+
+Use a polygon or multipolygon for `region`, or `None` to skip spatial filtering.
+Pass mandatory IDs as a set (`set()` for none) and the window's positive sampling
+rate in Hz. The new dictionary and `custom_filter` share the input participants.
+Treat these objects as read-only.
+Positions use metres and headings use radians. Keep callbacks thread-safe during export.
 
 `MapFilter` follows the [map extraction rules](map.md). The default `select` keeps whole
 features. Use `clip` for simple contiguous cuts. Windows share the source index and restrict
