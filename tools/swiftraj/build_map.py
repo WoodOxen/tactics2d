@@ -64,10 +64,13 @@ def _calibrate(data):
     pairs = data.select("pixel_x", "pixel_y", "ground_x", "ground_y").to_numpy()
     if len(pairs) < 6 or not np.isfinite(pairs).all():
         raise ValueError("Missing or invalid pixel/ground correspondences")
-    sample = pairs[::2][:50000]
-    design = np.column_stack([sample[:, :2], np.ones(len(sample))])
-    matrix, _, rank, _ = np.linalg.lstsq(design, sample[:, 2:], rcond=None)
-    if rank != 3 or np.linalg.matrix_rank(matrix[:2]) != 2:
+    # A single straight track can dominate the sample even on a two-dimensional road.
+    for sample in (pairs[::2][:50000], pairs):
+        design = np.column_stack([sample[:, :2], np.ones(len(sample))])
+        matrix, _, rank, _ = np.linalg.lstsq(design, sample[:, 2:], rcond=None)
+        if rank == 3 and np.linalg.matrix_rank(matrix[:2]) == 2:
+            break
+    else:
         raise ValueError("Degenerate pixel/ground calibration")
     error = np.linalg.norm(pairs[:, :2] @ matrix[:2] + matrix[2] - pairs[:, 2:], axis=1)
     if error.max() > 0.05:
@@ -135,12 +138,20 @@ def _layers(meta, data, config, allow_partial):
                 geometry = Polygon
             else:
                 continue
-            points = np.asarray(item["points"], dtype=float) @ matrix[:2] + matrix[2]
-            geom = geometry(points)
-            if not geom.is_valid or geom.is_empty or not np.isfinite(points).all():
-                reason = f"{result['recording']} shape {i} ({label}): {sh.is_valid_reason(geom)}"
+            try:
+                pixels = np.asarray(item["points"], dtype=float)
+                if pixels.ndim != 2 or pixels.shape[1] != 2 or not np.isfinite(pixels).all():
+                    raise ValueError("Expected finite XY pixel pairs")
+                points = pixels @ matrix[:2] + matrix[2]
+                if not np.isfinite(points).all():
+                    raise ValueError("Nonfinite ground coordinates")
+                geom = geometry(points)
+                if not geom.is_valid or geom.is_empty:
+                    raise ValueError(sh.is_valid_reason(geom))
+            except (KeyError, TypeError, ValueError, OverflowError, sh.errors.ShapelyError) as exc:
+                reason = f"{result['recording']} shape {i} ({label}): {exc}"
                 if not allow_partial:
-                    raise ValueError(reason)
+                    raise ValueError(reason) from exc
                 result["excluded"].append(reason)
                 continue
             add(i, label, geom)

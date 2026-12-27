@@ -186,7 +186,8 @@ class SWIFTrajParser:
     def parse_map(self, file, folder=".", *, recording=None):
         """Load a swiftraj-map/1 JSON in local metres, optionally checking its recording.
 
-        Returns a Map of reference lines and areas. Observed coverage is not a lane
+        Returns a Map with numeric string IDs for BEVCamera. Original feature IDs
+        are retained in `custom_tags["source_id"]`. Observed coverage is not a lane
         network. Raises ValueError for invalid geometry or a mismatched recording.
         """
         obj = json.loads((Path(folder) / file).read_bytes())
@@ -197,17 +198,28 @@ class SWIFTrajParser:
         result = Map(name=obj["recording"])
         seen = set()
         with result.batch_load():
-            for item in obj["features"]:
+            for number, item in enumerate(obj["features"], start=1):
                 key = item["id"]
                 geom = shape(item["geometry"])
                 if key in seen or geom.is_empty or not geom.is_valid:
                     raise ValueError(f"Duplicate ID or invalid geometry {key} in {file}")
                 seen.add(key)
-                tags = {"swiftraj": item["label"]}
+                tags = {"swiftraj": item["label"], "source_id": key}
+                element_id = str(number)
                 if geom.geom_type == "LineString" and geom.length > 0:
-                    result.add_roadline(RoadLine(key, geom, custom_tags=tags))
+                    trace = item["label"].startswith("observed_trace_")
+                    result.add_roadline(
+                        RoadLine(
+                            element_id,
+                            geom,
+                            type_="line_thin",
+                            subtype="dashed" if trace else "solid",
+                            color="orange" if trace else "white",
+                            custom_tags=tags,
+                        )
+                    )
                 elif geom.geom_type == "Polygon" and geom.area > 0:
-                    result.add_area(Area(key, geom, subtype=item["label"], custom_tags=tags))
+                    result.add_area(Area(element_id, geom, subtype=item["label"], custom_tags=tags))
                 else:
                     raise ValueError(f"Unsupported geometry {key} in {file}")
         if not seen:

@@ -147,9 +147,7 @@ def test_annotations_and_explicit_exclusion(recording, tmp_path):
     path = tmp_path / "lines.json"
     path.write_text(json.dumps(doc))
     result = SWIFTrajParser().parse_map(path)
-    np.testing.assert_allclose(
-        result.roadlines["swift-0"].geometry.coords, [[0, 0], [2, 0]], atol=1e-10
-    )
+    np.testing.assert_allclose(result.roadlines["1"].geometry.coords, [[0, 0], [2, 0]], atol=1e-10)
     source = recording(range(6), range(6), config=config).with_suffix(".zip")
     with pytest.raises(ValueError, match="Degenerate"):
         build(source)
@@ -202,3 +200,58 @@ def test_recording_identity_uses_actual_member(recording):
     doc = build(path.with_suffix(".zip"))
     assert doc["recording"] == "other"
     assert doc["declared_recording"] == "test"
+
+
+@pytest.mark.parametrize("annotated", [False, True])
+def test_camera_draws_map_features(recording, tmp_path, annotated):
+    from tactics2d.display.sensor import BEVCamera
+
+    shapes = [
+        dict(label="road", shape_type="polygon", points=[[10, 20], [26, 20], [26, 14], [10, 14]]),
+        dict(label="laneline_1", shape_type="linestrip", points=[[10, 20], [26, 20]]),
+    ]
+    source = recording(
+        range(6),
+        [0, 2, 4, 6, 8, 10],
+        y=[0, 0, 1, 1, 0, 0],
+        config={"shapes": shapes} if annotated else None,
+    ).with_suffix(".zip")
+    doc = build(source)
+    path = tmp_path / "reference.json"
+    path.write_text(json.dumps(doc))
+    result = SWIFTrajParser().parse_map(path)
+    elements, ids = BEVCamera(1, result)._get_map_elements(set())
+    assert len(ids) == len(doc["features"])
+    assert {e["shape"] for e in elements["road_elements"]} == {"line", "polygon"}
+    (line,) = (e for e in elements["road_elements"] if e["shape"] == "line")
+    assert line["line_style"] == ("solid" if annotated else "dashed")
+    assert {
+        e.custom_tags["source_id"] for e in [*result.areas.values(), *result.roadlines.values()]
+    } == {f["id"] for f in doc["features"]}
+
+
+@pytest.mark.parametrize("points", [[[1, 2]], [[1, 2], [None]], [["oops", 0], [2, 3]]])
+def test_bad_shape_construction_has_context(recording, points):
+    shapes = [
+        dict(label="laneline_1", shape_type="linestrip", points=[[10, 20], [14, 20]]),
+        dict(label="laneline_2", shape_type="linestrip", points=points),
+    ]
+    source = recording(
+        range(6), [0, 1, 2, 1, 0, 1], y=[0, 0, 0, 1, 1, 1], config={"shapes": shapes}
+    ).with_suffix(".zip")
+    with pytest.raises(ValueError, match="test shape 1 .*laneline_2"):
+        build(source)
+    doc = build(source, allow_partial=True)
+    assert len(doc["features"]) == 1
+    assert len(doc["excluded"]) == 1
+    assert "test shape 1 (laneline_2)" in doc["excluded"][0]
+
+
+def test_retry_calibration_with_collinear_subsample(recording):
+    config = {
+        "shapes": [dict(label="laneline_1", shape_type="linestrip", points=[[10, 20], [14, 20]])]
+    }
+    source = recording(
+        range(6), [0, 0, 1, 1, 2, 2], y=[0, 1, 0, 1, 0, 1], config=config
+    ).with_suffix(".zip")
+    assert build(source)["max_error_m"] < 1e-10
