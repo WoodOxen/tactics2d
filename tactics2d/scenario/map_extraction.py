@@ -11,6 +11,7 @@ from shapely.geometry import LinearRing, LineString, Point, Polygon
 
 from tactics2d.map.element import Map
 
+from .map_index import MapIndex, Movements
 from .selection import check_region
 
 RELATIONS = ("predecessors", "successors", "left_neighbors", "right_neighbors")
@@ -68,45 +69,6 @@ def _clip_lane(lane, region):
     lane.set_centerline(_clip_line(center, region, lane.id_) if center is not None else None)
 
 
-def _endpoints(lanes, cuts):
-    # Keep OpenDRIVE road-local IDs separate from native, globally unique lane IDs.
-    endpoints = set()
-    for key, lane in lanes.items():
-        tags = lane.custom_tags or {}
-        for end in ("start", "end"):
-            if (key, end) in cuts:
-                continue
-            endpoints.add((None, key, end))
-            if "xodr_road_id" in tags and "xodr_lane_id" in tags:
-                endpoints.add((str(tags["xodr_road_id"]), str(tags["xodr_lane_id"]), end))
-    return endpoints
-
-
-def _has_link(connection, pair, endpoints):
-    a, b = pair
-    if connection.incoming_road is None:
-        return (None, a, "end") in endpoints and (None, b, "start") in endpoints
-    return (str(connection.incoming_road), str(a), "end") in endpoints and (
-        str(connection.connecting_road),
-        str(b),
-        "start",
-    ) in endpoints
-
-
-def _junction(source, endpoints, region):
-    local = deepcopy(source)
-    local.lane_links = [pair for pair in source.lane_links if _has_link(source, pair, endpoints)]
-    local.connections = {}
-    for key, connection in source.connections.items():
-        child = _junction(connection, endpoints, region)
-        if child is not None:
-            local.connections[key] = child
-    tags = source.custom_tags or {}
-    if "x" in tags and "y" in tags and region.covers(Point(float(tags["x"]), float(tags["y"]))):
-        return local
-    return local if local.connections or local.lane_links else None
-
-
 def _separate_links(result, cuts=()):
     external = {}
     retained = result.lanes.keys()
@@ -134,6 +96,70 @@ def _time_filter(map_, interval):
             ]
 
 
+def _overlaps(region, shape):
+    return region.intersects(shape) and not region.touches(shape)
+
+
+def _add_rules(index, result, candidates, rules, lines, nodes):
+    source = index.source
+    rules.update(candidates & source.regulations.keys())
+    for member in (*result.ids, *lines):
+        rules.update(index.rules.get(member, ()))
+    # A stop polygon may reference a signal outside the ROI.
+    for _, rule in index.ordered(source.regulations, rules):
+        rules.update((rule.custom_tags or {}).get("traffic_light_ids", ()))
+    for _, original in index.ordered(source.regulations, rules):
+        rule = deepcopy(original)
+        tags = rule.custom_tags or {}
+        for name in ("lane_ids", "lane_connector_ids"):
+            if name in tags:
+                tags[name] = [i for i in tags[name] if i in result.lanes]
+        if "lane_id" in tags and tags["lane_id"] not in result.lanes:
+            tags.pop("lane_id")
+        if "traffic_light_ids" in tags:
+            tags["traffic_light_ids"] = [
+                i for i in tags["traffic_light_ids"] if i in source.regulations
+            ]
+        if "crosswalk_ids" in tags:
+            tags["crosswalk_ids"] = [i for i in tags["crosswalk_ids"] if i in result.areas]
+        nodes.update(rule.nodes)
+        lines.update(source.roadlines.keys() & rule.ways.keys())
+        for attr in ("ways", "relations"):
+            members = getattr(rule, attr)
+            setattr(
+                rule,
+                attr,
+                {i: v for i, v in members.items() if i in result.ids or i in lines or i in rules},
+            )
+        result.add_regulatory(rule)
+
+
+def _local_lane(original, region, clip, cuts):
+    key = original.id_
+    lane = deepcopy(original)
+    if clip:
+        _clip_lane(lane, region)
+        for offset, end in ((0, "start"), (-1, "end")):
+            if any(
+                getattr(original, side).coords[offset] != getattr(lane, side).coords[offset]
+                for side in ("left_side", "right_side")
+                if getattr(lane, side) is not None
+            ):
+                cuts.add((key, end))
+    return lane
+
+
+def _local_area(original, region, clip):
+    key = original.id_
+    area = deepcopy(original)
+    if clip and not region.covers(area.geometry):
+        part = region.intersection(area.geometry)
+        if not isinstance(part, Polygon) or _lines(area):
+            raise ValueError(f"Cannot safely clip area {key!r} with split or referenced edges")
+        area.geometry = part
+    return area
+
+
 @dataclass(frozen=True)
 class MapFilter:
     """Select whole elements or clip simple contiguous lanes within buffer_m metres.
@@ -151,6 +177,9 @@ class MapFilter:
 
         Raises ValueError for unsupported split geometries or inconsistent references.
         """
+        return self._extract(source, region, time_range, None)
+
+    def _extract(self, source, region, time_range, index):
         if self.mode not in {"select", "clip"} or self.buffer_m < 0 or not isfinite(self.buffer_m):
             raise ValueError("Invalid map mode or buffer")
         if not isinstance(self.topology_depth, int) or self.topology_depth < 0:
@@ -166,12 +195,15 @@ class MapFilter:
         region = check_region(region)
         if self.buffer_m:
             region = region.buffer(self.buffer_m)
+        return self._select(index or MapIndex(source), region, time_range)
+
+    def _select(self, index, region, time_range):
+        source = index.source
+        candidates = index.query(region)
         lane_ids = {
             k
-            for k, lane in source.lanes.items()
-            if lane.geometry is not None
-            and region.intersects(_shape(lane))
-            and not region.touches(_shape(lane))
+            for k, lane in index.ordered(source.lanes, candidates)
+            if lane.geometry is not None and _overlaps(region, _shape(lane))
         }
         for _ in range(self.topology_depth):
             neighbors = {
@@ -184,64 +216,20 @@ class MapFilter:
         nodes = set()
         cuts = set()
         with result.batch_load():
-            for key, original in source.lanes.items():
-                if key not in lane_ids:
-                    continue
-                lane = deepcopy(original)
-                if self.mode == "clip":
-                    _clip_lane(lane, region)
-                    for index, end in ((0, "start"), (-1, "end")):
-                        if any(
-                            getattr(original, side).coords[index]
-                            != getattr(lane, side).coords[index]
-                            for side in ("left_side", "right_side")
-                            if getattr(lane, side) is not None
-                        ):
-                            cuts.add((key, end))
+            for key, original in index.ordered(source.lanes, lane_ids):
+                lane = _local_lane(original, region, self.mode == "clip", cuts)
                 result.add_lane(lane)
                 lines.update(_lines(lane))
                 rules.update(lane.regulatory_ids)
-            for key, original in source.areas.items():
-                if not region.intersects(original.geometry) or region.touches(original.geometry):
+            for key, original in index.ordered(source.areas, candidates):
+                if not _overlaps(region, original.geometry):
                     continue
-                area = deepcopy(original)
-                if self.mode == "clip" and not region.covers(area.geometry):
-                    part = region.intersection(area.geometry)
-                    if not isinstance(part, Polygon) or _lines(area):
-                        raise ValueError(
-                            f"Cannot safely clip area {key!r} with split or referenced edges"
-                        )
-                    area.geometry = part
+                area = _local_area(original, region, self.mode == "clip")
                 result.add_area(area)
                 lines.update(_lines(area))
                 rules.update(area.regulatory_ids)
-            for key, original in source.regulations.items():
-                tags = original.custom_tags or {}
-                associated = (
-                    set(tags.get("lane_ids", [])) | set(original.ways) | set(original.relations)
-                )
-                associated.add(tags.get("lane_id"))
-                if key not in rules and not associated.intersection(result.ids):
-                    continue
-                rule = deepcopy(original)
-                if rule.custom_tags:
-                    if "lane_ids" in tags:
-                        rule.custom_tags["lane_ids"] = [
-                            i for i in tags["lane_ids"] if i in lane_ids
-                        ]
-                    if "lane_id" in tags and tags["lane_id"] not in lane_ids:
-                        rule.custom_tags.pop("lane_id")
-                nodes.update(rule.nodes)
-                lines.update(source.roadlines.keys() & rule.ways.keys())
-                for attr in ("ways", "relations"):
-                    members = getattr(rule, attr)
-                    setattr(
-                        rule,
-                        attr,
-                        {i: v for i, v in members.items() if i in result.ids or i in lines},
-                    )
-                result.add_regulatory(rule)
-            for key, original in source.roadlines.items():
+            _add_rules(index, result, candidates, rules, lines, nodes)
+            for key, original in index.ordered(source.roadlines, lines | candidates):
                 if key not in lines and not region.intersects(original.geometry):
                     continue
                 line = deepcopy(original)
@@ -250,12 +238,15 @@ class MapFilter:
                         continue
                     line.geometry = _clip_line(line.geometry, region, key)
                 result.add_roadline(line)
-            for key, node in source.nodes.items():
+            for key, node in index.ordered(source.nodes, nodes | candidates):
                 if key in nodes or region.covers(node.location):
                     result.add_node(deepcopy(node))
-            endpoints = _endpoints(result.lanes, cuts)
-            for junction in source.junctions.values():
-                local = _junction(junction, endpoints, region)
+            movements = Movements(result.lanes, cuts)
+            junctions = candidates & source.junctions.keys()
+            for lane in lane_ids:
+                junctions.update(index.junctions.get(lane, ()))
+            for key, junction in index.ordered(source.junctions, junctions):
+                local = movements.junction(junction, key in candidates)
                 if local is not None:
                     result.add_junction(local)
         _time_filter(result, time_range)
@@ -281,6 +272,13 @@ def validate_map(map_, interval):
                 )
                 continue
             raise ValueError(f"Invalid geometry on element {element.id_!r}")
+    _validate_relations(map_, warnings)
+    _validate_rules(map_, interval)
+    _validate_junctions(map_)
+    return warnings
+
+
+def _validate_relations(map_, warnings):
     for key, lane in map_.lanes.items():
         for relation, inverse in zip(
             RELATIONS, ("successors", "predecessors", "right_neighbors", "left_neighbors")
@@ -295,12 +293,17 @@ def validate_map(map_, interval):
                     continue
                 if key not in getattr(map_.lanes[peer], inverse):
                     warnings.append(f"Asymmetric {relation} from {key!r} to {peer!r}")
+
+
+def _validate_rules(map_, interval):
     for key, rule in map_.regulations.items():
         tags = rule.custom_tags or {}
         missing = (set(rule.nodes) - map_.nodes.keys()) | (
             (set(rule.ways) | set(rule.relations)) - map_.ids.keys()
         )
         lane_refs = set(tags.get("lane_ids", []))
+        lane_refs.update(tags.get("lane_connector_ids", ()))
+        missing.update(set(tags.get("traffic_light_ids", ())) - map_.regulations.keys())
         if "lane_id" in tags:
             lane_refs.add(tags["lane_id"])
         missing.update(lane_refs - map_.lanes.keys())
@@ -309,12 +312,16 @@ def validate_map(map_, interval):
         times = [entry["time_ms"] for entry in tags.get("states", [])]
         if any(not interval[0] <= t < interval[1] for t in times):
             raise ValueError(f"Out-of-window state in rule {key!r}")
-    endpoints = _endpoints(map_.lanes, ())
+
+
+def _validate_junctions(map_):
+    if not map_.junctions:
+        return
+    movements = Movements(map_.lanes)
     pending = list(map_.junctions.values())
     while pending:
         junction = pending.pop()
         pending.extend(junction.connections.values())
         for pair in junction.lane_links:
-            if not _has_link(junction, pair, endpoints):
+            if not movements.has_link(junction, pair):
                 raise ValueError(f"Unresolved lane link {pair!r} in junction {junction.id_!r}")
-    return warnings

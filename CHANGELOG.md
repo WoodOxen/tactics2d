@@ -41,6 +41,10 @@
 
 ### Fixed
 
+- Keep derived speed separate from explicit speed measurements when reading or resampling states.
+- Preserve local junction movements, signal references and empty array dimensions in standalone
+  scenarios. Restrict dynamic signals to the original recording interval.
+
 - Fix discrete control in `ParkingEnv` so actions 0 through 4 match its `Discrete(5)` space.
 - Detect when a vehicle leaves the combined lane surface. In `RacingEnv`, report
   `OFF_LANE` and avoid counting a full lap while the car still touches its current tile.

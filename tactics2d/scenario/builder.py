@@ -14,8 +14,9 @@ from functools import partial
 from pathlib import Path
 
 from .batch import ordered_map
-from .io import _compression_level
+from .io import _compression_level, _save_validated
 from .map_extraction import MapFilter
+from .map_index import MapIndex
 from .quality import summarize
 from .sampling import _integer, grid, milliseconds, resample
 from .scenario import Scenario, checked_ids
@@ -53,6 +54,7 @@ class ScenarioBuilder:
     ):
         self.participants = participants
         self.map_ = map_
+        self._map_index = None
         if not isinstance(recording_id, str) or not recording_id.strip():
             raise ValueError("recording_id must be a non-empty string")
         self.recording_id = recording_id
@@ -75,6 +77,13 @@ class ScenarioBuilder:
         self.start, self.last = (_integer(x, "time_range") for x in time_range)
         if self.last < self.start:
             raise ValueError("Inverted source time range")
+
+    def _for_batch(self, options):
+        if self.map_ is None or options.get("region") is None:
+            return self
+        batch = copy(self)
+        batch._map_index = MapIndex(self.map_)
+        return batch
 
     def build(
         self,
@@ -99,6 +108,38 @@ class ScenarioBuilder:
         target_selector receives the unfiltered window-local participant dictionary.
         Missing mandatory IDs or an empty sample raise ValueError.
         """
+        scene = self._assemble(
+            start_time_ms=start_time_ms,
+            duration_s=duration_s,
+            fps=fps,
+            ego_id=ego_id,
+            target_ids=target_ids,
+            groups=groups,
+            region=region,
+            participant_filter=participant_filter,
+            map_filter=map_filter,
+            max_gap_ms=max_gap_ms,
+            target_selector=target_selector,
+        )
+        scene.validate()
+        return scene
+
+    def _assemble(
+        self,
+        *,
+        start_time_ms,
+        duration_s,
+        fps,
+        ego_id=None,
+        target_ids=(),
+        groups=None,
+        region=None,
+        participant_filter=None,
+        map_filter=None,
+        max_gap_ms=None,
+        target_selector=None,
+    ):
+        # Both build and _window validate immediately after assembly.
         start = _integer(start_time_ms, "start_time_ms")
         stop = start + milliseconds(duration_s)
         frames = grid(start, stop, fps)
@@ -138,8 +179,13 @@ class ScenarioBuilder:
             raise ValueError(f"No participants in window [{start}, {stop})")
         map_, external = None, {}
         if self.map_ is not None:
-            map_, external = (map_filter or MapFilter()).extract(self.map_, region, (start, stop))
-        scene = Scenario(
+            selector = map_filter or MapFilter()
+            interval = (start, source_stop)
+            if self._map_index is not None and type(selector) is MapFilter:
+                map_, external = selector._extract(self.map_, region, interval, self._map_index)
+            else:
+                map_, external = selector.extract(self.map_, region, interval)
+        return Scenario(
             id_=f"{self.recording_id}:{start}:{stop}",
             participants=selected,
             map_=map_,
@@ -152,8 +198,6 @@ class ScenarioBuilder:
             external_links=external,
             interpolated_frames={k: v for k, v in provenance.items() if k in selected},
         )
-        scene.validate()
-        return scene
 
     def _starts(self, duration_s, fps, stride_s, start_time_ms):
         width = milliseconds(duration_s)
@@ -187,17 +231,21 @@ class ScenarioBuilder:
         start, ids = job
         window = copy(self)
         window.participants = {pid: self.participants[pid] for pid in ids}
-        return window.build(start_time_ms=start, **options)
+        scene = window._assemble(start_time_ms=start, **options)
+        return scene, scene.validate()
 
     def windows(self, *, duration_s, fps, stride_s=None, start_time_ms=None, **options):
         """Yield full non-overlapping windows. Stride defaults to duration, both in seconds."""
         starts = self._starts(duration_s, fps, stride_s, start_time_ms)
+        batch = self._for_batch(options)
+        settings = dict(duration_s=duration_s, fps=fps, **options)
         for job in self._jobs(starts, milliseconds(duration_s)):
-            yield self._window(job, dict(duration_s=duration_s, fps=fps, **options))
+            scene, _ = batch._window(job, settings)
+            yield scene
 
-    def _write_window(self, job, *, root, format, quality_rules, compression_level, options):
+    def _write_window(self, job, *, root, file_format, quality_rules, compression_level, options):
         start = job[0]
-        scene = self._window(job, options)
+        scene, diagnostics = self._window(job, options)
         audit = None
         if quality_rules is not None:
             result = quality_rules._evaluate(scene)
@@ -215,8 +263,8 @@ class ScenarioBuilder:
             )
             if not result.accepted:
                 return None, audit
-        name = f"scene_{start}.{format}"
-        diagnostics = scene.save(root / name, compression_level=compression_level)
+        name = f"scene_{start}.{file_format}"
+        _save_validated(scene, root / name, compression_level)
         return _manifest_row(scene, name, (root / name).stat().st_size, diagnostics), audit
 
     def export(
@@ -267,9 +315,9 @@ class ScenarioBuilder:
 
         jobs = self._jobs(starts, milliseconds(duration_s))
         write = partial(
-            self._write_window,
+            self._for_batch(options)._write_window,
             root=root,
-            format=format,
+            file_format=format,
             compression_level=compression_level,
             quality_rules=quality_rules,
             options=dict(duration_s=duration_s, fps=fps, **options),

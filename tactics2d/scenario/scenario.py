@@ -30,6 +30,33 @@ def checked_ids(ids, participants):
     return ids
 
 
+def _validate_track(pid, p, valid):
+    check_id(pid)
+    traj = p.trajectory
+    check_id(p.id_)
+    check_id(traj.id_)
+    if p.id_ != pid or traj.id_ != pid:
+        raise ValueError(f"Participant/trajectory ID mismatch for {pid!r}")
+    if (
+        not traj.frames
+        or traj.frames != sorted(set(traj.frames))
+        or traj.frames != list(traj.history_states)
+    ):
+        raise ValueError(f"Invalid or unordered frames for {pid!r}")
+    for frame, s in traj.history_states.items():
+        if frame not in valid or frame != s.frame:
+            raise ValueError(f"Off-grid frame {frame} on {pid!r}")
+        if (
+            s.x is None
+            or s.y is None
+            or any(
+                v is not None and not isfinite(v)
+                for v in (getattr(s, k) for k in State.__annotations__)
+            )
+        ):
+            raise ValueError(f"Invalid state on {pid!r} at {frame} ms")
+
+
 @dataclass
 class Scenario:
     """A self-contained sample with an absolute half-open time_range in milliseconds.
@@ -110,30 +137,8 @@ class Scenario:
         valid = set(self.frames)
         warnings = []
         for pid, p in self.participants.items():
-            check_id(pid)
             traj = p.trajectory
-            check_id(p.id_)
-            check_id(traj.id_)
-            if p.id_ != pid or traj.id_ != pid:
-                raise ValueError(f"Participant/trajectory ID mismatch for {pid!r}")
-            if (
-                not traj.frames
-                or traj.frames != sorted(set(traj.frames))
-                or traj.frames != list(traj.history_states)
-            ):
-                raise ValueError(f"Invalid or unordered frames for {pid!r}")
-            for frame, s in traj.history_states.items():
-                if frame not in valid or frame != s.frame:
-                    raise ValueError(f"Off-grid frame {frame} on {pid!r}")
-                if (
-                    s.x is None
-                    or s.y is None
-                    or any(
-                        v is not None and not isfinite(v)
-                        for v in (getattr(s, k) for k in State.__annotations__)
-                    )
-                ):
-                    raise ValueError(f"Invalid state on {pid!r} at {frame} ms")
+            _validate_track(pid, p, valid)
             if len(traj.frames) < len(valid):
                 warnings.append(f"{pid!r} present on {len(traj.frames)}/{len(valid)} frames")
         for key, times in self.interpolated_frames.items():

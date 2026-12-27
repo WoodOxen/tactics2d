@@ -58,7 +58,9 @@ def _encode(x):
     if isinstance(x, np.generic):
         return _encode(x.item())
     if isinstance(x, np.ndarray):
-        return {"array": _encode(x.tolist()), "dtype": str(x.dtype)}
+        if x.dtype.kind not in "biufU":
+            raise ValueError(f"Unsupported array dtype: {x.dtype}")
+        return {"array": _encode(x.tolist()), "dtype": str(x.dtype), "shape": list(x.shape)}
     if isinstance(x, BaseGeometry):
         return {"wkb": x.wkb_hex, "ring": isinstance(x, LinearRing)}
     if isinstance(x, dict):
@@ -98,7 +100,19 @@ def _decode(x):
         dtype = np.dtype(x["dtype"])
         if dtype.kind not in "biufUS":
             raise ValueError("Unsupported array dtype")
-        return np.asarray(_decode(x["array"]), dtype=dtype)
+        array = np.asarray(_decode(x["array"]), dtype=dtype)
+        # Older records omitted the dimensions trailing an empty axis.
+        shape = x.get("shape")
+        if shape is None:
+            return array
+        if (
+            not isinstance(shape, list)
+            or any(type(n) is not int or n < 0 for n in shape)
+            or tuple(shape[: array.ndim]) != array.shape
+            or (array.size and len(shape) != array.ndim)
+        ):
+            raise ValueError("Array shape disagrees with stored values")
+        return array.reshape(shape)
     if "wkb" in x:
         geom = shapely.from_wkb(x["wkb"])
         return LinearRing(geom.coords) if x["ring"] else geom
@@ -198,10 +212,10 @@ def _torch():
     return torch
 
 
-def _compression_level(format, level):
+def _compression_level(file_format, level):
     if level is None:
         return 9
-    if format != "tactics" or type(level) is not int or not 0 <= level <= 9:
+    if file_format != "tactics" or type(level) is not int or not 0 <= level <= 9:
         raise ValueError("compression_level requires .tactics and an integer from 0 to 9")
     return level
 
@@ -209,7 +223,12 @@ def _compression_level(format, level):
 def save(scenario, path, *, compression_level=None):
     """Atomically save a validated scenario as a single .tactics or .pt file."""
     diagnostics = scenario.validate()
-    path = Path(path)
+    _save_validated(scenario, Path(path), compression_level)
+    return diagnostics
+
+
+def _save_validated(scenario, path, compression_level):
+    """Write a freshly validated sample without repeating the map and trajectory checks."""
     level = _compression_level(path.suffix[1:], compression_level)
     fields = {
         key: getattr(scenario, key)
@@ -245,7 +264,6 @@ def save(scenario, path, *, compression_level=None):
             else:
                 raise ValueError("Use .tactics or .pt")
         os.replace(handle.name, path)
-        return diagnostics
     finally:
         Path(handle.name).unlink(missing_ok=True)
 

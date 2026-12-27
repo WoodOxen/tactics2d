@@ -53,7 +53,10 @@ Interpolation uses two observations within the window, by default at most one so
 apart rounded up to milliseconds. Unknown rates use exact matches only. Set `max_gap_ms=0`
 to disable interpolation. Recorded per-frame length, width, height (metres) and confidence
 are preserved on exact observations only. See `interpolated_frames` for derived timestamps. Signal states
-are restricted to the window as well.
+are restricted to the window and the inclusive end of the input recording, even if the
+last output period extends beyond it. Reading a derived speed before export does not turn
+it into a measured scalar. Velocities are interpolated in m/s, then speed is derived
+when no explicit scalar was supplied.
 
 A single `build` call is stateless. Check multiple batches using
 `validate_manifests(path_a, path_b)`. This only checks intervals per recording ID. Renamed
@@ -90,6 +93,16 @@ lane relations are recorded in `external_links`. Exact clipping requires zero ho
 simple contiguous paired boundaries. Split or ambiguous shapes and segmented rules raise
 errors. Invalid source outlines with usable explicit centerlines are retained with a
 warning in selection mode. Use `validate()` for map and trajectory diagnostics.
+
+ROI batches reuse the map bounding-box index and build extra spatial and association
+lookups once per batch. Do not modify the source during iteration. Junction polygons,
+signal positions and referenced lights participate in selection. OpenDRIVE movements
+follow native travel direction and section-specific links. SUMO movements require the
+retained endpoints and any named via lane. A selected junction can have no surviving
+movements. Selection preserves complete shapes, including parts outside the ROI.
+
+NumPy arrays in metadata retain their shape, including empty axes. Use boolean, integer,
+floating-point or Unicode arrays. Object arrays are rejected before writing.
 
 Both formats store data records tagged `tactics2d.scenario/1`. The native file uses gzip
 JSON with WKB geometry. PyTorch files load on CPU with `weights_only=True`. Legacy pickled
