@@ -255,3 +255,28 @@ def test_retry_calibration_with_collinear_subsample(recording):
         range(6), [0, 0, 1, 1, 2, 2], y=[0, 1, 0, 1, 0, 1], config=config
     ).with_suffix(".zip")
     assert build(source)["max_error_m"] < 1e-10
+
+
+@pytest.mark.parametrize("line_only", [False, True])
+def test_reference_layer_contrasts_with_pygame_background(recording, tmp_path, line_only):
+    pytest.importorskip("pygame")
+    from tactics2d.display.renderers.pygame.renderer import PygameRenderer
+    from tactics2d.display.sensor import BEVCamera
+
+    config = None
+    if line_only:
+        config = {
+            "shapes": [
+                dict(label="laneline_1", shape_type="linestrip", points=[[10, 20], [14, 20]])
+            ]
+        }
+    source = recording(range(6), [0, 0, 1, 1, 2, 2], y=[0, 1, 0, 1, 0, 1], config=config)
+    path = tmp_path / "layer.json"
+    path.write_text(json.dumps(build(source.with_suffix(".zip"))))
+    result = SWIFTrajParser().parse_map(path)
+    data, _ = BEVCamera(1, result)._get_map_elements(set())
+    renderer = PygameRenderer((64, 64), 8, (4, 4, 4, 4))
+    renderer.render({})
+    background = renderer.get_observation()
+    renderer.render({"map_data": data})
+    assert np.any(renderer.get_observation() != background)

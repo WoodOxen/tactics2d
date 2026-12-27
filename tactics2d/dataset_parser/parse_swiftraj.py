@@ -214,12 +214,19 @@ class SWIFTrajParser:
                             geom,
                             type_="line_thin",
                             subtype="dashed" if trace else "solid",
-                            color="orange" if trace else "white",
+                            color="orange" if trace else "blue",
                             custom_tags=tags,
                         )
                     )
                 elif geom.geom_type == "Polygon" and geom.area > 0:
-                    result.add_area(Area(element_id, geom, subtype=item["label"], custom_tags=tags))
+                    color = {
+                        "observed_coverage": "light-gray",
+                        "workzone": "yellow",
+                        "road": "black",
+                    }.get(item["label"], "dark-gray")
+                    result.add_area(
+                        Area(element_id, geom, subtype=item["label"], color=color, custom_tags=tags)
+                    )
                 else:
                     raise ValueError(f"Unsupported geometry {key} in {file}")
         if not seen:
