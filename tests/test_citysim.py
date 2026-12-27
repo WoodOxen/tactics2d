@@ -6,6 +6,7 @@
 import csv
 import json
 import math
+from pathlib import Path
 
 import pytest
 
@@ -258,6 +259,59 @@ def test_catalog_verifies_projected_map_before_parsing(tmp_path, road):
     xodr.write_text("modified")
     with pytest.raises(ValueError, match="checksum"):
         cat.load_window(name, 0, source=dest)
+
+
+@pytest.mark.parametrize("projected", [False, True])
+def test_catalog_parent_relative_config_matches_absolute(tmp_path, monkeypatch, road, projected):
+    from tactics2d.dataset_parser import CitySimCatalog
+    from tools.citysim.build_catalog import build
+
+    site = tmp_path / "TestSite"
+    work = site / "work"
+    work.mkdir(parents=True)
+    config = site / "citysim.json"
+    options = dict(fps=30, target_fps=10)
+    gps = None
+    if projected:
+        road.rename(site / road.name)
+        options.update(xodr_file=road.name, course_axis_deg=90, offset_m=[1, -2])
+        gps = [(-81, 0)] * 120
+    config.write_text(json.dumps(options))
+    source = site / recording(site, range(120), gps=gps, speed=0)
+    monkeypatch.chdir(work)
+    build(source, config, work / "absolute")
+    build(source, Path("../citysim.json"), work / "relative")
+    assert json.loads((work / "relative/manifest.json").read_text()) == json.loads(
+        (work / "absolute/manifest.json").read_text()
+    )
+    catalog = CitySimCatalog(work / "relative")
+    mode = "joint" if projected else "local"
+    assert catalog.windows(source.name, mode=mode) == [0]
+    agents, targets, asset = catalog.load_window(source.name, 0, mode=mode, source=source)
+    assert targets == (7,) and agents[7].trajectory.frames == list(range(0, 4000, 100))
+    if projected:
+        assert asset.parent.name == site.name
+    else:
+        assert asset is None
+
+
+def test_catalog_keeps_named_site_symlink(tmp_path):
+    from tactics2d.dataset_parser import CitySimCatalog
+    from tools.citysim.build_catalog import build
+
+    data = tmp_path / "data"
+    data.mkdir()
+    site = tmp_path / "TestSite"
+    try:
+        site.symlink_to(data, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Directory symlinks unavailable: {exc}")
+    (data / "citysim.json").write_text('{"fps":30,"target_fps":10}')
+    source = data / recording(data, range(120), speed=0)
+    output = tmp_path / "index"
+    build(source, site / "citysim.json", output)
+    assert (output / "catalog/tracks/CitySim/TestSite/citysim.json").is_file()
+    assert CitySimCatalog(output).windows(source.name, mode="local") == [0]
 
 
 def test_build_local_catalog_grades_partial_neighbour(tmp_path):

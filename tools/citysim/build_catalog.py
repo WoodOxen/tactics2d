@@ -176,12 +176,18 @@ def screen(source, parser, regions=None):
 
 def build(source: Path, config: Path, output: Path):
     """Create a new index directory, preserving source CSV and calibration files."""
+    # Preserve named site aliases and symlinked configs. Only a trailing parent
+    # traversal needs a filesystem lookup to recover the directory name.
+    config = config.absolute()
+    if config.parent.name == "..":
+        config = config.parent.resolve(strict=True) / config.name
+    site = config.parent.name
+    if not site:
+        raise ValueError(f"CitySim configuration needs a named site directory: {config}")
     parser = CitySimParser.from_config(config)
     if parser.target_fps != 10:
         raise ValueError("Set target_fps to 10 in the recording configuration")
     projected = parser.xodr_file is not None
-    config = config.absolute()
-    site = config.parent.name
     prefix = "CitySim" if projected else "tracks/CitySim"
     folder = f"{prefix}/{site}"
     name = f"{folder}/{source.name}"
