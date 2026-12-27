@@ -69,8 +69,21 @@ def _clip_lane(lane, region):
     lane.set_centerline(_clip_line(center, region, lane.id_) if center is not None else None)
 
 
+def _shares_divider(lane, relation, peer):
+    side = lane.left_side if relation == "left_neighbors" else lane.right_side
+    if side is None:
+        side = _shape(lane).boundary
+    # Opposing traffic can share the same side. Ignore point contacts and snap
+    # roundoff from independent cuts to a sub-micrometre grid in map coordinates.
+    sides = (peer.left_side, peer.right_side)
+    if peer.left_side is None or peer.right_side is None:
+        sides = (_shape(peer).boundary,)
+    return any(side.intersection(other, grid_size=1e-7).length > 0 for other in sides)
+
+
 def _separate_links(result, cuts=()):
     external = {}
+    clipped = {key for key, _ in cuts}
     retained = result.lanes.keys()
     for key, lane in result.lanes.items():
         for rel in RELATIONS:
@@ -79,6 +92,13 @@ def _separate_links(result, cuts=()):
             if rel in ("predecessors", "successors"):
                 a, b = ("start", "end") if rel == "predecessors" else ("end", "start")
                 removed.update(i for i in values if (key, a) in cuts or (i, b) in cuts)
+            elif clipped:
+                removed.update(
+                    i
+                    for i in values & retained
+                    if (key in clipped or i in clipped)
+                    and not _shares_divider(lane, rel, result.lanes[i])
+                )
             if removed:
                 external.setdefault(key, {})[rel] = removed
             setattr(lane, rel, values - removed)

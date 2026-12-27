@@ -894,3 +894,28 @@ def test_batch_failure_cancels_queued_work():
         list(_ordered(pool, str, range(8), workers=2))
     assert pool.submit.call_count == 4
     assert all(job.cancelled() for job in pending[1:])
+
+
+@pytest.mark.parametrize("suffix", [".tactics", ".pt"])
+@pytest.mark.parametrize(
+    "kind, template", [(Cyclist, "motorcycle"), (Pedestrian, "children_six_year_old")]
+)
+def test_restored_template_geometry(tmp_path, suffix, kind, template):
+    if suffix == ".pt":
+        pytest.importorskip("torch")
+    trajectory = Trajectory("AV", fps=10)
+    trajectory.add_state(State(0, x=3, y=4, heading=math.pi / 4))
+    original = kind("AV", type_=template, trajectory=trajectory)
+    scene = ScenarioBuilder({"AV": original}).build(
+        start_time_ms=0, duration_s=0.1, fps=10, ego_id="AV"
+    )
+    path = tmp_path / ("template" + suffix)
+    scene.save(path)
+    restored = Scenario.load(path).ego
+    assert (restored.length, restored.width) == pytest.approx((original.length, original.width))
+    if kind is Cyclist:
+        assert restored.geometry.equals_exact(original.geometry, 1e-9)
+        assert restored.get_pose(0).equals_exact(original.get_pose(0), 1e-9)
+    else:
+        assert restored.geometry == pytest.approx(original.geometry)
+        assert restored.get_pose(0)[1] == pytest.approx(original.width / 2)

@@ -7,7 +7,7 @@ from collections import defaultdict
 from copy import copy, deepcopy
 
 from shapely import STRtree
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LinearRing, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
 _LANE_LISTS = ("lane_ids", "incoming_lanes", "inside_lanes", "outgoing_lanes")
@@ -135,6 +135,9 @@ class MapIndex:
             for key, item in group.items():
                 if key not in registered:
                     geometry = item.location if group is source.nodes else item.geometry
+                    # An ROI can lie entirely inside a lane without touching its outline.
+                    if group is source.lanes and isinstance(geometry, LinearRing):
+                        geometry = Polygon(geometry)
                     extras.append((key, geometry))
         self.rules = defaultdict(set)
         self.junctions = defaultdict(set)

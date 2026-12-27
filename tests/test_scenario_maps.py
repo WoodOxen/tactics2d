@@ -13,6 +13,7 @@ from tactics2d.map.parser import NetXMLParser, XODRParser
 from tactics2d.map.query import SemanticMapQuery
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
+from tactics2d.routing.graph_builder import GraphBuilder
 from tactics2d.scenario import MapFilter, Scenario, ScenarioBuilder
 from tactics2d.scenario.map_index import Movements
 
@@ -156,3 +157,57 @@ def test_indexed_export_validates_each_sample_once(tmp_path, monkeypatch):
     builder(source).export(tmp_path, duration_s=0.2, fps=10, workers=2, region=box(0, -1, 2, 1))
     assert sorted(calls) == [(0, 200), (200, 400)]
     assert "light" in Scenario.load(tmp_path / "scene_0.tactics").map_.regulations
+
+
+def test_unregistered_lane_contains_roi(tmp_path):
+    source = Map()
+    source.lanes[7] = Lane(7, LineString([(0, 2), (10, 2)]), LineString([(0, -2), (10, -2)]))
+    result = roundtrip(source, box(0.5, -0.5, 1.5, 0.5), tmp_path)
+    assert result.lanes[7].geometry.equals(source.lanes[7].geometry)
+    assert 7 not in source.ids
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_clipped_lateral_links_follow_retained_divider(reverse):
+    source = Map()
+    first = Lane(1, LineString([(0, 2), (10, 2)]), LineString([(0, 0), (10, 0)]))
+    outer = LineString([(5, 4), (15, 4)])
+    # Allow roundoff between independently sampled boundaries (metres).
+    divider = LineString([(5, 2 + 1e-10), (15, 2 + 1e-10)])
+    second = Lane(2, divider.reverse(), outer.reverse()) if reverse else Lane(2, outer, divider)
+    first.left_neighbors.add(2)
+    relation = "left_neighbors" if reverse else "right_neighbors"
+    getattr(second, relation).add(1)
+    source.add_lane(first)
+    source.add_lane(second)
+
+    disjoint = box(0, -1, 4, 5).union(box(11, -1, 15, 5))
+    clipped, external = MapFilter(mode="clip").extract(source, disjoint)
+    assert set(clipped.lanes) == {1, 2}
+    assert not SemanticMapQuery(clipped).get_passable_neighbors(1, "left")
+    assert not GraphBuilder(include_neighbors=True).build(clipped).edge_relations
+    assert external == {1: {"left_neighbors": {2}}, 2: {relation: {1}}}
+
+    for local, links in (
+        MapFilter(mode="clip").extract(source, box(6, -1, 9, 5)),
+        MapFilter().extract(source, disjoint),
+    ):
+        assert local.lanes[1].left_neighbors == {2}
+        assert getattr(local.lanes[2], relation) == {1}
+        assert not links
+    assert first.left_neighbors == {2}
+    assert getattr(second, relation) == {1}
+
+
+def test_clipped_lateral_point_contact_is_not_passable():
+    source = Map()
+    first = Lane(1, LineString([(0, 2), (10, 2)]), LineString([(0, 0), (10, 0)]))
+    second = Lane(2, LineString([(10, 4), (20, 4)]), LineString([(10, 2), (20, 2)]))
+    first.left_neighbors.add(2)
+    second.right_neighbors.add(1)
+    source.add_lane(first)
+    source.add_lane(second)
+    local, links = MapFilter(mode="clip").extract(source, box(2, -1, 21, 5))
+    assert not local.lanes[1].left_neighbors
+    assert not local.lanes[2].right_neighbors
+    assert links == {1: {"left_neighbors": {2}}, 2: {"right_neighbors": {1}}}

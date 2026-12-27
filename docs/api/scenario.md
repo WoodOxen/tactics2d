@@ -90,7 +90,9 @@ to protect mandatory actors. Use read-only, thread-safe callbacks with concurren
 
 By default `MapFilter` selects whole features and can expand relation hops. Removed
 lane relations are recorded in `external_links`. Exact clipping requires zero hops and
-simple contiguous paired boundaries. Split or ambiguous shapes and segmented rules raise
+simple contiguous paired boundaries. After a cut, lateral neighbors must still share
+a boundary segment. Point contact alone leaves the link in `external_links`.
+Split or ambiguous shapes and segmented rules raise
 errors. Invalid source outlines with usable explicit centerlines are retained with a
 warning in selection mode. Use `validate()` for map and trajectory diagnostics.
 
