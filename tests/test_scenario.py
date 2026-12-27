@@ -812,3 +812,17 @@ def test_array_dimensions_and_rejected_dtypes(tmp_path, suffix):
 def test_callback_must_be_callable():
     with pytest.raises(ValueError, match="callable"):
         ParticipantFilter(custom_filter=42)
+
+
+def test_export_tutorial_missing_yaml(tmp_path, monkeypatch, capsys):
+    from runpy import run_path
+
+    script = Path(__file__).parents[1] / "docs/tutorial/export_scenario.py"
+    config = tmp_path / "config.yaml"
+    config.write_text("sample_rate_hz: 10")
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    monkeypatch.setattr(sys, "argv", [str(script), ".", "output", "--config", str(config)])
+    with pytest.raises(SystemExit) as error:
+        run_path(str(script), run_name="__main__")
+    assert error.value.code == 2
+    assert "Install PyYAML" in capsys.readouterr().err
