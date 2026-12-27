@@ -6,6 +6,7 @@
 ### Added
 
 - Compute left normals for equally sampled polylines with `polyline.left_normals_batch()`.
+- Load SWIFTraj vehicle tracks with optional causal filtering and build local reference maps.
 - Build standalone traffic scenarios with typed participant IDs, disjoint time windows,
   local maps and annotations. Export to `.tactics` or `.pt` and audit manifests across batches.
 - Extract local maps with `Map.extract()` and sample a single trajectory with `Trajectory.resample()`.

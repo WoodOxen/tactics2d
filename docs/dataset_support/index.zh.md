@@ -2,6 +2,37 @@
 
 本页面可视化 `Tactics2D` 支持的每个数据集的示例交通场景。如果您想建议 `Tactics2D` 支持新的数据集，请提出 [issue](https://github.com/WoodOxen/tactics2d/issues)。
 
+## SWIFTraj
+
+可读取带同名 JSON 的 CSV、嵌套 Parquet，或包含单份 Parquet 及其 JSON 的 ZIP。
+分卷需要先组装。读取时会将选取的列载入内存。数据需自行获取，可先试用
+[公开高速样例](https://doi.org/10.5281/zenodo.18804177)。在仓库根目录运行底图构建命令，输出文件须为新路径。
+
+```python
+from tactics2d.dataset_parser import SWIFTrajParser
+
+parser = SWIFTrajParser()
+bounds = parser.get_time_range("recording.zip")
+vehicles, actual = parser.parse_trajectory("recording.zip", time_range=(0, 10000))
+```
+
+```bash
+python -m tools.swiftraj.build_map recording.zip reference.json
+```
+
+```python
+reference = parser.parse_map("reference.json")
+```
+
+轨迹和底图沿用同一录制的原始地面坐标轴，单位为米。帧号乘以元数据中的采样间隔（秒），再换算为整数毫秒，时间窗包含两端。
+跳过补值点，坐标为空时告警并跳过。每段起点的速度和航向未知，以零表示。首次位移用于估计速度，随后使用因果 α-β 滤波（0.65、0.25）。
+速度低于 0.5 m/s 时保持前一航向。核查事故等突变时可用 `SWIFTrajParser(smooth=False)` 对照实测位置。
+
+ZIP 包含道路标注时，构建工具用全部有效观测对检查像素到地面坐标的仿射变换，最大误差限值为 5 cm。
+遇到无效几何默认报错。显式指定 `--allow-partial` 可跳过并记录异常形状，使用前请核对 `excluded`。
+缺少标注时，仅显示车辆中心经过的 2 米网格及各有效车道编号的一条连续实测参考轨迹（至少 5 个点、首尾距离至少 5 米）。
+这些图层仅用于核查，不提供路由拓扑，也不能用于判定可行驶区域和车道边界。
+
 ## HighD
 
 HighD 是由德国亚琛大学收集的数据集。该数据集"包含从德国科隆周边高速公路的无人机视频记录中提取的 110,000 辆车辆（包括汽车和卡车）的后处理轨迹，记录时间为 2017 年和 2018 年。在六个不同地点进行了 60 次记录，平均长度为 17 分钟（总计 16.5 小时），覆盖了约 420 米长的路段。每辆车的可见中位持续时间为 13.6 秒。"

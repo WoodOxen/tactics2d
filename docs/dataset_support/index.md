@@ -2,6 +2,46 @@
 
 This page visualizes sample traffic scenarios of every dataset that `Tactics2D` supports. If you want to propose new datasets to be supported by `Tactics2D`, please raise an [issue](https://github.com/WoodOxen/tactics2d/issues).
 
+## SWIFTraj
+
+Read a single recording from CSV or nested Parquet with the matching JSON, or
+supply a ZIP containing one Parquet member and its JSON. Use an assembled
+recording for split volumes. The reader loads the selected columns in memory.
+Obtain recordings separately, for example the [public highway sample](https://doi.org/10.5281/zenodo.18804177).
+Run the map command from the repository root with a new output path.
+
+```python
+from tactics2d.dataset_parser import SWIFTrajParser
+
+parser = SWIFTrajParser()
+bounds = parser.get_time_range("recording.zip")
+vehicles, actual = parser.parse_trajectory("recording.zip", time_range=(0, 10000))
+```
+
+```bash
+python -m tools.swiftraj.build_map recording.zip reference.json
+```
+
+```python
+reference = parser.parse_map("reference.json")
+```
+
+Keep the source ground axes in metres for both layers. Times are inclusive
+milliseconds rounded from frame index times the configured interval in seconds.
+Drop imputed points and skip null coordinates with a warning. At each segment
+start the velocity and heading are unknown and represented by zero. Use the
+first displacement for velocity, then apply a causal alpha-beta filter (0.65,
+0.25). Heading follows velocity above 0.5 m/s and otherwise holds its last value.
+Use `SWIFTrajParser(smooth=False)` to check measured positions near sudden events.
+
+For ZIPs with road annotations the builder checks the affine pixel-to-ground
+transform against all observed pairs (5 cm maximum error). Invalid geometry
+stops the build unless explicitly excluded with `--allow-partial`. Inspect
+`excluded` before use. Without annotations, the builder shows observed 2 m cells
+and a continuous example trace per eligible lane ID (at least five samples
+and 5 m displacement). These are reference layers only. No routing topology,
+drivable extent or lane boundaries are inferred from vehicle motion.
+
 ## HighD
 
 HighD is a dataset collected by Aachen University, German. This dataset "includes post-processed trajectories of 110 000 vehicles including cars and trucks extracted from drone video recordings at German highways around Cologne during 2017 and 2018. At six different locations, 60 recordings were made with an average length of 17 minutes (16.5 h in total) covering a road segment of about 420 m length. Each vehicle is visible for a median duration of 13.6 s."
