@@ -21,6 +21,28 @@ from .trajectory_parse_result import TrajectoryParseResult
 
 _VEHICLE = ["vehicle_id", "vehicle_class", "vehicle_length", "vehicle_width"]
 _SAMPLES = ["frame_index", "ground_x", "ground_y", "is_imputed"]
+# Map source labels to vehicle types with participant z-order (6) in renderers.
+# Unrecognized labels and "bus" (reserved for bus lanes at z-order 2) fall back to "vehicle".
+_VEHICLE_TYPES = {
+    "car": "car",
+    "sedan": "car",
+    "suv": "car",
+    "van": "car",
+    "pickup": "car",
+    "truck": "truck",
+    "semi": "truck",
+    "trailer": "truck",
+    "motorcycle": "motorcycle",
+    "vehicle": "vehicle",
+}
+
+
+def _vehicle_type(label) -> str:
+    if isinstance(label, str):
+        normalized = label.strip().lower()
+        if normalized in _VEHICLE_TYPES:
+            return _VEHICLE_TYPES[normalized]
+    return "vehicle"
 
 
 def _member(archive, suffix):
@@ -193,7 +215,7 @@ class SWIFTrajParser:
             for i in range(left, right):
                 trajectory.add_state(State(int(times[i]), *pos[i], heading[i], *vel[i]))
             participants[key] = Vehicle(
-                key, type_=kind, trajectory=trajectory, length=length, width=width
+                key, type_=_vehicle_type(kind), trajectory=trajectory, length=length, width=width
             )
             bounds.extend((trajectory.frames[0], trajectory.frames[-1]))
         if not bounds:

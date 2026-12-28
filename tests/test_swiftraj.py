@@ -19,7 +19,7 @@ pytestmark = pytest.mark.dataset_parser
 
 @pytest.fixture
 def recording(tmp_path):
-    def make(frames, x, *, y=None, imputed=None, dt=0.1, config=None):
+    def make(frames, x, *, y=None, imputed=None, dt=0.1, config=None, vehicle_class="Truck"):
         n = len(frames)
         if y is None:
             y = [0.0] * n
@@ -34,7 +34,7 @@ def recording(tmp_path):
         )
         df = pl.DataFrame(columns).with_columns(
             vehicle_id=pl.lit(7),
-            vehicle_class=pl.lit("Truck"),
+            vehicle_class=pl.lit(vehicle_class),
             vehicle_length=pl.lit(6.0),
             vehicle_width=pl.lit(2.0),
         )
@@ -332,5 +332,57 @@ def test_road_fill_does_not_hide_lane_or_workzone(recording, tmp_path, reverse):
             for color in ("black", "dark-gray", "yellow"):
                 rgb = tuple(bytes.fromhex(COLOR_PALETTE[color][1:]))
                 assert np.any(np.all(pixels == rgb, axis=-1)), color
+    finally:
+        plt.close(renderer.fig)
+
+
+@pytest.mark.parametrize(
+    "vehicle_class,expected_type",
+    [("Truck", "truck"), ("Car", "car"), ("Bus", "vehicle"), ("CustomClass", "vehicle")],
+)
+def test_participants_render_above_annotated_map(recording, tmp_path, vehicle_class, expected_type):
+    pytest.importorskip("pygame")
+    from matplotlib import pyplot as plt
+    from shapely.geometry import Point
+
+    from tactics2d.display.renderers.config import COLOR_PALETTE
+    from tactics2d.display.renderers.matplotlib.renderer import MatplotlibRenderer
+    from tactics2d.display.renderers.pygame.renderer import PygameRenderer
+    from tactics2d.display.sensor import BEVCamera
+
+    shapes = [
+        dict(
+            label=label,
+            shape_type="polygon",
+            points=[[10 - r, 20 - r], [10 + r, 20 - r], [10 + r, 20 + r], [10 - r, 20 + r]],
+        )
+        for label, r in [("road", 14), ("lane_23", 10), ("workzone", 6)]
+    ]
+    source = recording(
+        range(6),
+        [0, 1, 2, 1, 0, 1],
+        y=[0, 0, 0, 1, 1, 1],
+        config={"shapes": shapes},
+        vehicle_class=vehicle_class,
+    ).with_suffix(".zip")
+    map_path = tmp_path / "annotated.json"
+    map_path.write_text(json.dumps(build(source)))
+    parser = SWIFTrajParser()
+    participants, _ = parser.parse_trajectory(source)
+    assert participants[7].type_ == expected_type
+    result = parser.parse_map(map_path)
+    data, _, _ = BEVCamera(1, result).update(
+        0, participants, [7], position=Point(0, 0), heading=np.pi / 2
+    )
+    renderer = MatplotlibRenderer((160, 160), (-8, 8), (-8, 8), dpi=100, auto_scale=False)
+    try:
+        renderer.update(data)
+        renderer.fig.canvas.draw()
+        mpl = np.asarray(renderer.fig.canvas.buffer_rgba())[:, :, :3]
+        pygame = PygameRenderer((160, 160), 10, (8, 8, 8, 8))
+        pygame.render(data)
+        body_rgb = tuple(bytes.fromhex(COLOR_PALETTE["light-turquoise"][1:]))
+        for pixels in (mpl, pygame.get_observation()):
+            assert np.any(np.all(pixels == body_rgb, axis=-1))
     finally:
         plt.close(renderer.fig)
