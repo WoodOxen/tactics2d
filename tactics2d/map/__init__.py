@@ -2,3 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Map module."""
+
+from .draft import DraftMap
+from .element import Map
+
+__all__ = ["Map", "DraftMap"]

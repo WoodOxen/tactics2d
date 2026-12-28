@@ -5,7 +5,6 @@
 
 
 from pathlib import Path
-from typing import Tuple
 
 import numpy as np
 import orjson
@@ -16,6 +15,8 @@ from shapely.geometry import LineString, Polygon
 from tactics2d.map.element import Area, Lane, LaneRelationship, Map, RoadLine
 from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
+
+from .trajectory_parse_result import TrajectoryParseResult
 
 
 class Argoverse2Parser:
@@ -86,7 +87,7 @@ class Argoverse2Parser:
 
     _REVERSED_MARKINGS = {"solid_dashed": "dashed_solid", "dashed_solid": "solid_dashed"}
 
-    def parse_trajectory(self, file: str, folder: str) -> Tuple[dict, Tuple[int, int]]:
+    def parse_trajectory(self, file: str, folder: str) -> TrajectoryParseResult:
         """This function parses trajectories from a single Argoverse parquet file. Because the duration of the scenario has been well articulated, the parser will not provide an option to select time range within a single scenario. The states were collected at 10Hz.
 
         Args:
@@ -95,45 +96,46 @@ class Argoverse2Parser:
 
         Returns:
             participants (dict): A dictionary of participants. The keys are the ids of the participants. The values are the participants.
-            actual_stamp_range (Tuple[int, int]): The actual time range of the trajectory data. The first element is the start time. The second element is the end time. The unit of time stamp is millisecond (ms).
+            time_range: Inclusive bounds in milliseconds or (inf, -inf) for no observations.
         """
-        participants = dict()
-        actual_stamp_range = (np.inf, -np.inf)
+        columns = [
+            "track_id",
+            "object_type",
+            "timestep",
+            "position_x",
+            "position_y",
+            "heading",
+            "velocity_x",
+            "velocity_y",
+        ]
+        df = pd.read_parquet(Path(folder) / file, columns=columns, engine="fastparquet")
+        if df.empty:
+            return TrajectoryParseResult({})
 
-        file_path = Path(folder) / file
-        df = pd.read_parquet(file_path, engine="fastparquet")
-
-        for _, state_info in df.iterrows():
-            if state_info["track_id"] not in participants:
-                object_type = state_info["object_type"]
-                # Unseen categories degrade to Other instead of crashing the parse.
-                size = self._DEFAULT_SIZE.get(object_type, (None, None))
-                participants[state_info["track_id"]] = self._CLASS_MAPPING.get(object_type, Other)(
-                    id_=state_info["track_id"],
-                    type_=self._TYPE_MAPPING.get(object_type, object_type),
-                    trajectory=Trajectory(id_=state_info["track_id"], fps=10.0),
-                    length=size[0],
-                    width=size[1],
+        participants = {}
+        for row in df.itertuples(index=False):
+            if row.track_id not in participants:
+                kind = row.object_type
+                length, width = self._DEFAULT_SIZE.get(kind, (None, None))
+                participants[row.track_id] = self._CLASS_MAPPING.get(kind, Other)(
+                    id_=row.track_id,
+                    type_=self._TYPE_MAPPING.get(kind, kind),
+                    trajectory=Trajectory(id_=row.track_id, fps=10.0),
+                    length=length,
+                    width=width,
                 )
-
-            time_stamp = int(state_info["timestep"] * 100)
-            actual_stamp_range = (
-                min(actual_stamp_range[0], time_stamp),
-                max(actual_stamp_range[1], time_stamp),
+            participants[row.track_id].trajectory.add_state(
+                State(
+                    frame=int(row.timestep * 100),
+                    x=row.position_x,
+                    y=row.position_y,
+                    heading=row.heading,
+                    vx=row.velocity_x,
+                    vy=row.velocity_y,
+                )
             )
-
-            state = State(
-                frame=time_stamp,
-                x=state_info["position_x"],
-                y=state_info["position_y"],
-                heading=state_info["heading"],
-                vx=state_info["velocity_x"],
-                vy=state_info["velocity_y"],
-            )
-
-            participants[state_info["track_id"]].trajectory.add_state(state)
-
-        return participants, actual_stamp_range
+        steps = df["timestep"]
+        return TrajectoryParseResult(participants, (int(steps.min() * 100), int(steps.max() * 100)))
 
     @staticmethod
     def _boundary_geometries(segments) -> np.ndarray:

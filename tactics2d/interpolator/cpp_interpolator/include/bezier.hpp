@@ -27,6 +27,10 @@ class Bezier {
     ///                               or n_interpolation < 2.
     static std::vector<std::array<double, 2>> get_curve(
         const std::vector<std::array<double, 2>>& control_points, int n_interpolation);
+
+    static std::vector<std::vector<std::array<double, 2>>> get_curves(
+        const std::vector<std::vector<std::array<double, 2>>>& control_points,
+        int n_interpolation);
 };
 
 #endif  // BEZIER_HPP

@@ -285,11 +285,15 @@ class LimSimBehaviorModel(BehaviorModelBase):
     def _filter_lane_matched_states(
         self, states: Dict[object, AgentDecisionState], map_: Optional[Map]
     ) -> Dict[object, AgentDecisionState]:
-        """Keep map-based planning on lane-matched vehicles only."""
+        """Keep matched vehicles and those stopped by a lane restriction."""
 
         if map_ is None:
             return states
-        return {agent_id: state for agent_id, state in states.items() if state.lane_id is not None}
+        return {
+            agent_id: state
+            for agent_id, state in states.items()
+            if state.lane_id is not None or state.routing_participant is not None
+        }
 
     def _predict_obstacle_trajectories(
         self, map_, frame, states, last_planned, *, background=False

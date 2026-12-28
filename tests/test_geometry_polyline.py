@@ -16,24 +16,66 @@ from shapely.geometry import (
 
 from tactics2d.geometry.polyline import (
     _intersection_points,
+    chaikin,
     concatenate,
     curvature_stats,
     cut,
+    cut_at_fraction,
     end_pose,
+    endpoint_heading,
+    endpoint_pairing_distances,
     find_intersection_point,
+    first_self_intersection_fraction,
     has_self_intersection,
     heading_at_arc_length,
     left_normals,
+    left_normals_batch,
     offset,
     point_at_arc_length,
     project_arc_length,
+    remove_repeated_vertices,
     resample,
+    segment_lengths_and_curvatures,
     signed_distance_to_polyline,
     smooth_joint,
 )
 
 STRAIGHT = np.array([[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]])
 ELBOW = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]])
+
+
+def test_endpoint_pairings_measure_both_ends_and_preserve_ties():
+    start, end = (3, 4), (10, 0)
+    assert endpoint_pairing_distances(STRAIGHT, start, end) == pytest.approx((5, 10 + np.sqrt(65)))
+    assert endpoint_pairing_distances(STRAIGHT[::-1], start, end) == pytest.approx(
+        (10 + np.sqrt(65), 5)
+    )
+    assert endpoint_pairing_distances(STRAIGHT, (5, 0), (5, 0)) == (10, 10)
+    reversed_uint = STRAIGHT[::-1].astype(np.uint8)
+    assert endpoint_pairing_distances(reversed_uint, reversed_uint[-1], reversed_uint[0]) == (20, 0)
+
+
+def test_repeated_vertices_use_original_segments_and_return_a_copy():
+    points = np.column_stack(([0, 1e-7, 1.75e-7, 2.5e-7, 4e-7, 4e-7], np.zeros(6)))
+    result = remove_repeated_vertices(points)
+    np.testing.assert_array_equal(result, points[[0, 4]])
+    assert not np.shares_memory(points, result)
+    np.testing.assert_array_equal(remove_repeated_vertices(points[:1]), points[:1])
+
+
+def test_segment_lengths_and_signed_vertex_curvatures():
+    # Unequal segments, both turn directions, a repeated point, and the length floor.
+    points = [[0, 0], [2, 0], [2, 4], [2, 4], [2, 4 - 1e-10]]
+    lengths, curvature = segment_lengths_and_curvatures(points)
+    np.testing.assert_allclose(lengths, [2, 4, 0, 1e-10], atol=1e-16)
+    np.testing.assert_allclose(curvature, [np.pi / 6, -np.pi / 4, -np.pi / 2e-9])
+    lengths, curvature = segment_lengths_and_curvatures(points[:2])
+    np.testing.assert_array_equal(lengths, [2])
+    assert curvature.size == 0
+    unsigned = np.array([[2, 3], [2, 1], [1, 1]], dtype=np.uint8)
+    lengths, curvature = segment_lengths_and_curvatures(unsigned)
+    np.testing.assert_array_equal(lengths, [2, 1])
+    np.testing.assert_allclose(curvature, [-np.pi / 3])
 
 
 @pytest.mark.math
@@ -45,10 +87,28 @@ def test_offset_rejects_malformed_polylines(bad):
 
 
 @pytest.mark.math
-def test_left_normals_follow_travel_direction():
+def test_normals_and_pointwise_offsets_share_polyline_geometry():
+    """Scalar and pointwise offsets use the same unit left normals."""
     np.testing.assert_allclose(left_normals(STRAIGHT), [[0.0, 1.0]] * 3)
     assert left_normals(np.empty((0, 2))).shape == (0, 2)
     np.testing.assert_allclose(left_normals(np.array([[1.0, 2.0]])), [[0.0, 0.0]])
+    np.testing.assert_allclose(
+        offset(STRAIGHT, np.array([0.0, 1.0, 2.0])), [[0.0, 0.0], [5.0, 1.0], [10.0, 2.0]]
+    )
+    with pytest.raises(ValueError, match="pointwise offset must have shape"):
+        offset(STRAIGHT, np.ones(2))
+
+
+@pytest.mark.math
+def test_batch_normals_preserve_polyline_axes_and_inputs():
+    points = np.stack((ELBOW, ELBOW[::-1], STRAIGHT[[0, 0, 1]])).astype(np.int32)
+    original = points.copy()
+    expected = np.stack([left_normals(line) for line in points])
+    np.testing.assert_array_equal(left_normals_batch(points), expected)
+    np.testing.assert_array_equal(points, original)
+    assert left_normals_batch(points[:, :0]).shape == (3, 0, 2)
+    with pytest.raises(ValueError):
+        left_normals(points)
 
 
 @pytest.mark.math
@@ -96,6 +156,20 @@ def test_has_self_intersection_detects_a_bowtie():
 
     assert has_self_intersection(bowtie) is True
     assert has_self_intersection(ELBOW) is False
+
+
+@pytest.mark.math
+def test_endpoint_smoothing_and_fractional_cut_preserve_polyline_ends():
+    """Endpoint utilities retain ends and report the first crossing station."""
+    smoothed = chaikin(ELBOW, iterations=2)
+    np.testing.assert_allclose(smoothed[[0, -1]], ELBOW[[0, -1]])
+    assert endpoint_heading(ELBOW) == pytest.approx(0.0)
+    assert endpoint_heading(ELBOW, at_end=True) == pytest.approx(np.pi / 2)
+
+    cut_points = cut_at_fraction(STRAIGHT, 0.25)
+    np.testing.assert_allclose(cut_points[-1], [2.5, 0.0])
+    crossing = np.array([[0.0, 0.0], [2.0, 2.0], [4.0, 0.0], [0.0, 2.0], [4.0, 2.0]])
+    assert first_self_intersection_fraction(crossing) is not None
 
 
 @pytest.mark.math

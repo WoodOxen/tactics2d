@@ -188,6 +188,7 @@ def test_smart_closed_loop_commits_through_the_last_partial_interval():
 
 @pytest.mark.integration
 @pytest.mark.slow
+@pytest.mark.private_data
 def test_smart_rollout_runs(womd_behavior_scene):
     """The released SMART integration completes a CPU rollout on WOMD data."""
     required = ["smart_waymo_ep0.pt", "motion_codebook.pkl", "map_codebook.pkl"]

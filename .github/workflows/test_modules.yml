@@ -2,12 +2,16 @@ name: Test Modules
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
-# Supersede older commits on the same PR. Keep manual runs independent.
+# Unrelated labels must neither cancel a matrix nor replace its required check.
 concurrency:
-  group: test-modules-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  group: >-
+    test-modules-${{ github.event_name }}-${{
+      github.event.action == 'labeled' && (github.event.label.name != 'safe to test' ||
+      github.event.pull_request.head.repo.full_name == github.repository) && github.run_id ||
+      github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 permissions:
@@ -16,6 +20,10 @@ permissions:
 
 jobs:
   authorize-test-modules:
+    if: >-
+      github.event.action != 'labeled' ||
+      (github.event.label.name == 'safe to test' &&
+       github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ubuntu-latest
     outputs:
       suite: ${{ steps.check.outputs.suite }}
@@ -33,7 +41,11 @@ jobs:
             const { owner, repo } = context.repo;
             const pr = context.payload.pull_request;
             if (pr.head.repo?.full_name !== `${owner}/${repo}`) {
-              core.setFailed('Tests require a branch in this repository.');
+              if (context.payload.action !== 'labeled' || context.payload.label.name !== 'safe to test') {
+                return core.setFailed('Review this revision and apply the safe to test label.');
+              }
+              // Never run the credentialed matrix in the fork's workflow context.
+              core.setOutput('suite', 'fork');
               return;
             }
 
@@ -165,13 +177,57 @@ jobs:
 
   test-modules-summary:
     # Only the pull_request check should satisfy branch protection.
-    name: Test Modules (${{ github.event_name }})
+    name: >-
+      ${{ needs.authorize-test-modules.result == 'skipped' && 'Unrelated label' ||
+      format('Test Modules ({0})', github.event_name) }}
     needs: [authorize-test-modules, test-modules]
-    if: always()
+    if: always() && needs.authorize-test-modules.result != 'skipped'
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      actions: read
     steps:
+      - name: Require the isolated test result for this fork and label event
+        if: needs.authorize-test-modules.outputs.suite == 'fork'
+        timeout-minutes: 60
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          retries: 3
+          script: |
+            const { pull_request: pr, sender } = context.payload;
+            const title = `Fork #${pr.number} ${pr.head.sha} ${pr.updated_at} safe to test`;
+            const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+            let run;
+            for (let attempt = 0; attempt < 12 && !run; attempt++) {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                ...context.repo, workflow_id: 'test_fork.yml', event: 'pull_request_target',
+                actor: sender.login, per_page: 100,
+              });
+              run = data.workflow_runs.find(item => item.display_title === title);
+              if (!run) await sleep(10000);
+            }
+            if (!run) {
+              return core.setFailed('No matching fork run. Check the pull_request_target policy.');
+            }
+            core.info(`Isolated tests: ${run.html_url}`);
+            while (run.status !== 'completed') {
+              await sleep(30000);
+              run = (await github.rest.actions.getWorkflowRun({
+                ...context.repo, run_id: run.id,
+              })).data;
+            }
+            if (run.conclusion !== 'success') {
+              return core.setFailed(`Isolated tests: ${run.conclusion}`);
+            }
+            // A workflow with only skipped jobs can also report success.
+            const { data } = await github.rest.actions.listJobsForWorkflowRun({
+              ...context.repo, run_id: run.id,
+            });
+            if (!data.jobs.some(job => job.name === 'test-reviewed-fork' && job.conclusion === 'success')) {
+              core.setFailed('The isolated test job did not pass.');
+            }
+
       - name: Require an authorized, successful test matrix
+        if: needs.authorize-test-modules.outputs.suite != 'fork'
         env:
           AUTHORIZATION: ${{ needs.authorize-test-modules.result }}
           MATRIX_RESULT: ${{ needs.test-modules.result }}

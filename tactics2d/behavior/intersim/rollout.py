@@ -4,6 +4,7 @@
 """Receding-horizon closed-loop replay for the InterSim behavior model."""
 
 import math
+from copy import copy
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -12,7 +13,7 @@ import numpy as np
 from tactics2d.geometry import spatial
 from tactics2d.map.element import Map
 from tactics2d.participant.trajectory import State, Trajectory
-from tactics2d.routing.graph_builder import augment_lane_successors
+from tactics2d.routing.graph_builder import geometric_successor_links
 
 from ..joint_replay import JointReplayState
 from ..results import BehaviorRolloutResult
@@ -241,6 +242,26 @@ def _wrap_at(
     return wrapper
 
 
+def _augmented_map(map_: Map, respect_lane_access: bool) -> Map:
+    """Add gap links to local lane copies without changing the caller's topology."""
+
+    augmented = copy(map_)
+    augmented.lanes = map_.lanes.copy()
+    for source_id, target_id in geometric_successor_links(map_):
+        source = map_.lanes[source_id]
+        if respect_lane_access and (
+            source.successors
+            or target_id in source.left_neighbors
+            or target_id in source.right_neighbors
+        ):
+            continue
+        if augmented.lanes[source_id] is source:
+            augmented.lanes[source_id] = copy(source)
+            augmented.lanes[source_id].successors = source.successors.copy()
+        augmented.lanes[source_id].successors.add(target_id)
+    return augmented
+
+
 class InterSimRolloutRunner:
     """Replay a scenario closed-loop around one ego.
 
@@ -319,7 +340,7 @@ class InterSimRolloutRunner:
             for agent_id, participant in participants.items()
         }
         if self.config.augment_lane_graph and map_ is not None:
-            augment_lane_successors(map_)
+            map_ = _augmented_map(map_, self.config.respect_lane_access)
         steps = self.config.scenario_steps
         warmup = self.config.planning_warmup_steps
         interval = self.config.planning_interval

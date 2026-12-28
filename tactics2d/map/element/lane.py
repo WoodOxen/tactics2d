@@ -86,6 +86,8 @@ class Lane:
     )
 
     _speed_units = ["km/h", "mi/h", "m/s", "mph"]
+    # A lane may belong to multiple maps. They check this token before refreshing their indexes.
+    _centerline_revision = object()
 
     def __init__(
         self,
@@ -244,6 +246,9 @@ class Lane:
             del self.custom_tags["centerline"]
         self._explicit_centerline = centerline
         self._centerline_cache.clear()
+        # During construction the outline has not been assigned yet.
+        if hasattr(self, "geometry") and self.geometry is None:
+            Lane._centerline_revision = object()
 
     def centerline(self, sample_spacing_m: Optional[float] = 10.0) -> Optional[LineString]:
         """Return the travel-oriented centerline, or None without usable geometry.

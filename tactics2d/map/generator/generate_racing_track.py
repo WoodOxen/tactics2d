@@ -48,7 +48,7 @@ class RacingTrackGenerator:
         self._bezier_order = bezier_order
         self._bezier_interpolation = bezier_interpolation
 
-    def _get_checkpoints(self) -> Tuple[List[np.ndarray], List[np.ndarray], bool]:
+    def _sample_checkpoints(self) -> Tuple[List[np.ndarray], List[np.ndarray], bool]:
         n_checkpoint = np.random.randint(*self._n_checkpoint)
         noise = np.random.uniform(0, 2 * np.pi / n_checkpoint, n_checkpoint)
         alpha = 2 * np.pi * np.arange(n_checkpoint) / n_checkpoint + noise
@@ -106,7 +106,7 @@ class RacingTrackGenerator:
 
         return checkpoints, control_points, success
 
-    def _get_start_point(
+    def _sample_start_point(
         self, n_checkpoint: int, control_points: List[np.ndarray]
     ) -> Tuple[Point, int]:
         # get the lengths of the straight track
@@ -129,7 +129,7 @@ class RacingTrackGenerator:
 
         return start_point, start_id
 
-    def _get_center_line(
+    def _build_centerline(
         self,
         start_point: Point,
         start_id: int,
@@ -147,18 +147,18 @@ class RacingTrackGenerator:
                         control_points[start_id - i - 1][0],
                     ]
                 ),
-                self._bezier_interpolation,
-                self._bezier_order,
+                order=self._bezier_order,
+                n_interpolation=self._bezier_interpolation,
             )
             points.extend(new_points)
 
         # create the new map by the centerline
-        center_line = LineString([start_point] + points + [start_point])
+        centerline = LineString([start_point] + points + [start_point])
 
-        return center_line
+        return centerline
 
-    def _get_tiles(self, n_tile: int, center_line: LineString) -> Dict[str, Lane]:
-        center_points = [center_line.interpolate(self._tile_length * i) for i in range(n_tile)]
+    def _build_tiles(self, n_tile: int, centerline: LineString) -> Dict[str, Lane]:
+        center_points = [centerline.interpolate(self._tile_length * i) for i in range(n_tile)]
 
         # generate tracks with the same length
         left_points = []
@@ -208,21 +208,21 @@ class RacingTrackGenerator:
         # generate the checkpoints
         success = False
         while not success:
-            checkpoints, control_points, success = self._get_checkpoints()
+            checkpoints, control_points, success = self._sample_checkpoints()
 
         n_checkpoints = checkpoints.shape[1]
         logging.info(f"Start generating a track with {n_checkpoints} checkpoints.")
 
-        start_point, start_id = self._get_start_point(n_checkpoints, control_points)
+        start_point, start_id = self._sample_start_point(n_checkpoints, control_points)
         map_.customs["start_state"] = State(frame=0, x=start_point.x, y=start_point.y, vx=0, vy=0)
 
         # generate center line
-        center_line = self._get_center_line(start_point, start_id, checkpoints, control_points)
+        centerline = self._build_centerline(start_point, start_id, checkpoints, control_points)
 
         # generate tiles
-        distance = center_line.length
+        distance = centerline.length
         n_tile = int(np.ceil(distance / self._tile_length))
-        map_.lanes = self._get_tiles(n_tile, center_line)
+        map_.lanes = self._build_tiles(n_tile, centerline)
 
         map_.roadlines = {
             "start_line": RoadLine(
@@ -238,7 +238,7 @@ class RacingTrackGenerator:
                 type_="solid",
                 color=(0, 255, 0),
             ),
-            "center_line": RoadLine(id_="2", geometry=center_line),
+            "centerline": RoadLine(id_="2", geometry=centerline),
         }
 
         logging.info(f"The track is {int(distance)}m long and has {n_tile} tiles.")

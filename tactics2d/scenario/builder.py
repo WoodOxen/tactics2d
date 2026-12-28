@@ -7,15 +7,22 @@ import csv
 import json
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import copy, deepcopy
 from fractions import Fraction
+from math import isclose
 from pathlib import Path
+from threading import Lock
 
-from .map_extraction import MapFilter
-from .map_index import MapIndex
-from .sampling import _integer, grid, milliseconds, resample
+from tactics2d.map.extraction import MapFilter, MapIndex
+from tactics2d.map.extraction.selection import check_region
+from tactics2d.participant.element import Obstacle
+from tactics2d.participant.trajectory import frame_grid
+from tactics2d.participant.trajectory.sampling import integer
+
+from .sampling import milliseconds, resample
 from .scenario import Scenario, checked_ids
-from .selection import ParticipantFilter, check_id, check_region
+from .selection import ParticipantFilter, check_id
 
 
 class ScenarioBuilder:
@@ -45,17 +52,32 @@ class ScenarioBuilder:
             if frames:
                 if any(p.trajectory.get_state(t).frame != t for t in frames):
                     raise ValueError(f"Inconsistent state timestamps for {key!r}")
-                ranges.append((frames[0], frames[-1]))
+                if isinstance(p, Obstacle) and p.static_time_range is not None:
+                    ranges.append(p.static_time_range)
+                else:
+                    ranges.append((frames[0], frames[-1]))
         if not ranges:
             raise ValueError("No source observations")
         if time_range is None:
             time_range = min(a for a, _ in ranges), max(b for _, b in ranges)
-        self.start, self.last = (_integer(x, "time_range") for x in time_range)
+        self.start, self.last = (integer(x, "time_range") for x in time_range)
         if self.last < self.start:
             raise ValueError("Inverted source time range")
 
     def _for_batch(self, options):
-        if self.map_ is None or options.get("region") is None:
+        # **options is private to the batch. Consume fixed iterators before spawning workers.
+        if "target_ids" in options:
+            options["target_ids"] = checked_ids(options["target_ids"], self.participants)
+        if options.get("groups") is not None:
+            options["groups"] = {
+                name: checked_ids(ids, self.participants) for name, ids in options["groups"].items()
+            }
+        selector = options.get("map_filter")
+        if (
+            self.map_ is None
+            or options.get("region") is None
+            or (selector is not None and type(selector) is not MapFilter)
+        ):
             return self
         batch = copy(self)
         batch._map_index = MapIndex(self.map_)
@@ -116,49 +138,82 @@ class ScenarioBuilder:
         target_selector=None,
     ):
         # Public build validates immediately. Export validates once when saving.
-        start = _integer(start_time_ms, "start_time_ms")
+        start = integer(start_time_ms, "start_time_ms")
         stop = start + milliseconds(duration_s)
-        frames = grid(start, stop, fps)
+        frames = frame_grid(start, stop, fps)
+        # Preserve the validated rate when a fractional or NumPy input becomes a float.
+        fps = 1000 * len(frames) / (stop - start)
         if start < self.start or frames[-1] > self.last:
             raise ValueError(f"Window [{start}, {stop}) exceeds the available source grid")
-        if max_gap_ms is not None and _integer(max_gap_ms, "max_gap_ms") < 0:
+        if max_gap_ms is not None and integer(max_gap_ms, "max_gap_ms") < 0:
             raise ValueError("max_gap_ms cannot be negative")
         source_stop = min(stop, self.last + 1)
-        actors = {}
-        provenance = {}
-        for pid, p in self.participants.items():
-            local, interpolated = resample(p, frames, source_stop, fps, max_gap_ms)
-            if local is not None:
-                actors[pid] = local
-                if interpolated:
-                    provenance[pid] = interpolated
-        if target_selector is not None:
-            if target_ids:
-                raise ValueError("Choose target_ids or target_selector")
-            target_ids = target_selector(actors)
-        targets = checked_ids(target_ids, actors)
-        groups = {name: checked_ids(ids, actors) for name, ids in (groups or {}).items()}
+        targets = checked_ids(target_ids, self.participants)
+        groups = {name: checked_ids(ids, self.participants) for name, ids in (groups or {}).items()}
         required = set(targets)
         if ego_id is not None:
             check_id(ego_id)
             required.add(ego_id)
         for ids in groups.values():
             required.update(ids)
+
+        # User callbacks must see isolated, complete window-local actors.
+        policy = participant_filter or ParticipantFilter()
+        prefilter = (
+            type(policy) is ParticipantFilter
+            and not callable(region)
+            and target_selector is None
+            and policy.custom_filter is None
+        )
+        if prefilter:
+            protected = required.union(policy.include_ids)
+            excluded = set(policy.exclude_ids)
+        defer_copy = prefilter and (
+            region is not None
+            or policy.max_count is not None
+            or policy.min_duration_s > 0
+            or policy.selection_mode == "at_frame"
+        )
+        actors = {}
+        provenance = {}
+        for pid, p in self.participants.items():
+            if (
+                prefilter
+                and pid not in protected
+                and (pid in excluded or not policy.matches_type(p))
+            ):
+                continue
+            local, interpolated = resample(
+                p, frames, source_stop, fps, max_gap_ms, defer_copy=defer_copy
+            )
+            if local is not None:
+                actors[pid] = local
+                if interpolated:
+                    provenance[pid] = interpolated
+        if target_selector is not None:
+            if targets:
+                raise ValueError("Choose target_ids or target_selector")
+            targets = checked_ids(target_selector(actors), actors)
+            required.update(targets)
         if missing := required.difference(actors):
             raise ValueError(f"Required participants missing in window: {missing}")
         if callable(region):
             region = region(actors)
         if region is not None:
             check_region(region)
-        selected = (participant_filter or ParticipantFilter()).select(actors, region, required, fps)
+        selected = policy.select(actors, region, required, fps)
         if not selected:
             raise ValueError(f"No participants in window [{start}, {stop})")
+        if defer_copy:
+            selected = deepcopy(selected)
         map_, external = None, {}
         if self.map_ is not None:
             selector = map_filter or MapFilter()
             interval = (start, source_stop)
-            if self._map_index is not None and type(selector) is MapFilter:
-                map_, external = selector._extract(self.map_, region, interval, self._map_index)
+            if self._map_index is not None:
+                map_, external = selector.extract(
+                    self.map_, region, interval, index=self._map_index
+                )
             else:
                 map_, external = selector.extract(self.map_, region, interval)
         return Scenario(
@@ -166,7 +221,7 @@ class ScenarioBuilder:
             participants=selected,
             map_=map_,
             time_range=(start, stop),
-            fps=float(fps),
+            fps=fps,
             ego_id=ego_id,
             target_ids=targets,
             groups=groups,
@@ -180,10 +235,10 @@ class ScenarioBuilder:
         step = width if stride_s is None else milliseconds(stride_s)
         if step < width:
             raise ValueError("Overlapping windows are forbidden: stride_s must be >= duration_s")
-        start = self.start if start_time_ms is None else _integer(start_time_ms, "start_time_ms")
+        start = self.start if start_time_ms is None else integer(start_time_ms, "start_time_ms")
         if start < self.start:
             raise ValueError("Start precedes recording")
-        offset = grid(0, width, fps)[-1]
+        offset = frame_grid(0, width, fps)[-1]
         return range(start, self.last - offset + 1, step)
 
     def windows(self, *, duration_s, fps, stride_s=None, start_time_ms=None, **options):
@@ -213,7 +268,7 @@ class ScenarioBuilder:
         starts = self._starts(duration_s, fps, stride_s, start_time_ms)
         if not starts:
             raise ValueError("No complete windows")
-        if format not in {"tactics", "pt"} or _integer(workers, "workers") <= 0:
+        if format not in {"tactics", "pt"} or integer(workers, "workers") <= 0:
             raise ValueError("Expected format tactics or pt and a positive worker count")
         root = Path(output_dir)
         root.mkdir(parents=True, exist_ok=True)
@@ -281,7 +336,7 @@ class ScenarioBuilder:
         """
         if "data_processing" not in config:
             fps = config["sample_rate_hz"]
-            steps = [_integer(config[k], k) for k in ("history_steps", "future_steps")]
+            steps = [integer(config[k], k) for k in ("history_steps", "future_steps")]
             if min(steps) < 0 or fps <= 0:
                 raise ValueError("Expected non-negative step counts and a positive sample rate")
             width = sum(steps) * 1000 / Fraction(str(fps))
@@ -290,13 +345,31 @@ class ScenarioBuilder:
             return self.export(output_dir, duration_s=int(width) / 1000, fps=fps, **options)
         settings = config["data_processing"]
         fps = settings["target_FPS"]
-        if "target_frame_length" in settings and settings["target_frame_length"] * fps != 1000:
+        if "target_frame_length" in settings and not isclose(
+            settings["target_frame_length"] * fps, 1000, rel_tol=1e-12
+        ):
             raise ValueError("target_frame_length disagrees with target_FPS")
-        width = _integer(settings["scenario_time_length"], "scenario_time_length")
-        stride = _integer(settings.get("stride_ms", width), "stride_ms")
+        width = integer(settings["scenario_time_length"], "scenario_time_length")
+        stride = integer(settings.get("stride_ms", width), "stride_ms")
         return self.export(
             output_dir, duration_s=width / 1000, fps=fps, stride_s=stride / 1000, **options
         )
+
+
+_CSV_LIMIT_LOCK = Lock()
+
+
+@contextmanager
+def _manifest_reader(path):
+    """Allow a diagnostics field as large as its file, restoring the process CSV limit."""
+    path = Path(path)
+    with path.open(encoding="utf-8", newline="") as stream, _CSV_LIMIT_LOCK:
+        previous = csv.field_size_limit()
+        try:
+            csv.field_size_limit(max(previous, path.stat().st_size))
+            yield csv.DictReader(stream)
+        finally:
+            csv.field_size_limit(previous)
 
 
 def validate_manifests(*paths):
@@ -310,8 +383,7 @@ def validate_manifests(*paths):
         raise ValueError("Provide at least one manifest")
     intervals = defaultdict(list)
     for path in paths:
-        with Path(path).open(encoding="utf-8", newline="") as stream:
-            reader = csv.DictReader(stream)
+        with _manifest_reader(path) as reader:
             required = {"recording_id", "start_ms", "stop_ms_exclusive"}
             if not required.issubset(reader.fieldnames or ()):
                 raise ValueError(f"Missing interval columns in {path}")

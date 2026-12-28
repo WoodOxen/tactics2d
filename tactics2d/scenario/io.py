@@ -26,10 +26,10 @@ from tactics2d.map.element import (
     RegulatoryMember,
     RoadLine,
 )
+from tactics2d.map.extraction.selection import ELEMENTS
+from tactics2d.map.extraction.topology import RELATIONS
 from tactics2d.participant.element import Cyclist, Obstacle, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
-
-from .map_extraction import ELEMENTS, RELATIONS
 
 _ACTORS = {cls.__name__: cls for cls in (Vehicle, Other, Cyclist, Pedestrian, Obstacle)}
 _FEATURES = {
@@ -53,18 +53,31 @@ _STATE_FIELDS = (
 )
 
 
+def _check_array_dtype(dtype):
+    if dtype.kind not in "biufU" or (dtype.kind == "f" and dtype.itemsize > 8):
+        raise ValueError(f"Unsupported array dtype: {dtype}")
+
+
 def _encode(x):
     if isinstance(x, np.generic):
-        return _encode(x.item())
+        scalar = x.item()
+        if isinstance(scalar, np.generic):
+            raise ValueError(f"Unsupported scalar dtype: {x.dtype}")
+        return _encode(scalar)
     if isinstance(x, np.ndarray):
-        if x.dtype.kind not in "biufU":
-            raise ValueError(f"Unsupported array dtype: {x.dtype}")
+        _check_array_dtype(x.dtype)
         return {"array": _encode(x.tolist()), "dtype": str(x.dtype), "shape": list(x.shape)}
     if isinstance(x, BaseGeometry):
         return {"wkb": x.wkb_hex, "ring": isinstance(x, LinearRing)}
     if isinstance(x, dict):
         # JSON object keys would collapse e.g. 1 and "1".
-        return {"pairs": [[_encode(k), _encode(v)] for k, v in x.items()]}
+        pairs = []
+        for key, value in x.items():
+            try:
+                pairs.append([_encode(key), _encode(value)])
+            except (TypeError, ValueError) as error:
+                raise type(error)(f"Invalid scenario field {key!r}: {error}") from error
+        return {"pairs": pairs}
     if isinstance(x, list):
         return [_encode(v) for v in x]
     if isinstance(x, tuple):
@@ -78,6 +91,8 @@ def _encode(x):
             if x.left_side is not None and x.right_side is not None:
                 attrs.pop("geometry")
         return {"feature": type(x).__name__, "attributes": _encode(attrs)}
+    if type(x) is float and not isfinite(x):
+        raise ValueError(f"Expected a finite value, got {x}")
     if x is None or type(x) in (int, str, float, bool):
         return x
     raise TypeError(f"Unsupported scenario value: {type(x).__name__}")
@@ -87,6 +102,8 @@ def _decode(x):
     if isinstance(x, list):
         return [_decode(v) for v in x]
     if not isinstance(x, dict):
+        if type(x) is float and not isfinite(x):
+            raise ValueError(f"Expected a finite scenario value, got {x}")
         return x
     if "pairs" in x:
         result = {_decode(k): _decode(v) for k, v in x["pairs"]}
@@ -99,9 +116,11 @@ def _decode(x):
         return {_decode(v) for v in x["set"]}
     if "array" in x:
         dtype = np.dtype(x["dtype"])
-        if dtype.kind not in "biufUS":
-            raise ValueError("Unsupported array dtype")
+        if dtype.kind != "S":  # Byte strings were accepted by the v1 reader.
+            _check_array_dtype(dtype)
         array = np.asarray(_decode(x["array"]), dtype=dtype)
+        if dtype.kind == "f" and not np.isfinite(array).all():
+            raise ValueError(f"Expected finite array values representable as {dtype}")
         # Older records omitted the dimensions trailing an empty axis.
         shape = x.get("shape")
         if shape is None:

@@ -11,6 +11,7 @@ from shapely.geometry import LineString, Point
 
 from tactics2d.geometry import spatial
 from tactics2d.map.element import Map
+from tactics2d.map.query import SemanticMapQuery
 
 # Adapted from InterSim (github.com/Tsinghua-MARS-Lab/InterSim), MIT,
 # Copyright (c) 2022 Tsinghua MARS Lab.
@@ -69,18 +70,30 @@ class ArcPath:
 
 
 def lane_chain_points(
-    map_: Map, lane_id: object, lookahead: float, goal: Optional[np.ndarray] = None
+    map_: Map,
+    lane_id: object,
+    lookahead: float,
+    goal: Optional[np.ndarray] = None,
+    *,
+    participant: Optional[str] = None,
+    route_lane_ids=(),
 ) -> Optional[np.ndarray]:
     """Concatenate a lane centerline with its successors along the map.
 
     Successors are followed until the chain covers ``lookahead`` meters or no
-    successor remains; with ``goal`` given, the successor aiming at it wins.
+    successor remains. Route hints can select a passable successor before
+    ``goal`` is used to choose a continuation.
 
     Returns:
         A ``(M, 2)`` polyline oriented in the driving direction, or ``None``
         when the starting lane has no usable centerline.
     """
 
+    query = SemanticMapQuery(map_)
+    if not query.can_pass(lane_id, participant):
+        return None
+    if route_lane_ids:
+        route_lane_ids = query.get_passable_route(lane_id, route_lane_ids, participant)
     seen = {lane_id}
     segments = []
     length = 0.0
@@ -97,17 +110,17 @@ def lane_chain_points(
         segments.append(pts)
         if length >= lookahead:
             break
-        successors = sorted(
-            (
-                next_id
-                for next_id in lane.successors
-                if next_id not in seen and next_id in map_.lanes
-            ),
-            key=str,
-        )
-        if not successors:
-            break
-        current = _best_continuation(segments[-1][-1], successors, map_, goal)
+        continuation = None
+        if len(segments) < len(route_lane_ids):
+            hint = route_lane_ids[len(segments)]
+            continuation = _best_continuation(pts[-1], [hint], map_, goal)
+        if continuation is None:
+            route_lane_ids = ()
+            successors = query.get_passable_successors(current, participant) - seen
+            if not successors:
+                break
+            continuation = _best_continuation(pts[-1], sorted(successors, key=str), map_, goal)
+        current = continuation
         if current is None:
             # Nothing continues from where this lane ends, so the chain stops.
             # Chaining anyway turns the route back up the road it came down.
@@ -189,6 +202,8 @@ def match_lane(
     heading: float,
     radius: float,
     heading_tolerance_deg: float,
+    *,
+    candidate_lane_ids=None,
 ) -> Optional[Tuple[object, float]]:
     """Match a pose to a map lane.
 
@@ -201,7 +216,9 @@ def match_lane(
         (the caller should fall back to constant velocity).
     """
 
-    return map_.find_lane_at_pose(x, y, heading, radius, heading_tolerance_deg)
+    return map_.find_lane_at_pose(
+        x, y, heading, radius, heading_tolerance_deg, candidate_lane_ids=candidate_lane_ids
+    )
 
 
 def polyline_nearest_s(points: np.ndarray, point: np.ndarray) -> Tuple[float, np.ndarray]:
@@ -307,6 +324,23 @@ def arcs_from_speeds(speeds: np.ndarray, dt: float) -> np.ndarray:
     speeds = np.asarray(speeds, dtype=float)
     increments = speeds[:-1] * dt
     return np.concatenate([[0.0], np.cumsum(increments)])
+
+
+def limit_approach_speeds(
+    speeds: np.ndarray, distance: float, dt: float, max_decel: float
+) -> np.ndarray:
+    """Limit cruise speeds in m/s to stop within the remaining distance in metres."""
+
+    if distance <= 0:
+        return np.zeros_like(speeds)
+    decel = min(max_decel, max(_A_SLOWDOWN, speeds[0] ** 2 / (2 * distance)))
+    limited = np.empty_like(speeds)
+    for index, speed in enumerate(speeds):
+        # A discrete step must never cross the stop position, even when the
+        # initial speed requires more braking distance than is available.
+        limited[index] = min(speed, math.sqrt(2 * decel * distance), distance / dt)
+        distance = max(0.0, distance - limited[index] * dt)
+    return limited
 
 
 def cruise_with_corner_caps(

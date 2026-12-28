@@ -40,6 +40,13 @@ instruction files should point here instead of duplicating these rules.
 - Format Python and notebooks with Black at a line length of 100 and sort imports with
   isort's Black profile. Let `pyproject.toml` and `.pre-commit-config.yaml` define the
   executable formatting and lint rules.
+- Use explicit relative imports between modules that belong to the same package responsibility.
+  For example, modules below `tactics2d.map.generator.road_segment` import one another with
+  `from .` or `from ..`. When an import crosses into another Tactics2D package responsibility,
+  use an absolute path beginning with `tactics2d`, such as `tactics2d.geometry`,
+  `tactics2d.interpolator`, or `tactics2d.map.element`. Tests, examples, and external callers
+  always use absolute `tactics2d...` imports. Compiled extension modules use the module name
+  declared by the build configuration.
 - Within `tactics2d.behavior`, do not use generic filenames that collide with top-level
   domain modules or core types, such as `trajectory.py`, `state.py`, or `map.py`. Name
   files after their specific responsibility, such as `trajectory_processing.py` or

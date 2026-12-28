@@ -169,6 +169,7 @@ def test_bits_predict_preserves_motion_for_reordered_agent_subset():
 
 @pytest.mark.integration
 @pytest.mark.slow
+@pytest.mark.private_data
 def test_bits_rollout_runs(womd_behavior_scene):
     """The released BITS integration completes a CPU rollout on WOMD data."""
     if not PLANNER_CHECKPOINT.exists() or not PREDICTOR_CHECKPOINT.exists():

@@ -21,6 +21,7 @@ from .prm import PRM
 from .rrt import RRT
 from .rrt_connect import RRTConnect
 from .rrt_star import RRTStar
+from .search_result import Roadmap, SearchCallback, SearchEvent, SearchResult, SearchTree
 
 __all__ = [
     "AStar",
@@ -33,4 +34,9 @@ __all__ = [
     "RRTConnect",
     "MCTS",
     "grid_to_csr",
+    "SearchResult",
+    "SearchEvent",
+    "SearchCallback",
+    "SearchTree",
+    "Roadmap",
 ]
