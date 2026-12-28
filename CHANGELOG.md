@@ -10,6 +10,7 @@
   Set `--sumo-bin` to select an installation and `--timeout` to bound each process.
 - Read renumbered 10 Hz CitySim recordings, downsample raw 30 Hz tracks on their
   original clock and preview calibrated GPS tracks on a sibling OpenDRIVE map.
+- Extract maps with `Map.extract()` and sample a single trajectory with `Trajectory.resample()`.
 - Build standalone traffic scenarios with typed participant IDs, disjoint time windows,
   local maps and annotations. Export to `.tactics` or `.pt` and audit manifests across batches.
 
@@ -39,6 +40,13 @@
 
 - Sort CitySim observations by vehicle and timestamp, reject duplicate samples,
   convert mph to m/s precisely and start previews at the first available frame.
+- Preserve connector access, stop positions and lane topology when extracting a local map.
+  Report unresolved OpenDRIVE connections and missing boundary IDs in WOMD and nuPlan.
+- Keep sparse timestamps, fractional sampling periods and participant selections consistent
+  across windows. Check motion using the actual time between observations.
+- Preserve participant type labels passed to constructors and keep the generic
+  `other` camera marker when no specific label is available.
+- Treat missing nuPlan speed limits as unknown and reject non-finite fields in both sample formats.
 - Preserve scenario map bounds on reload and remove SUMO turns when a local map
   loses any required internal lane or directed connection.
 - Restore cyclist footprints and pedestrian radii from saved scenario dimensions.

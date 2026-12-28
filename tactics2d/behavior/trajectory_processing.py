@@ -9,8 +9,8 @@ from typing import Dict, Iterable, Mapping, Optional, Sequence
 import numpy as np
 
 from tactics2d.geometry import spatial
-from tactics2d.participant.trajectory.state import State
-from tactics2d.participant.trajectory.trajectory import Trajectory
+from tactics2d.participant.trajectory import State, Trajectory
+from tactics2d.participant.trajectory.sampling import sample_poses
 
 
 def first_observed_frame(participants: Mapping[object, object]) -> int:
@@ -41,28 +41,16 @@ def resample_trajectory(
 ) -> Trajectory:
     """Interpolate a trajectory onto a fixed timestamp lattice."""
 
-    if step_ms <= 0:
-        raise ValueError("step_ms must be positive.")
-    frames = sorted(trajectory.frames)
-    if len(frames) < 2:
+    poses = sample_poses(trajectory, step_ms, origin_ms)
+    if poses is None:
         return trajectory
-    origin = frames[0] if origin_ms is None else int(origin_ms)
-    start = origin + int(np.ceil((frames[0] - origin) / step_ms)) * step_ms
-    grid = list(range(start, frames[-1] + 1, step_ms))
-    if len(grid) < 2:
-        return trajectory
-
-    states = [trajectory.get_state(frame) for frame in frames]
-    times = np.asarray(frames, dtype=float)
-    xs = np.interp(grid, times, [state.x for state in states])
-    ys = np.interp(grid, times, [state.y for state in states])
-    headings = np.interp(grid, times, np.unwrap([state.heading for state in states]))
+    grid, positions, headings = poses
     # Resampling uses forward differences and zero terminal speed, unlike pose playback.
     speeds = np.zeros(len(grid))
-    speeds[:-1] = np.hypot(np.diff(xs), np.diff(ys)) / (step_ms / 1000.0)
+    speeds[:-1] = np.hypot(*np.diff(positions, axis=0).T) / (step_ms / 1000.0)
     return trajectory_from_poses(
         trajectory.id_,
-        np.column_stack((xs, ys)),
+        positions,
         np.asarray([spatial.normalize_angle(angle) for angle in headings]),
         grid,
         speeds=speeds,

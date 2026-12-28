@@ -39,6 +39,9 @@ from tactics2d.dataset_parser import (
 from tactics2d.dataset_parser.parse_driveinsightd import DriveInsightDParser
 from tactics2d.dataset_parser.womd_proto import scenario_pb
 from tactics2d.map.map_config import NUPLAN_MAP_CONFIG
+from tactics2d.participant.element import Vehicle
+from tactics2d.participant.trajectory import State
+from tactics2d.scenario import Scenario, ScenarioBuilder
 
 
 @pytest.mark.dataset_parser
@@ -293,7 +296,7 @@ _NUPLAN_LINK_POLYGONS = "gen_lane_connectors_scaled_width_polygons"
 _NUPLAN_LINK_SHAPE = Polygon([(10, -5), (10, 5), (15, 3), (15, -3)])
 
 
-def _write_nuplan(path, missing, *, invalid_outline=False):
+def _write_nuplan(path, missing, *, invalid_outline=False, speeds=None):
     """Build a projected map with sparse polygon FIDs and a partial connector network."""
     meta = pd.DataFrame({"key": ["projectedCoordSystem"], "value": ["EPSG:3857"]})
     pyogrio.write_dataframe(meta, path, layer="meta")
@@ -318,6 +321,8 @@ def _write_nuplan(path, missing, *, invalid_outline=False):
     keys = dict(fid=[21, 22, 23])
     if missing != "none":
         keys = dict(fid=[101, 205, 307], lane_fid=[21, 22, 23])
+    if speeds is not None:
+        keys["speed_limit_mps"] = speeds
     write(
         "lanes_polygons",
         [box(0, -y, 10, y) for y in (2, 3, 4)],
@@ -401,6 +406,17 @@ def test_nuplan_projected_outlines_and_lane_links(tmp_path, monkeypatch, missing
     expected_shape = _NUPLAN_LINK_SHAPE if fids else box(0, -1, 10, 1)
     assert link.geometry.hausdorff_distance(expected_shape.exterior) < 1e-8
     assert (link.right_side is None) == bool(fids)
+    assert all(
+        key in map_.roadlines
+        for element in map_.lanes.values()
+        for side in element.line_ids.values()
+        for key in side
+    )
+    if fids:
+        assert right.custom_tags["missing_line_ids"]["left"] == ["99"]
+        assert link.custom_tags["missing_line_ids"]["right"] == ["98"]
+    else:
+        assert "missing_line_ids" not in link.custom_tags
     assert lane.subtype == "road"
     assert lane.speed_limit is None
     assert list(lane.explicit_centerline.coords) == [(10, 0), (7, 0), (5, 0)]
@@ -421,6 +437,42 @@ def test_nuplan_projected_outlines_and_lane_links(tmp_path, monkeypatch, missing
     else:
         assert map_.regulations["51"].ways == {"21": "refers", "31": "refers"}
         assert map_.regulations["52"].position.coords[0] == pytest.approx((11.132, 0), abs=0.001)
+
+
+def _roundtrip_map(map_, path):
+    vehicle = Vehicle("AV", length=4, width=2)
+    vehicle.add_state(State(frame=0, x=5, y=0, heading=0))
+    scene = ScenarioBuilder({"AV": vehicle}, map_).build(
+        start_time_ms=0, duration_s=0.1, fps=10, ego_id="AV"
+    )
+    scene.save(path)
+    return Scenario.load(path).map_
+
+
+@pytest.mark.dataset_parser
+@pytest.mark.parametrize("suffix", [".tactics", ".pt"])
+def test_nuplan_nullable_speed_and_recovered_boundaries_roundtrip(tmp_path, suffix):
+    if suffix == ".pt":
+        pytest.importorskip("torch")
+    path = tmp_path / "map.gpkg"
+    _write_nuplan(path, "some", speeds=[11.5, None, 12.5])
+    map_ = NuPlanParser().parse_map(str(path))
+    restored = _roundtrip_map(map_, tmp_path / f"map{suffix}")
+    assert restored.lanes["21"].speed_limit == 11.5
+    lane = restored.lanes["22"]
+    assert lane.speed_limit is None
+    assert lane.line_ids == {"left": [], "right": ["12"]}
+    assert lane.custom_tags["missing_line_ids"] == {"left": ["99"]}
+    assert lane.geometry.equals(map_.lanes["22"].geometry)
+
+
+@pytest.mark.dataset_parser
+@pytest.mark.parametrize("speed", [-1.0, float("inf")])
+def test_nuplan_rejects_invalid_speed_limits(tmp_path, speed):
+    path = tmp_path / "map.gpkg"
+    _write_nuplan(path, "none", speeds=[11.5, speed, 12.5])
+    with pytest.raises(ValueError, match="Invalid speed limit on lane '22'"):
+        NuPlanParser().parse_map(str(path))
 
 
 @pytest.mark.dataset_parser
@@ -519,7 +571,7 @@ def _womd_map(scenario, parser=None):
 
 
 @pytest.mark.dataset_parser
-def test_womd_centerlines_and_widths_without_measured_boundaries():
+def test_womd_centerlines_and_widths_without_measured_boundaries(tmp_path):
     scenario = scenario_pb.Scenario()
     points = [(9, 0), (6, 0), (2, 3)]
     lane = _polyline(scenario.map_features.add(id=42).lane, points)
@@ -527,9 +579,12 @@ def test_womd_centerlines_and_widths_without_measured_boundaries():
     bike = _polyline(scenario.map_features.add(id=43).lane, [(0, 0), (10, 0)])
     bike.type = bike.TYPE_BIKE_LANE
 
-    lanes = _womd_map(scenario).lanes
+    lanes = _roundtrip_map(_womd_map(scenario), tmp_path / "map.tactics").lanes
     assert list(lanes["00042"].explicit_centerline.coords) == points
+    assert lanes["00042"].line_ids == {"left": [], "right": []}
+    assert lanes["00042"].custom_tags["missing_line_ids"] == {"left": ["00007"]}
     segment = lanes["00042"].custom_tags["boundary_segments"]["left"][0]
+    assert segment["roadline_id"] == "00007"
     assert (segment["lane_start_index"], segment["lane_end_index"]) == (1, 2)
     assert (segment["start_s"], segment["end_s"]) == pytest.approx((3, 8))
     bike = lanes["00043"]
@@ -559,7 +614,13 @@ def test_womd_segmented_boundaries_use_the_nearest_line_in_each_range(right_y):
     assert parsed.left_side.xy[1] == pytest.approx([1, 1, 2, 3, 5])
     expected_right = [-1, -1, -2, -3, -5] if right_y is None else [right_y] * 5
     assert parsed.right_side.xy[1] == pytest.approx(expected_right)
-    assert parsed.line_ids == {"left": ["00007", "00008", "00009", "00010"], "right": ["00011"]}
+    assert parsed.line_ids["left"] == ["00007", "00008", "00009", "00010"]
+    if right_y is None:
+        assert parsed.line_ids["right"] == []
+        assert parsed.custom_tags["missing_line_ids"] == {"right": ["00011"]}
+    else:
+        assert parsed.line_ids["right"] == ["00011"]
+        assert "missing_line_ids" not in parsed.custom_tags
     segments = parsed.custom_tags["boundary_segments"]
     ranges = [(s["lane_start_index"], s["lane_end_index"]) for s in segments["left"]]
     assert ranges == [(0, 1), (1, 1), (3, 4), (3, 3)]

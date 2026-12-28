@@ -55,8 +55,9 @@ def recording(dataset):
         actors, times = parser.parse_trajectory(path.name, path.parent)
         map_ = parser.parse_map(sample(path.parent, "*.json").name, path.parent)
     elif dataset in LEVELX_MAPS or dataset == "uniD":
-        index = 1 if dataset == "highD" else 0
-        folder = sample(base, f"{dataset}/data/{index:02d}_tracks.csv").parent
+        path = sample(base, f"{dataset}/data/[0-9][0-9]_tracks.csv")
+        index = int(path.name[:2])
+        folder = path.parent
         parser = LevelXParser(dataset)
         actors, times = parser.parse_trajectory(index, str(folder), (0, 10000))
         if dataset in LEVELX_MAPS:

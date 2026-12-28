@@ -10,6 +10,16 @@
 
 调用相应函数可查看[车辆](#tactics2d.participant.element.list_vehicle_templates){#_2}、[骑行者](#tactics2d.participant.element.list_cyclist_templates){#_3}和[行人](#tactics2d.participant.element.list_pedestrian_templates){#_4}的默认参数。
 
+## 重采样单条轨迹
+
+```python
+track = trajectory.resample(time_range=(0, 4000), fps=10, max_gap_ms=100)
+```
+
+返回的轨迹与输入相互独立。时间网格由 `frame_grid(0, 4000, 10)` 生成，单位为绝对毫秒，右端点不包含在内。
+插值只使用窗内两条观测，航向取最短转角。`max_gap_ms=0` 时只保留精确命中的观测。
+可用 `track.frames` 检查缺帧。
+
 ::: tactics2d.participant.trajectory
     options: {toc_label: 状态与轨迹 API}
 

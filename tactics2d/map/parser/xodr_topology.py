@@ -15,16 +15,19 @@ from tactics2d.map.element.lane import link_lanes
 _LaneKey = tuple[str, int, int, bool]
 
 
-def _connect(index, source, source_end, target, target_end):
+def _connect(index, source, source_end, target, target_end) -> bool:
     """Connect only a departure from one lane to an entrance on the other."""
     # Predecessor and successor are defined in road coordinates. A reference
     # link can carry either travel direction, or both on a two-way lane.
+    connected = False
     for first, last in (
         ((*source, source_end), (*target, not target_end)),
         ((*target, target_end), (*source, not source_end)),
     ):
         if first in index and last in index:
             link_lanes(index[first], index[last])
+            connected = True
+    return connected
 
 
 def _lane_index(lanes: Iterable[Lane]) -> dict[_LaneKey, Lane]:
@@ -77,6 +80,25 @@ def _link_sections(index, section, relation, source, target, target_end):
             )
 
 
+def _link_turn(index, sections, ends, connection, pair) -> bool:
+    """Resolve the junction contact at the declared lane sections in both directions."""
+    source_id, target_id = connection.incoming_road, connection.connecting_road
+    if not sections.get(source_id) or not sections.get(target_id):
+        return False
+    target_end = connection.contact_point == "end"
+    j = len(sections[target_id]) - 1 if target_end else 0
+    target = target_id, j, int(pair[1])
+    connected = False
+    # With no road-level junction link, only the incoming lane's exit can
+    # supply the missing contact point.
+    for source_end in ends or (False, True):
+        i = len(sections[source_id]) - 1 if source_end else 0
+        source = source_id, i, int(pair[0])
+        if ends or (*source, source_end) in index:
+            connected |= _connect(index, source, source_end, target, target_end)
+    return connected
+
+
 def link_roads(roads: list[Element], junctions: Iterable[Junction], lanes: Iterable[Lane]) -> None:
     """Resolve road contacts and junction lane links after all roads are loaded."""
     index = _lane_index(lanes)
@@ -108,19 +130,20 @@ def link_roads(roads: list[Element], junctions: Iterable[Junction], lanes: Itera
             )
 
     for junction_id, junction in by_id.items():
-        for connection in junction.connections.values():
+        for key, connection in list(junction.connections.items()):
             source_id, target_id = connection.incoming_road, connection.connecting_road
-            if not sections.get(source_id) or not sections.get(target_id):
-                continue
-            target_end = connection.contact_point == "end"
-            j = len(sections[target_id]) - 1 if target_end else 0
             ends = junction_ends.get((source_id, junction_id))
-            for from_id, to_id in connection.lane_links:
-                target = target_id, j, int(to_id)
-                # With no road-level junction link, only the incoming lane's
-                # exit can supply the missing contact point.
-                for source_end in ends or (False, True):
-                    i = len(sections[source_id]) - 1 if source_end else 0
-                    source = source_id, i, int(from_id)
-                    if ends or (*source, source_end) in index:
-                        _connect(index, source, source_end, target, target_end)
+            resolved = []
+            for pair in connection.lane_links:
+                if _link_turn(index, sections, ends, connection, pair):
+                    resolved.append(pair)
+                else:
+                    # Preserve source declarations that cannot represent a directed
+                    # movement, e.g. two shoulder lanes both pointing at the contact.
+                    junction.custom_tags.setdefault("unresolved_lane_links", []).append(
+                        (source_id, pair[0], target_id, pair[1], connection.contact_point)
+                    )
+            if connection.lane_links and not resolved:
+                del junction.connections[key]
+            else:
+                connection.lane_links = resolved

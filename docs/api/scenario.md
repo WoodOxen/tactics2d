@@ -5,115 +5,96 @@
 Parse each recording once and export independent files offline. Each file contains native
 participants, trajectories, annotations and an optional map. Reading a file needs no source data.
 
-## Export a recording
+## Build and read one window
 
-Use `people, times` from `parse_trajectory()` and the map from `parse_map()` or `None`.
-Use the same unique recording ID and timestamp origin across batches of one recording.
+Use the participant dictionary and inclusive time range from the [parser](dataset_parser.md)
+as `people, times`. Pass `None` for a missing map. This Argoverse 2 example uses ego ID `"AV"`.
 
 ```python
-from tactics2d.scenario import (
-    MapFilter, ParticipantFilter, Region, Scenario, ScenarioBuilder, validate_manifests,
-)
+from tactics2d.scenario import Scenario, ScenarioBuilder, validate_manifests
 
 builder = ScenarioBuilder(people, map_, times, recording_id="av2/recording-01")
-manifest = builder.export(
-    "samples", duration_s=4, fps=10, format="tactics", workers=2,
-    ego_id="AV",
-    region=lambda actors: Region.from_trajectory(actors["AV"].trajectory, buffer_m=15),
-    participant_filter=ParticipantFilter(buffer_m=5),
-    map_filter=MapFilter(buffer_m=10, topology_depth=1),
-)
-print(validate_manifests(manifest))
+scene = builder.build(start_time_ms=times[0], duration_s=4, fps=10, ego_id="AV")
+scene.save("example.tactics")
+sample = Scenario.load("example.tactics")
 ```
 
-Run the [AV2 example](../tutorial/export_scenario.py) from the project root after installation.
-Point `AV2_SCENE` at one directory containing a single trajectory parquet and map JSON.
+The [export tutorial](../tutorial/scenario_export.md) covers batches, `export_config` and annotations.
 
-```bash
-python docs/tutorial/export_scenario.py "$AV2_SCENE" samples --workers 2
-```
+## Timing and batches
 
-Choose `--format pt` for PyTorch. Use `--config` with a TacticsNet YAML file (requires
-PyYAML) or a research profile JSON. The Python API accepts a mapping via `export_config`.
-Conversion settings read `data_processing.target_FPS` (Hz), `scenario_time_length`,
-optional `stride_ms` and `target_frame_length` (ms). Research profiles use
-`sample_rate_hz` and the sum of `history_steps` and `future_steps`. At 10 Hz, 40 or 80 steps
-give 4 or 8 seconds. Source paths, output paths, model settings and task splits are ignored.
+Both `time_range` values use absolute milliseconds. Consider a 4 s window at 10 Hz.
 
-## Timing and audit
+- `ScenarioBuilder(..., time_range=(0, 3900))` includes both endpoints of the recording.
+- `scene.time_range` is `(0, 4000)`. The last sample is at 3900 ms. The next window starts at 4000 ms.
 
-Input times are inclusive first and last observations in milliseconds. Output windows are
-half-open. At 10 Hz the first 4 s window starting at zero samples 0 through 3900 ms. The next
-starts at 4000 ms. Each grid offset is rounded down independently. Choose a whole number of
-sample periods. Both `windows` and `export` reject strides shorter than the duration and stop
-when the final grid point would exceed the last input timestamp.
+When rebuilding from `scene.participants`, omit `time_range` to infer the observed bounds.
+To preserve the grid bounds even with missing observations, pass
+`time_range=(scene.frames[0], scene.frames[-1])`. Passing `scene.time_range` directly
+would count the exclusive stop as another available timestamp.
 
-Actors may enter or exit during a window. Inspect each trajectory's frames separately.
-Interpolation uses two observations within the window, by default at most one source period
-apart rounded up to milliseconds. Unknown rates use exact matches only. Set `max_gap_ms=0`
-to disable interpolation. Recorded per-frame length, width, height (metres) and confidence
-are preserved on exact observations only. See `interpolated_frames` for derived timestamps. Signal states
-are restricted to the window and the inclusive end of the input recording, even if the
-last output period extends beyond it. Reading a derived speed before export does not turn
-it into a measured scalar. Velocities are interpolated in m/s, then speed is derived
-when no explicit scalar was supplied.
+Choose a duration containing a whole number of periods. Each offset is rounded down
+independently. Both `windows` and `export` default to a stride of one window, reject shorter
+strides and stop when the last grid point would exceed the last input time.
 
-A single `build` call is stateless. Check multiple batches using
-`validate_manifests(path_a, path_b)`. This only checks intervals per recording ID. Renamed
-recordings, upstream processing and task-specific leakage require separate checks.
-The example uses the entire window for selection. If a task imposes an observation cutoff,
-restrict the trajectory buffer's `time_range` and actor selection accordingly.
+Use `scene.frames` for the grid and `actor.trajectory.frames` for available states.
+[Trajectory sampling](participant.md) interpolates only within the window, by default up
+to one source period rounded up in ms. Unknown rates default to exact matches only.
+Set `max_gap_ms=0` to disable interpolation. Per-frame dimensions and confidence survive
+on exact observations only. When speed was not measured, it is derived from interpolated
+velocity components. See `interpolated_frames` for derived timestamps.
 
-Use a new or empty output directory. Missing required actors, empty windows and unsupported
-clipping abort the batch. Partial files may remain. Only a successful export publishes
-`manifest.csv`, ordered by time, with interval, actor counts, JSON role IDs and diagnostics.
+Each recording needs a stable unique `recording_id` and time origin. A single `build` is
+stateless. Use `validate_manifests(path_a, path_b)` to check for overlapping intervals by
+recording. Export to a new or empty directory. Missing required actors, empty samples or
+unsupported cuts abort the batch. Partial files may remain. Only a successful export
+publishes the time-ordered `manifest.csv`.
 
-## Read one file
+## Participants and maps
+
+IDs retain their types, including `0`, `"0"` and `"001"`. Ego, targets, group members and
+`include_ids` must be present in every window and cannot be excluded. Fixed targets and
+group members can be iterators, consumed once per batch. For per-window targets use
+`target_selector(actors)`, which receives isolated window-local actors before filtering.
+
+`ParticipantFilter.types` matches parser labels or lowercase class names. Spatial tests
+use participant centers at any available frame, all available frames or one absolute
+`reference_time_ms`. Selected actors retain their full in-window tracks.
+The duration used for `min_duration_s` is the number of available states, including
+interpolated states, divided by `fps`.
+
+Pass the filter to `ScenarioBuilder` for independent window copies. To filter an
+already sampled window directly, call `ParticipantFilter.select` on its participants.
 
 ```python
-import csv
+from tactics2d.scenario import ParticipantFilter
 
-with manifest.open(encoding="utf-8", newline="") as f:
-    first = next(csv.DictReader(f))
-scene = Scenario.load(manifest.parent / first["file"])
-scene.set_ego("AV")
-scene.set_targets(["AV"])
-scene.add_group("focus", ["AV"])
-print(scene.validate())
-scene.visualize(labels=True)
-scene.save("annotated.pt")  # or annotated.tactics
+policy = ParticipantFilter(types=("vehicle",))
+selected = policy.select(scene.participants, region=None, required=set(), fps=scene.fps)
 ```
 
-Positions use map metres and headings use radians. IDs retain their types, including
-`0`, `1`, `"1"`, `"001"` and `"AV"`. Supply ego, targets and groups before filtering
-to protect mandatory actors. Use read-only, thread-safe callbacks with concurrent exports.
+Use a polygon or multipolygon for `region`, or `None` to skip spatial filtering.
+Pass mandatory IDs as a set (`set()` for none) and the window's positive sampling
+rate in Hz. The new dictionary and `custom_filter` share the input participants.
+Treat these objects as read-only.
+Positions use metres and headings use radians. Keep callbacks thread-safe during export.
 
-By default `MapFilter` selects whole features and can expand relation hops. Removed
-lane relations are recorded in `external_links`. Exact clipping requires zero hops and
-simple contiguous paired boundaries. After a cut, lateral neighbors must still share
-a boundary segment. Point contact alone leaves the link in `external_links`.
-Split or ambiguous shapes and segmented rules raise
-errors. Invalid source outlines with usable explicit centerlines are retained with a
-warning in selection mode. Use `validate()` for map and trajectory diagnostics.
+`MapFilter` follows the [map extraction rules](map.md). The default `select` keeps whole
+features. Use `clip` for simple contiguous cuts. Windows share the source index and restrict
+signal states to the window and recording bounds. Removed lane relations appear in
+`external_links`. Call `validate()` for gaps, map bounds and topology diagnostics.
 
-ROI batches reuse the map bounding-box index and build extra spatial and association
-lookups once per batch. Do not modify the source during iteration. Junction polygons,
-signal positions and referenced lights participate in selection. OpenDRIVE movements
-follow native travel direction and section-specific links. A local SUMO turn must follow
-directed successors through the specified via lane and all subsequent internal
-stages to the exit. A cut along this path removes the turn. A selected junction
-can have no surviving movements. Selection preserves complete shapes, including parts outside the ROI.
+## File formats
 
-NumPy arrays in metadata retain their shape, including empty axes. Use boolean, integer,
-floating-point or Unicode arrays. Object arrays are rejected before writing.
+Both formats use `tactics2d.scenario/1`. The optional `map_boundary` field stores
+`(min_x, max_x, min_y, max_y)` in metres. Readers derive bounds from geometry for older
+samples. The native `.tactics` file uses gzip JSON and WKB geometry. PyTorch files load
+on CPU with `weights_only=True`. Arbitrary Python objects, map extensions and model
+runtime state need separate adapters.
 
-Both formats preserve the sample map's effective boundary in the optional
-`map_boundary` field, ordered as `(min_x, max_x, min_y, max_y)` in metres.
-Readers derive bounds from geometry for older samples that omit the field.
-
-Both formats store data records tagged `tactics2d.scenario/1`. The native file uses gzip
-JSON with WKB geometry. PyTorch files load on CPU with `weights_only=True`. Legacy pickled
-objects, custom actors or map extensions and model runtime state require separate adapters.
+NumPy arrays in metadata retain their full shape, including empty axes. Use boolean,
+integer, Unicode or 16-, 32- and 64-bit floating-point arrays. Both formats report
+the field name for object arrays, extended precision floats and non-finite numbers.
 
 ::: tactics2d.scenario
     options: {toc_label: Scenario API}

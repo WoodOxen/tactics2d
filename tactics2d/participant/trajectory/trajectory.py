@@ -5,10 +5,12 @@
 
 
 import logging
-from typing import Any, List, Mapping, Tuple
+from math import isclose
+from typing import Any, List, Mapping, Optional, Tuple
 
 import numpy as np
 
+from .sampling import frame_grid, integer, sample_states
 from .state import State
 
 
@@ -18,7 +20,7 @@ class Trajectory:
     Attributes:
         id_ (Any): The unique identifier of the trajectory.
         fps (float): The frequency of the trajectory.
-        stable_freq (bool): Whether the trajectory has a stable frequency.
+        stable_freq (bool): Whether the observed intervals are uniform and agree with the declared frequency when known.
         frames (List[int]): The list of time stamps of the trajectory. This attribute is **read-only**.
         initial_state (State): The initial state of the trajectory. If the trajectory is empty, it will be None. This attribute is **read-only**.
         history_states (dict): The dictionary of the states of the trajectory. The key is the time stamp and the value is the state. This attribute is **read-only**.
@@ -112,6 +114,13 @@ class Trajectory:
             raise KeyError(f"Time stamp {frame} is not found in the trajectory {self.id_}.")
         return self._history_states[frame]
 
+    def _expected_interval(self):
+        if self.fps:
+            return 1000 / self.fps
+        if len(self._frames) >= 2:
+            return self._frames[1] - self._frames[0]
+        return None
+
     def add_state(self, state: State):
         """This function adds a state to the trajectory.
 
@@ -126,25 +135,22 @@ class Trajectory:
         if not isinstance(state, State):
             raise ValueError("The input state is not a valid State object.")
 
-        if state.frame in self._history_states:
-            self._history_states[state.frame] = state
-            logging.warning(
-                f"State at time stamp {state.frame} is already in trajectory {self.id_}. It will be overwritten."
-            )
-        if len(self._frames) > 0 and state.frame < self._frames[-1]:
+        if self._frames and state.frame < self._frames[-1]:
             raise KeyError(
                 f"Trying to insert an early time stamp {state.frame} happening \
                     before the last stamp {self._frames[-1]} in trajectory {self.id_}"
             )
 
-        if len(self._history_states) > 1:
-            current_interval = state.frame - self._frames[-1]
-            last_interval = self._frames[-1] - self._frames[-2]
-            if current_interval != last_interval and self.stable_freq:
-                self.stable_freq = False
-                logging.warning(f"The time interval of the trajectory {self.id_} is uneven.")
-
-        self._frames.append(state.frame)
+        if state.frame in self._history_states:
+            logging.warning(
+                f"State at time stamp {state.frame} is already in trajectory {self.id_}. It will be overwritten."
+            )
+        else:
+            if self.stable_freq and self._frames:
+                interval = self._expected_interval()
+                if interval is not None and not isclose(state.frame - self._frames[-1], interval):
+                    self.stable_freq = False
+            self._frames.append(state.frame)
         self._history_states[state.frame] = state
         self._current_state = state
 
@@ -169,6 +175,44 @@ class Trajectory:
         self._history_states = dict(ordered)
         self._frames = [frame for frame, _ in ordered]
         self._current_state = ordered[-1][1] if ordered else None
+        if self.stable_freq and len(self._frames) > 1:
+            interval = self._expected_interval()
+            self.stable_freq = all(
+                isclose(self._frames[i] - self._frames[i - 1], interval)
+                for i in range(1, len(self._frames))
+            )
+
+    def resample(
+        self, time_range: tuple[int, int], fps: float, max_gap_ms: Optional[int] = None
+    ) -> "Trajectory":
+        """Return an independent trajectory sampled inside a half-open time window.
+
+        Args:
+            time_range: Absolute (start, stop) timestamps in milliseconds. The grid
+                starts at start and rounds cumulative offsets down to milliseconds.
+            fps: Output grid rate in Hz. The window must span whole periods.
+            max_gap_ms: Largest gap in milliseconds across which to interpolate.
+                Defaults to one source period rounded up. Zero disables interpolation,
+                as does an unknown source rate without an explicit limit.
+
+        Returns:
+            Trajectory: Exact observations retain all recorded fields. Interpolation
+                uses only observations inside the window and takes the shortest
+                angular path in radians. Missing grid points are omitted, so the
+                returned trajectory can be empty.
+
+        Raises:
+            ValueError: If the time grid is invalid or max_gap_ms is not a
+                non-negative integer.
+        """
+        start, stop = time_range
+        frames = frame_grid(start, stop, fps)
+        if max_gap_ms is not None and integer(max_gap_ms, "max_gap_ms") < 0:
+            raise ValueError("max_gap_ms cannot be negative")
+        states, _ = sample_states(self, frames, stop, max_gap_ms)
+        result = Trajectory(self.id_, fps=1000 * len(frames) / (stop - start))
+        result.replace_states(states)
+        return result
 
     def truncate(self, frame: int, *, inclusive: bool = True) -> None:
         """Discard states after ``frame`` in place.
