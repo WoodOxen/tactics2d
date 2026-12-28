@@ -1128,6 +1128,35 @@ def test_centerline_only_lane_screening_and_inspection(tmp_path):
     assert payload["lines"] == [[[0.0, 0.0], [10.0, 0.0]]]
 
 
+def test_roadline_only_and_empty_map_bounds_quality(tmp_path):
+    roadline_map = Map()
+    roadline_map.add_roadline(RoadLine(1, LineString([(0, 0), (10, 0)])))
+    scene = ScenarioBuilder(
+        {"inside": actor("inside", x=5), "out": actor("out", x=25)}, roadline_map
+    ).build(start_time_ms=0, duration_s=0.4, fps=10)
+    q = scene.quality()
+    assert q.lanes == 0
+    assert q.outside_bounds_states == 4
+    path = tmp_path / "roadline.tactics"
+    scene.save(path)
+    assert Scenario.load(path).quality() == q
+
+    empty_scene = ScenarioBuilder({"AV": actor("AV", x=25)}, Map()).build(
+        start_time_ms=0, duration_s=0.4, fps=10
+    )
+    assert empty_scene.quality().outside_bounds_states is None
+    empty_path = tmp_path / "empty.tactics"
+    empty_scene.save(empty_path)
+    assert Scenario.load(empty_path).quality().outside_bounds_states is None
+
+    bounded = Map()
+    bounded.set_boundary((0, 10, -5, 5))
+    bounded_scene = ScenarioBuilder({"AV": actor("AV", x=25)}, bounded).build(
+        start_time_ms=0, duration_s=0.4, fps=10
+    )
+    assert bounded_scene.quality().outside_bounds_states == 4
+
+
 @pytest.mark.parametrize("suffix", [".pt", ".tactics"])
 def test_metadata_errors_preserve_existing_sample(tmp_path, suffix):
     if suffix == ".pt":

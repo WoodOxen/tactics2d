@@ -48,6 +48,16 @@ class ScenarioQuality:
         return self.interpolated_states / self.states
 
 
+def _map_bounds(m):
+    if m is None:
+        return None
+    bounds = m.boundary
+    has_geometry = bool(m.lanes or m.roadlines or m.areas or m.nodes)
+    if not has_geometry and bounds == (0.0, 0.0, 0.0, 0.0):
+        return None
+    return bounds
+
+
 def summarize(scene):
     """Summarize a validated scene using only its stored interpolation provenance."""
     frames = scene.num_frames
@@ -55,10 +65,10 @@ def summarize(scene):
     count = interpolated = complete = 0
     ego_observed = None
     m = scene.map_
-    outside = None
-    if m is not None and m.lanes:
-        xmin, xmax, ymin, ymax = m.boundary
-        outside = 0
+    bounds = _map_bounds(m)
+    outside = 0 if bounds is not None else None
+    if bounds is not None:
+        xmin, xmax, ymin, ymax = bounds
     for key, actor in scene.participants.items():
         history = actor.trajectory.history_states
         derived = set(scene.interpolated_frames.get(key, ()))
