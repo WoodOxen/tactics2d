@@ -3,8 +3,7 @@
 
 """Select, clip and check local maps."""
 
-from .index import MapIndex
-from .selection import MapFilter
+from .selection import MapFilter, MapIndex
 from .validation import validate_map
 
 __all__ = ["MapFilter", "MapIndex", "validate_map"]

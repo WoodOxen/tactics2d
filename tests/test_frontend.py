@@ -1050,8 +1050,8 @@ def test_bev_camera_renders_other_participants():
 
     cone = Other(id_=1, type_="traffic_cone", trajectory=Trajectory(id_=1), length=0.4, width=0.4)
     cone.trajectory.add_state(State(frame=0, x=5.0, y=6.0, heading=0.3))
-    # No dimensions and no type_: the pose degenerates to a point rendered as a small circle.
-    marker = Other(id_=2, type_=None, trajectory=Trajectory(id_=2))
+    # Keep the generic marker for an Other with the default type and no dimensions.
+    marker = Other(id_=2, trajectory=Trajectory(id_=2))
     marker.trajectory.add_state(State(frame=0, x=-3.0, y=4.0, heading=0.0))
 
     camera = sensor_module.BEVCamera(0, preview._blank_map("blank"), perception_range=30)

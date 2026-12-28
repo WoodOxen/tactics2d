@@ -47,21 +47,20 @@ def _validate_track(pid, p, valid):
     for frame, s in traj.history_states.items():
         if frame not in valid or frame != s.frame:
             raise ValueError(f"Off-grid frame {frame} on {pid!r}")
-        if (
-            s.x is None
-            or s.y is None
-            or any(
-                v is not None and not isfinite(v)
-                for v in (getattr(s, k) for k in State.__annotations__)
-            )
-        ):
-            raise ValueError(f"Invalid state on {pid!r} at {frame} ms")
+        for name in State.__annotations__:
+            value = getattr(s, name)
+            if value is None and name not in ("x", "y"):
+                continue
+            if value is None or not isfinite(value):
+                raise ValueError(f"Invalid state on {pid!r} at {frame} ms")
 
 
 @dataclass
 class Scenario:
-    """A self-contained sample with an absolute half-open time_range in milliseconds.
+    """A self-contained traffic sample.
 
+    time_range is [start_ms, stop_ms) in absolute milliseconds. The last grid
+    timestamp is frames[-1].
     IDs retain their integer or string types. fps is the output grid rate in Hz.
     Actors may be absent on some frames. Positions are map metres and headings radians.
     """

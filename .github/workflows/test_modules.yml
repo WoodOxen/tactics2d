@@ -40,8 +40,11 @@ jobs:
 
             const { owner, repo } = context.repo;
             const pr = context.payload.pull_request;
-            if (pr.head.repo?.full_name !== `${owner}/${repo}`) {
-              if (context.payload.action !== 'labeled' || context.payload.label.name !== 'safe to test') {
+            if (!pr?.head?.repo?.full_name || !pr.head.sha) {
+              return core.setFailed('Missing pull request source or commit.');
+            }
+            if (pr.head.repo.full_name !== `${owner}/${repo}`) {
+              if (context.payload.action !== 'labeled' || context.payload.label?.name !== 'safe to test') {
                 return core.setFailed('Review this revision and apply the safe to test label.');
               }
               // Never run the credentialed matrix in the fork's workflow context.

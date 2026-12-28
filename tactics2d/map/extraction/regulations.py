@@ -72,34 +72,38 @@ def _bind_rule(rule, result, lines, rules, excluded):
         tags["traffic_light_ids"] = [i for i in tags["traffic_light_ids"] if i in rules]
     if "crosswalk_ids" in tags:
         tags["crosswalk_ids"] = [i for i in tags["crosswalk_ids"] if i in result.areas]
-    for attr in ("ways", "relations"):
-        members = getattr(rule, attr)
-        setattr(
-            rule,
-            attr,
-            {
-                i: v
-                for i, v in members.items()
-                if i not in excluded and (i in result.ids or i in lines or i in rules)
-            },
-        )
+
+    def retained(members):
+        return {
+            i: role
+            for i, role in members.items()
+            if i not in excluded and (i in result.ids or i in lines or i in rules)
+        }
+
+    rule.ways = retained(rule.ways)
+    rule.relations = retained(rule.relations)
 
 
-def add_rules(index, result, candidates, rules, lines, nodes, cuts, interval, *, clip):
+def add_rules(index, result, candidates, lines, nodes, cuts, interval, *, clip):
     """Resolve spatial and member references after the retained geometry is known."""
     source = index.source
-    rules.update(candidates & source.regulations.keys())
-    for member in result.ids:
-        rules.update(index.rules.get(member, ()))
+    if not source.regulations:
+        return
+    rules = candidates & source.regulations.keys()
+    for element in chain(result.lanes.values(), result.areas.values()):
+        rules.update(element.regulatory_ids)
+        rules.update(index.rules.get(element.id_, ()))
     required = rules.copy() if clip else None
     for member in chain(lines, nodes):
         rules.update(index.rules.get(member, ()))
 
     # Keep lights referenced by stop polygons even if their poles are outside.
-    lights = set()
-    for _, rule in index.ordered(source.regulations, rules):
-        lights.update((rule.custom_tags or {}).get("traffic_light_ids", ()))
-    lights = {i for i in lights if i in source.regulations}
+    lights = {
+        light
+        for key in rules & source.regulations.keys()
+        for light in (source.regulations[key].custom_tags or {}).get("traffic_light_ids", ())
+        if light in source.regulations
+    }
     rules.update(lights)
     clipped = {key for key, _ in cuts}
     for key, original in index.ordered(source.regulations, rules):

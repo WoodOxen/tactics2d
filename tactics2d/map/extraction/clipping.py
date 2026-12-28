@@ -3,8 +3,6 @@
 
 """Clip individual map geometries in travel order."""
 
-from copy import deepcopy
-
 from shapely.geometry import LinearRing, LineString, Point, Polygon
 
 
@@ -30,7 +28,8 @@ def clip_line(line, region, key):
     return part
 
 
-def _clip_lane(lane, region):
+def clip_lane(lane, region, cuts):
+    """Clip a copied lane in place and record which travel ends were removed."""
     shape = lane_shape(lane)
     if shape is not None and region.covers(shape):
         return
@@ -53,6 +52,12 @@ def _clip_lane(lane, region):
         or not region.buffer(1e-7).covers(polygon)
     ):
         raise ValueError(f"Ambiguous clipped outline for lane {lane.id_!r}")
+    for offset, end in ((0, "start"), (-1, "end")):
+        if (
+            left.coords[offset] != lane.left_side.coords[offset]
+            or right.coords[offset] != lane.right_side.coords[offset]
+        ):
+            cuts.add((lane.id_, end))
     lane.geometry = ring
     lane.left_side = left
     lane.right_side = right
@@ -60,27 +65,11 @@ def _clip_lane(lane, region):
     lane.set_centerline(clip_line(center, region, lane.id_) if center is not None else None)
 
 
-def local_lane(original, region, clip, cuts):
-    key = original.id_
-    lane = deepcopy(original)
-    if clip:
-        _clip_lane(lane, region)
-        for offset, end in ((0, "start"), (-1, "end")):
-            if any(
-                getattr(original, side).coords[offset] != getattr(lane, side).coords[offset]
-                for side in ("left_side", "right_side")
-                if getattr(lane, side) is not None
-            ):
-                cuts.add((key, end))
-    return lane
-
-
-def local_area(original, region, clip):
-    key = original.id_
-    area = deepcopy(original)
-    if clip and not region.covers(area.geometry):
-        part = region.intersection(area.geometry)
-        if not isinstance(part, Polygon) or boundary_ids(area):
-            raise ValueError(f"Cannot safely clip area {key!r} with split or referenced edges")
-        area.geometry = part
-    return area
+def clip_area(area, region):
+    """Clip a copied area in place without splitting its boundary references."""
+    if region.covers(area.geometry):
+        return
+    part = region.intersection(area.geometry)
+    if not isinstance(part, Polygon) or boundary_ids(area):
+        raise ValueError(f"Cannot safely clip area {area.id_!r} with split or referenced edges")
+    area.geometry = part

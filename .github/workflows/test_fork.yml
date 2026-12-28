@@ -21,19 +21,30 @@ jobs:
       group: reviewed-fork-${{ github.event.number }}
       cancel-in-progress: true
     steps:
-      - name: Require a fresh label from a maintainer
+      - name: Require a fresh maintainer label on the current fork commit
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        with:
+        with: &review
           script: |
-            const { label, sender } = context.payload;
-            if (label.name !== 'safe to test' || process.env.GITHUB_RUN_ATTEMPT !== '1') {
+            const { label, sender, pull_request: pr } = context.payload;
+            if (label?.name !== 'safe to test' || process.env.GITHUB_RUN_ATTEMPT !== '1') {
               return core.setFailed('Apply the safe to test label again after review.');
+            }
+            if (!pr?.head?.repo?.fork || !pr.head.sha) {
+              return core.setFailed('A fork and a reviewed commit are required.');
             }
             const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
               ...context.repo, username: sender.login,
             });
             if (!['admin', 'maintain', 'write'].includes(data.permission)) {
               return core.setFailed('The labeler must have write access.');
+            }
+            const { data: current } = await github.rest.pulls.get({
+              ...context.repo, pull_number: pr.number,
+            });
+            if (current.state !== 'open' || current.head.repo?.id !== pr.head.repo.id ||
+                current.head.sha !== pr.head.sha ||
+                !current.labels.some(item => item.name === label.name)) {
+              return core.setFailed('The reviewed fork, commit or label is no longer current.');
             }
 
       # Only the trusted default branch supplies build instructions and dependencies.
@@ -61,17 +72,7 @@ jobs:
 
       - name: Check that the review still applies before fetching samples
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        with:
-          script: |
-            const { label, pull_request: pr } = context.payload;
-            const { data: current } = await github.rest.pulls.get({
-              ...context.repo, pull_number: pr.number,
-            });
-            if (current.state !== 'open' || !current.head.repo?.fork ||
-                current.head.repo.id !== pr.head.repo?.id || current.head.sha !== pr.head.sha ||
-                !current.labels.some(item => item.name === label.name)) {
-              return core.setFailed('The reviewed fork, commit or label is no longer current.');
-            }
+        with: *review
 
       - name: Fetch private samples
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -84,11 +85,17 @@ jobs:
             map
             trajectory_sample
 
-      # Only the test fixtures cross into the container. Discard all guest output.
-      - name: Run the suite offline without exporting logs, artifacts or coverage
+      - name: Package only the test fixtures
         run: |
           git -C private-samples archive -o "$RUNNER_TEMP/samples.tar" HEAD -- map trajectory_sample
           chmod 0444 "$RUNNER_TEMP/source.tar.gz" "$RUNNER_TEMP/samples.tar"
+
+      - name: Recheck authorization after downloading the samples
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with: *review
+
+      - name: Run the suite offline without exporting logs, artifacts or coverage
+        run: |
           docker run --rm --network none --log-driver none --cap-drop ALL \
             --security-opt no-new-privileges --pids-limit 512 --memory 8g --user 1000:1000 \
             --mount "type=bind,src=$RUNNER_TEMP/source.tar.gz,dst=/source.tar.gz,readonly" \

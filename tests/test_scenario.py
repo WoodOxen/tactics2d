@@ -5,7 +5,6 @@
 
 import csv
 import gzip
-import inspect
 import json
 import math
 import sys
@@ -421,6 +420,15 @@ def test_xodr_route_after_local_export(tmp_path):
     assert planned.lane_ids == [lane.id_ for lane in route]
 
 
+def test_direct_selection_shares_actors_and_preserves_required_ids():
+    actors = {0: actor(0), 1: actor(1, kind=Pedestrian), 2: actor(2, kind=Pedestrian)}
+    policy = ParticipantFilter(types=("vehicle",))
+    selected = policy.select(actors, region=None, required={1}, fps=25)
+    assert list(selected) == [0, 1]
+    assert selected is not actors
+    assert all(selected[key] is actors[key] for key in selected)
+
+
 def test_filter_ids_are_typed():
     b = ScenarioBuilder({1: actor(1), "1": actor("1")})
     options = dict(duration_s=4, fps=10, start_time_ms=0)
@@ -524,8 +532,31 @@ def test_restored_template_geometry(tmp_path, suffix, kind, template):
         assert restored.get_pose(0)[1] == pytest.approx(original.width / 2)
 
 
-def test_batch_and_single_window_options_match():
-    assert inspect.signature(ScenarioBuilder.build) == inspect.signature(ScenarioBuilder._assemble)
+def test_batch_and_single_window_options_match(tmp_path):
+    source = ScenarioBuilder({0: actor(0), "0": actor("0", x=50)}, road())
+    options = dict(
+        duration_s=4,
+        fps=10,
+        ego_id=0,
+        groups={"both": [0, "0"]},
+        target_ids=["0"],
+        region=Region.bbox(12, 18, -3, 3),
+        map_filter=MapFilter(mode="clip"),
+        participant_filter=ParticipantFilter(max_count=2),
+        max_gap_ms=0,
+    )
+    expected = source.build(start_time_ms=0, **options)
+    window = next(source.windows(**options))
+    source.export(tmp_path, workers=2, **options)
+    for scene in (window, Scenario.load(tmp_path / "scene_0.tactics")):
+        assert scene.time_range == expected.time_range
+        assert scene.ego_id == expected.ego_id == 0
+        assert scene.groups == expected.groups
+        assert scene.target_ids == expected.target_ids
+        assert scene.ego.trajectory.frames == expected.ego.trajectory.frames
+        assert scene.map_.boundary == expected.map_.boundary
+        assert scene.external_links == expected.external_links
+        assert not scene.interpolated_frames
 
 
 @pytest.mark.parametrize("workers", [1, 4])

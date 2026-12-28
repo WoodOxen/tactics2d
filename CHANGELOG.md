@@ -128,7 +128,8 @@
   consistently in both sample formats.
 - Keep INTERACTION pedestrian IDs reproducible for repeated reads and handle empty LevelX
   selections. Render string and integer participant IDs together in the bird's-eye camera.
-
+- Preserve participant type labels passed to constructors and keep the generic
+  `other` camera marker when no specific label is available.
 - Preserve scenario map bounds on reload and remove SUMO turns when a local map
   loses any required internal lane or directed connection.
 - Restore cyclist footprints and pedestrian radii from saved scenario dimensions.

@@ -64,7 +64,8 @@ class ParticipantFilter:
 
     Use any_frame, all_frames or at_frame (absolute reference_time_ms). Limit by
     distance to the core, then stable typed ID. Mandatory IDs count toward max_count.
-    A custom_filter receives an isolated participant and returns a boolean.
+    A custom_filter takes a participant and returns a boolean. ScenarioBuilder
+    passes window-local copies to the callback. Direct calls to select share inputs.
     """
 
     buffer_m: float = 0
@@ -94,7 +95,7 @@ class ParticipantFilter:
                 raise ValueError("Pass a collection of participant types, e.g. ['vehicle']")
             object.__setattr__(self, "types", tuple(self.types))
 
-    def matches_type(self, actor):
+    def _matches_type(self, actor):
         """Match a parser label or a lowercase participant class name."""
         return (
             self.types is None
@@ -103,7 +104,21 @@ class ParticipantFilter:
         )
 
     def select(self, actors, region, required, fps):
-        """Return selected participants, raising ValueError on conflicting rules."""
+        """Select participants from one sampled window.
+
+        Args:
+            actors (dict): Participants keyed by ID, sampled at the same rate.
+            region (Polygon | MultiPolygon | None): Region in metres. None skips spatial filtering.
+            required (set): IDs to retain regardless of the filters. Use set() for none.
+            fps (float): Positive sampling rate of the window in Hz.
+
+        Returns:
+            selected (dict): Selected IDs mapped to the original participants. Treat these objects
+                as read-only, including inside custom_filter.
+
+        Raises:
+            ValueError: If rules conflict or a required participant is missing.
+        """
         if not all(isfinite(x) and x >= 0 for x in (self.buffer_m, self.min_duration_s)):
             raise ValueError("Negative or non-finite participant buffer or duration")
         if self.selection_mode not in {"any_frame", "all_frames", "at_frame"}:
@@ -147,7 +162,7 @@ class ParticipantFilter:
         return {pid: p for pid, p in actors.items() if pid in chosen}
 
     def _distance(self, actor, region, fps, bounds):
-        if not self.matches_type(actor):
+        if not self._matches_type(actor):
             return None
         states = actor.trajectory.history_states
         if len(states) / fps < self.min_duration_s:
