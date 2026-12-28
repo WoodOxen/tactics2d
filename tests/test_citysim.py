@@ -128,6 +128,46 @@ def test_preview_rejects_empty_grid(tmp_path):
         load_citysim_preview_scene(tmp_path, file, frames=2)
 
 
+@pytest.mark.parametrize("projected", [False, True])
+def test_preview_start_collects_only_time_summary(tmp_path, road, monkeypatch, projected):
+    from tactics2d.display.renderers.web.preview import load_citysim_preview_scene
+
+    options = dict(fps=30, target_fps=10)
+    gps = None
+    if projected:
+        options.update(xodr_file=road.name, course_axis_deg=90, skip_missing_gps=True)
+        gps = [(-81, 0), (-1, -1), (-81, 91), (-81, 0), (-81, 0)]
+    file = recording(tmp_path, [12, 0, 1, 6, 3], gps)
+    (tmp_path / "citysim.json").write_text(json.dumps(options))
+    collect = pl.LazyFrame.collect
+    heights = []
+
+    def capture(query, *args, **kwargs):
+        data = collect(query, *args, **kwargs)
+        heights.append(data.height)
+        return data
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", capture)
+    scene = load_citysim_preview_scene(tmp_path, file, frames=1)
+    assert scene.frame_ids == ([100] if projected else [0])
+    assert heights[0] == 1
+
+
+def test_time_range_validates_frames_and_projected_samples(tmp_path, road):
+    options = dict(xodr_file=road, course_axis_deg=90, target_fps=10)
+    parser = CitySimParser(**options, skip_missing_gps=True)
+    file = recording(tmp_path, [0, 3], [(-1, -1), (-1, -1)])
+    assert parser.get_time_range(file, tmp_path) == (math.inf, -math.inf)
+    with pytest.raises(ValueError, match="2 missing GPS positions"):
+        CitySimParser(**options).get_time_range(file, tmp_path)
+    file = recording(tmp_path, [0, 3], [(-81, 0), (-81, 91)])
+    with pytest.raises(ValueError, match="Invalid CitySim GPS"):
+        parser.get_time_range(file, tmp_path)
+    file = recording(tmp_path, [0, 1.5], [(-81, 0), (-1, -1)])
+    with pytest.raises(ValueError, match="frameNum"):
+        parser.get_time_range(file, tmp_path)
+
+
 @pytest.mark.parametrize(
     "options",
     [
@@ -197,6 +237,9 @@ def test_catalog_after_integer_gps_sentinels(tmp_path, late_gps_recording):
 
 def test_projection_requires_metric_reference_and_gps(tmp_path, road):
     parser = CitySimParser(xodr_file=road, course_axis_deg=90)
+    (tmp_path / "partial.csv").write_text("frameNum,carCenterLon\n1,-81\n")
+    with pytest.raises(ValueError, match="carCenterLat"):
+        parser.get_time_range("partial.csv", tmp_path)
     file = recording(tmp_path, [0])
     with pytest.raises(ValueError, match="carCenter"):
         parser.parse_trajectory(file, tmp_path)

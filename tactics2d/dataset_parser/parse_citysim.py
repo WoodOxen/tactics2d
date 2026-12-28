@@ -21,6 +21,20 @@ from .trajectory_assembly import assemble_trajectories, observation_range
 from .trajectory_parse_result import TrajectoryParseResult
 
 
+def _gps_flags():
+    lon, lat = pl.col("carCenterLon"), pl.col("carCenterLat")
+    missing = ((lon == -1) & (lat == -1)).fill_null(False)
+    valid = lon.is_between(-180, 180) & lat.is_between(-90, 90)
+    return missing, ~valid.fill_null(False)
+
+
+def _collect_summary(query):
+    """Stream scalar reductions across the supported Polars versions."""
+    if tuple(map(int, pl.__version__.split(".")[:2])) < (1, 30):
+        return query.collect(streaming=True)
+    return query.collect(engine="streaming")
+
+
 class CitySimParser:
     """This class implements a parser of the CitySim Dataset.
 
@@ -101,19 +115,19 @@ class CitySimParser:
         except TypeError as exc:
             raise ValueError(f"Invalid CitySim configuration in {path}: {exc}") from exc
 
-    def _valid_gps(self, df, path):
-        missing = (pl.col("carCenterLon") == -1) & (pl.col("carCenterLat") == -1)
-        count = df.select(missing.sum()).item()
+    def _check_gps(self, path, count, invalid):
         if count:
             if not self.skip_missing_gps:
                 raise ValueError(f"{count} missing GPS positions (-1, -1) in {path}")
             logging.warning("Skipping %s missing GPS positions in %s", count, path)
-            df = df.filter(~missing.fill_null(False))
-        lon = df["carCenterLon"].to_numpy()
-        lat = df["carCenterLat"].to_numpy()
-        if not (np.all(np.abs(lon) <= 180) and np.all(np.abs(lat) <= 90)):
+        if invalid:
             raise ValueError(f"Invalid CitySim GPS position in {path}")
-        return df
+
+    def _valid_gps(self, df, path):
+        missing, invalid = _gps_flags()
+        count, bad = df.select(missing.sum(), invalid.any().alias("invalid")).row(0)
+        self._check_gps(path, count, bad)
+        return df.filter(~missing) if count else df
 
     def _project(self, df):
         from pyproj import Proj
@@ -143,8 +157,8 @@ class CitySimParser:
             pl.Series("heading (radian)", np.arctan2(np.sin(yaw), np.cos(yaw))),
         )
 
-    def _read_source(self, path, columns, *, predicate=None):
-        """Collect selected source rows, or all raw rows for catalog diagnostics."""
+    def _read_source(self, path, columns, *, predicate=None, summary=None):
+        """Apply row selection and optional scalar reductions before collecting."""
         schema = None
         if self.xodr_file is not None:
             # Integer (-1, -1) sentinels can fill the entire inference sample.
@@ -156,22 +170,31 @@ class CitySimParser:
             ).select(columns)
             if predicate is not None:
                 query = query.filter(predicate)
+            if summary is not None:
+                return _collect_summary(query.select(**summary))
             return query.collect()
         except pl.exceptions.ColumnNotFoundError as exc:
-            raise ValueError(f"Missing CitySim columns in {path}: {exc}") from exc
+            # Older Polars can substitute override names for a short CSV header.
+            header = pl.scan_csv(path, glob=False, infer_schema_length=0).collect_schema()
+            missing = ", ".join(name for name in columns if name not in header)
+            raise ValueError(f"Missing CitySim columns in {path}: {missing or exc}") from exc
 
-    def _read_grid(self, path, columns, *, time_range=None, ids=None):
+    def _grid_expressions(self):
         frame = pl.col("frameNum")
         number = frame.cast(pl.Int64, strict=False)
         stamp = number * 1000 // self.fps
         selected = number % (self.fps // self.target_fps) == 0
+        invalid = number.is_null() | (number < 0) | (frame != number)
+        return stamp, selected, invalid
+
+    def _read_grid(self, path, columns, *, time_range=None, ids=None):
+        stamp, selected, invalid = self._grid_expressions()
         if ids is not None:
             selected &= pl.col("carId").is_in([int(i) for i in ids])
         if time_range is not None:
             selected &= stamp.is_between(*time_range)
 
         # Keep invalid frames visible to validation even outside the requested grid.
-        invalid = number.is_null() | (number < 0) | (frame != number)
         df = self._read_source(path, columns, predicate=selected | invalid)
         if df.select(invalid.any()).item():
             raise ValueError("CitySim frameNum must be a nonnegative integer")
@@ -191,10 +214,23 @@ class CitySimParser:
             ValueError: If frame numbers or required GPS positions are invalid.
         """
         path = Path(folder) / file
-        df = self._read_grid(path, ["frameNum"])
+        stamp, selected, invalid = self._grid_expressions()
+        summary = {"invalid_frame": invalid.any()}
         if self.xodr_file is not None:
-            df = self._valid_gps(df, path)
-        return observation_range(df["frameNum (ms)"])
+            missing, bad = _gps_flags()
+            summary.update(missing=missing.sum(), invalid_gps=bad.any())
+            stamp = pl.when(~missing).then(stamp)
+        summary.update(first=stamp.min(), last=stamp.max())
+        bounds = self._read_source(
+            path, ["frameNum"], predicate=selected | invalid, summary=summary
+        ).row(0, named=True)
+        if bounds["invalid_frame"]:
+            raise ValueError("CitySim frameNum must be a nonnegative integer")
+        if self.xodr_file is not None:
+            self._check_gps(path, bounds["missing"], bounds["invalid_gps"])
+        if bounds["first"] is None:
+            return math.inf, -math.inf
+        return bounds["first"], bounds["last"]
 
     def _read_tracks(self, path, time_range=None, ids=None):
         columns = ["carId", "frameNum", "carCenterXft", "carCenterYft", "course", "speed"]

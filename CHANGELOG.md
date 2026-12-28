@@ -166,6 +166,8 @@
 - Show recorded playback progress in the browser alongside dataset previews. Respect pauses
   during sensor generation, finish empty dataset loops and report invalid playback rates.
 
+- Stream CitySim time bounds so default previews can find the first valid
+  frame without collecting the entire recording's timestamps and GPS positions.
 - Filter CitySim vehicle IDs and time windows during CSV scanning to reduce
   memory use for small selections from large recordings.
 - Read fractional CitySim GPS coordinates after long runs of missing positions
