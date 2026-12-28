@@ -40,6 +40,7 @@ nav:
     - tactics2d.traffic: "api/traffic.md"
   - Tutorials:
     - Browser preview: "tutorial/browser_frontend.md"
+    - Exporting scenarios: "tutorial/scenario_export.md"
     - Visualizing datasets: "tutorial/dataset_visualization.ipynb"
     - Interpolation curves: "tutorial/interpolator_visualization.ipynb"
     - Graph search: "tutorial/graph_search_demo.ipynb"
@@ -131,6 +132,7 @@ plugins:
             tactics2d.traffic: 交通场景 · traffic
             Tutorials: 教程
             Browser preview: 浏览器预览
+            Exporting scenarios: 导出独立场景
             Visualizing datasets: 数据集可视化
             Interpolation curves: 插值曲线
             Graph search: 图搜索

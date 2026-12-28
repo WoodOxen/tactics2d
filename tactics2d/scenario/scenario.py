@@ -3,16 +3,17 @@
 
 """Independent, offline traffic samples using native Tactics2D objects."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from math import isfinite
 
 from tactics2d.map.element import Map
+from tactics2d.map.extraction import validate_map
 from tactics2d.participant.element import ParticipantBase
-from tactics2d.participant.trajectory import State
+from tactics2d.participant.trajectory import State, frame_grid
 
 from . import io
-from .map_extraction import validate_map
-from .sampling import grid
 from .selection import ParticipantID, check_id
 
 
@@ -45,21 +46,20 @@ def _validate_track(pid, p, valid):
     for frame, s in traj.history_states.items():
         if frame not in valid or frame != s.frame:
             raise ValueError(f"Off-grid frame {frame} on {pid!r}")
-        if (
-            s.x is None
-            or s.y is None
-            or any(
-                v is not None and not isfinite(v)
-                for v in (getattr(s, k) for k in State.__annotations__)
-            )
-        ):
-            raise ValueError(f"Invalid state on {pid!r} at {frame} ms")
+        for name in State.__annotations__:
+            value = getattr(s, name)
+            if value is None and name not in ("x", "y"):
+                continue
+            if value is None or not isfinite(value):
+                raise ValueError(f"Invalid state on {pid!r} at {frame} ms")
 
 
 @dataclass
 class Scenario:
-    """A self-contained sample with an absolute half-open time_range in milliseconds.
+    """A self-contained traffic sample.
 
+    time_range is [start_ms, stop_ms) in absolute milliseconds. The last grid
+    timestamp is frames[-1].
     IDs retain their integer or string types. fps is the output grid rate in Hz.
     Actors may be absent on some frames. Positions are map metres and headings radians.
     """
@@ -79,7 +79,7 @@ class Scenario:
     @property
     def frames(self):
         """Return grid timestamps in absolute milliseconds."""
-        return grid(*self.time_range, self.fps)
+        return frame_grid(*self.time_range, self.fps)
 
     @property
     def duration(self):
@@ -171,14 +171,17 @@ class Scenario:
     def visualize(self, ax=None, *, labels=False):
         """Draw trajectories in metres, optionally labeling IDs and groups. Return the axes."""
         from matplotlib import pyplot as plt
+        from shapely.geometry.polygon import orient
+        from shapely.plotting import patch_from_polygon
 
         if ax is None:
             _, ax = plt.subplots()
         if self.map_ is not None:
             for area in self.map_.areas.values():
-                ax.fill(*area.geometry.exterior.xy, color="0.92")
+                ax.add_patch(patch_from_polygon(orient(area.geometry), color="0.92"))
             for lane in self.map_.lanes.values():
-                ax.plot(*lane.geometry.xy, color="0.75", linewidth=0.8)
+                line = lane.geometry if lane.geometry is not None else lane.explicit_centerline
+                ax.plot(*line.xy, color="0.75", linewidth=0.8)
             for line in self.map_.roadlines.values():
                 ax.plot(*line.geometry.xy, color="0.5", linewidth=0.5)
         for key, actor in self.participants.items():

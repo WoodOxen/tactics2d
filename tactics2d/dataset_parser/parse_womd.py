@@ -16,11 +16,13 @@ import numpy as np
 import shapely
 from shapely.geometry import LineString, Point, Polygon
 
-from tactics2d.dataset_parser.womd_proto import scenario_pb
 from tactics2d.geometry import polyline
 from tactics2d.map.element import Area, Lane, LaneRelationship, Map, Regulatory, RoadLine
 from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
+
+from .boundary_references import resolve_boundary_ids
+from .womd_proto import scenario_pb
 
 # Workers share framing offsets, but decode scenarios independently.
 _OFFSET_CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "tactics2d", "waymo_offsets")
@@ -544,6 +546,11 @@ class WOMDParser:
                 lane_feature, lane_subtype, centerline, index
             )
 
+            tags = {
+                "interpolating": lane_feature.interpolating,
+                "boundary_segments": boundary_segments,
+            }
+            resolve_boundary_ids(line_ids, map_.roadlines, tags)
             lane = Lane(
                 id_="%05d" % map_feature.id,
                 left_side=left_side,
@@ -553,10 +560,7 @@ class WOMDParser:
                 subtype=lane_subtype,
                 speed_limit=lane_feature.speed_limit_mph,
                 speed_limit_unit="mi/h",
-                custom_tags={
-                    "interpolating": lane_feature.interpolating,
-                    "boundary_segments": boundary_segments,
-                },
+                custom_tags=tags,
             )
 
             for entry_lane in lane_feature.entry_lanes:
@@ -660,6 +664,8 @@ class WOMDParser:
         overlap, the closest boundary on that side determines the offset. Missing
         samples are interpolated by index. A lane with only one measured side
         mirrors its offsets, and a lane with neither uses its subtype's default width.
+        Only resolved roadlines appear in ``lane.line_ids``. Missing IDs are retained
+        in ``lane.custom_tags["missing_line_ids"]`` and in the original boundary segments.
 
         Args:
             scenario_id (str or int, optional): Scenario ID or record index.

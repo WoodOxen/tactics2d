@@ -65,6 +65,9 @@ Suggested gitmoji mapping:
 Select the labels that match this PR.
 请选择与本 PR 对应的标签。
 
+Only maintainers may apply `safe to test` after reviewing the current fork commit for access to private samples. Review again and reapply after each push.
+仅限维护者在审核外部 PR 当前提交并确认可以访问私有样本后添加 `safe to test`。每次推送后需重新审核并再次添加。
+
 ### Type labels
 
 - [ ] `bug`
@@ -80,7 +83,6 @@ Select the labels that match this PR.
 - [ ] `question`
 - [ ] `needs info`
 - [ ] `help wanted`
-- [ ] `safe to test`
 - [ ] `wontfix`
 
 ### Area labels

@@ -69,6 +69,8 @@ class BEVCamera(SensorBase):
             return element.custom_tags.get("type") or "junction"
         if hasattr(element, "subtype") and element.subtype:
             return element.subtype
+        elif isinstance(element, Other):
+            return "other" if not element.type_ or element.type_ == "unknown" else element.type_
         elif hasattr(element, "type_") and element.type_:
             return element.type_
         elif isinstance(element, Area):
@@ -83,8 +85,6 @@ class BEVCamera(SensorBase):
             return "cyclist"
         elif isinstance(element, Pedestrian):
             return "pedestrian"
-        elif isinstance(element, Other):
-            return "other"
 
         return "default"
 

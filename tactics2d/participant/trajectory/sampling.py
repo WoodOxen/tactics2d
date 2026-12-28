@@ -1,0 +1,125 @@
+# Copyright (C) 2026, Tactics2D Authors. Released under the GNU GPLv3.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Sample trajectory observations and poses on millisecond grids."""
+
+from bisect import bisect_left
+from copy import deepcopy
+from fractions import Fraction
+from math import atan2, ceil, cos, sin
+from numbers import Integral
+
+import numpy as np
+
+from .state import State
+
+
+def integer(value, name):
+    """Return a native integer, rejecting booleans and fractional values."""
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    return int(value)
+
+
+def _aligned_grid(start, stop, step_ms, origin):
+    first = start + (origin - start) % step_ms
+    return list(range(first, stop, step_ms))
+
+
+def frame_grid(start: int, stop: int, fps: float) -> list[int]:
+    """Return absolute millisecond timestamps for a half-open interval.
+
+    Args:
+        start: First output timestamp in milliseconds.
+        stop: Exclusive end timestamp in milliseconds.
+        fps: Output frequency in Hz, up to 1000 Hz.
+
+    Raises:
+        ValueError: If the interval does not contain a positive whole number
+            of periods, the rate is invalid, or the bounds are not integers.
+    """
+    start = integer(start, "start")
+    stop = integer(stop, "stop")
+    span = stop - start
+    rate = Fraction(str(fps))
+    count = round(span * rate / 1000)
+    # A serialized rate such as 30000/1001 has only a floating-point
+    # representation. Require the exact grid rate to round to that same float.
+    if not 0 < rate <= 1000 or count <= 0 or 1000 * count / span != float(rate):
+        raise ValueError("Choose 0 < fps <= 1000 and a duration containing whole sample periods")
+    if span % count == 0:
+        return _aligned_grid(start, stop, span // count, start)
+    # Round each offset from the same origin to avoid drift at rates such as 30 Hz.
+    return [start + i * span // count for i in range(count)]
+
+
+def _between(a, b, t):
+    fraction = (t - a.frame) / (b.frame - a.frame)
+    values = {}
+    for field in State.__annotations__:
+        if field == "frame":
+            continue
+        x, y = getattr(a, field), getattr(b, field)
+        value = None
+        if x is not None and y is not None:
+            delta = y - x
+            if field == "heading":
+                delta = atan2(sin(delta), cos(delta))
+            value = x + fraction * delta
+        values[field.lstrip("_")] = value
+    return State(t, **values)
+
+
+def sample_states(source, frames, stop, max_gap_ms, *, copy_states=True):
+    """Return states and interpolation timestamps on a precomputed window grid.
+
+    Only observations in [frames[0], stop) can contribute. A caller that defers
+    copying exact observations must isolate them before exposing its results.
+    """
+    times = source.frames
+    first = bisect_left(times, frames[0])
+    last = bisect_left(times, stop, first)
+    if first == last:
+        return {}, []
+    limit = max_gap_ms
+    if limit is None:
+        limit = ceil(1000 / source.fps) if source.fps else 0
+    observed = source.history_states
+    result = {}
+    interpolated = []
+    for t in frames:
+        if t >= stop:
+            break
+        if t in observed:
+            result[t] = deepcopy(observed[t]) if copy_states else observed[t]
+        elif limit:
+            i = bisect_left(times, t, first, last)
+            if i == last:
+                break
+            if i > first and times[i] - times[i - 1] <= limit:
+                result[t] = _between(observed[times[i - 1]], observed[times[i]], t)
+                interpolated.append(t)
+    return result, interpolated
+
+
+def sample_poses(trajectory, step_ms, origin_ms):
+    """Interpolate dense XY and heading arrays for full-track pose playback.
+
+    Align the grid to origin_ms and include the last observation when aligned.
+    Unlike windowed state sampling, playback bridges all observed gaps. Return
+    None when fewer than two grid points lie on the trajectory.
+    """
+    if step_ms <= 0:
+        raise ValueError("step_ms must be positive.")
+    if len(trajectory) < 2:
+        return None
+    origin = trajectory.first_frame if origin_ms is None else int(origin_ms)
+    grid = _aligned_grid(trajectory.first_frame, trajectory.last_frame + 1, step_ms, origin)
+    if len(grid) < 2:
+        return None
+    states = trajectory.history_states.values()
+    times = np.asarray(trajectory.frames, dtype=float)
+    xs = np.interp(grid, times, [state.x for state in states])
+    ys = np.interp(grid, times, [state.y for state in states])
+    headings = np.interp(grid, times, np.unwrap([state.heading for state in states]))
+    return grid, np.column_stack((xs, ys)), headings

@@ -58,9 +58,10 @@ class Map:
         boundary (tuple): The boundary of the map expressed in the form of (min_x, max_x, min_y, max_y). This attribute is **read-only**.
     """
 
-    # Older serialized maps have neither of these transient attributes.
+    # Defaults for older serialized maps without these transient attributes.
     _pending_elements = None
     _unindexed_lane_ids = None
+    _centerline_revision = None
 
     def __init__(self, name: str = None, scenario_type: str = None, country: str = None):
         """Initialize the attributes in the class.
@@ -120,7 +121,7 @@ class Map:
     def _register_element(self, element):
         self._boundary = None
         if self._pending_elements is not None:
-            if isinstance(element, Node) or getattr(element, "geometry", None) is not None:
+            if isinstance(element, Node) or self._get_element_geometry(element) is not None:
                 self._pending_elements[element.id_] = element
                 return
             # An element losing its geometry also loses its position in the index.
@@ -144,8 +145,13 @@ class Map:
             if isinstance(element, Node):
                 self._element_geometries[key] = next(node_points)
             else:
-                self._element_geometries[key] = element.geometry
-                geometries.append(element.geometry)
+                geometry = self._get_element_geometry(element)
+                if geometry is None:
+                    # The centerline may have been cleared before the batch was flushed.
+                    self._element_geometries.pop(key, None)
+                    continue
+                self._element_geometries[key] = geometry
+                geometries.append(geometry)
 
         self._spatial_index_dirty = True
         self._pending_elements.clear()
@@ -157,9 +163,26 @@ class Map:
         if geometries:
             self._extend_boundary(*shapely.total_bounds(geometries))
 
+    def _sync_spatial_data(self):
+        """Check for changed centerlines once after edits, including edits to shared lanes."""
+        self._flush_batch()
+        revision = Lane._centerline_revision
+        if self._centerline_revision is revision:
+            return
+        for key, lane in self.lanes.items():
+            if (
+                lane.geometry is None
+                and self._element_geometries.get(key) is not lane.explicit_centerline
+            ):
+                self._add_element_to_spatial_index(key, lane)
+                self._unindexed_lane_ids = None
+                self._boundary = None
+                self._min_x = self._max_x = self._min_y = self._max_y = None
+        self._centerline_revision = revision
+
     @property
     def boundary(self):
-        self._flush_batch()
+        self._sync_spatial_data()
         if self._boundary is not None:
             return self._boundary
 
@@ -170,7 +193,7 @@ class Map:
                 ys = [node.y for node in self.nodes.values()]
                 self._extend_boundary(min(xs), min(ys), max(xs), max(ys))
             geometries = [
-                element.geometry
+                self._get_element_geometry(element)
                 for group in (self.lanes, self.areas, self.roadlines)
                 for element in group.values()
             ]
@@ -190,12 +213,11 @@ class Map:
 
     def _get_element_geometry(self, element):
         """Get geometry object for spatial indexing."""
-        if hasattr(element, "geometry") and element.geometry is not None:
-            return element.geometry
-        elif hasattr(element, "x") and hasattr(element, "y"):
-            # Node or similar point element
+        if isinstance(element, Node):
             return Point(element.x, element.y)
-        return None
+        if isinstance(element, Lane) and element.geometry is None:
+            return element.explicit_centerline
+        return getattr(element, "geometry", None)
 
     def _update_boundary_with_element(self, element):
         """Extend the cached map bounds using one element's XY extent."""
@@ -208,7 +230,7 @@ class Map:
             xmin = xmax = element.x
             ymin = ymax = element.y
         else:
-            geometry = getattr(element, "geometry", None)
+            geometry = self._get_element_geometry(element)
             if geometry is None:
                 return
             xmin, ymin, xmax, ymax = geometry.bounds
@@ -239,7 +261,7 @@ class Map:
 
     def _ensure_spatial_index(self) -> bool:
         """Flush pending changes and report whether an index is available."""
-        self._flush_batch()
+        self._sync_spatial_data()
         if not HAS_STRTREE:
             return False
         if self._spatial_index_dirty:
@@ -281,6 +303,36 @@ class Map:
             return []
         query_box = shapely.box(bbox[0], bbox[2], bbox[1], bbox[3])
         return [self._spatial_ids[i] for i in self._spatial_index.query(query_box)]
+
+    def extract(
+        self,
+        region: Optional[Union[shapely.Polygon, shapely.MultiPolygon]] = None,
+        *,
+        mode: str = "select",
+        topology_depth: int = 0,
+        buffer_m: float = 0,
+        time_range: Optional[Tuple[int, int]] = None,
+    ) -> tuple["Map", dict]:
+        """Return an independent map and the lane links excluded by extraction.
+
+        Args:
+            region: A polygon in map coordinates, or None for a full copy.
+            mode: "select" retains whole features, "clip" cuts simple geometries.
+            topology_depth: Number of additional lane hops in selection mode.
+            buffer_m: Outward expansion of the polygon in metres.
+            time_range: Optional half-open interval of absolute milliseconds for signals.
+
+        Returns:
+            The independent map and excluded links grouped by lane ID and relation.
+
+        Raises:
+            ValueError: If the region, mode or clipped geometry is unsupported.
+        """
+        from tactics2d.map.extraction import MapFilter
+
+        return MapFilter(buffer_m=buffer_m, topology_depth=topology_depth, mode=mode).extract(
+            self, region, time_range
+        )
 
     def _nearby_lane_ids(self, point, radius):
         """Include lanes with a centerline but no polygon in pose matching."""
@@ -645,7 +697,7 @@ class Map:
         Args:
             boundary (tuple): The boundary of the map expressed in the form of (min_x, max_x, min_y, max_y).
         """
-        self._flush_batch()
+        self._sync_spatial_data()
         self._boundary = boundary
         # Update min/max values from boundary
         if boundary is not None:

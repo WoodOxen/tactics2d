@@ -135,6 +135,14 @@ pytest tests/[test_file_name]::[test_function_name]
 
 Without the private sample repository, run `python -m pytest tests -m "not private_data"` after installing the test dependencies. Dependabot uses this command on the same platforms and Python versions as the full suite.
 
+#### Testing pull requests from forks
+
+Applying `safe to test` lets the current fork commit read private map and trajectory samples. Only maintainers with write access or higher should apply it, after reviewing the entire commit, including build scripts, tests and workflows. A push or a reopened PR requires another review. Remove and reapply the label to authorize the new run.
+
+[Test reviewed fork](.github/workflows/test_fork.yml) runs from the default branch and requires [Actions policies](https://docs.github.com/en/actions/concepts/about-actions-policies) to allow `pull_request_target`. Only the sample checkout uses `TRAJ_DATA_SCP`. The fork runs offline on Ubuntu with Python 3.11, CPU dependencies from the default branch and no credentials. Tests that require unavailable model checkpoints are skipped. The workflow publishes the result without test logs, artifacts or coverage. Timing and pass/fail are observable, so review the code before granting access.
+
+Check the commit SHA and result in **Test reviewed fork** before merging. The **Test Modules (pull_request)** check waits for that result, but the fork can change its own PR workflow.
+
 ## Demo
 
 `tactics2d` supports the parsing of various real-world trajectory datasets, including Argoverse, Dragon Lake Parking (DLP), INTERACTION, LevelX Series (highD, inD, rounD, ExiD), NuPlan, and Waymo Open Motion Dataset (WOMD). For more demos, please refer to the [documentation](https://tactics2d.readthedocs.io/en/latest/dataset-support/).
