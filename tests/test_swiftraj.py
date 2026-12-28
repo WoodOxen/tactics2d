@@ -4,13 +4,14 @@
 """Exercise SWIFTraj ingestion and map creation with synthetic observations."""
 
 import json
+import math
 from zipfile import ZipFile
 
 import numpy as np
 import polars as pl
 import pytest
 
-from tactics2d.dataset_parser import SWIFTrajParser
+from tactics2d.dataset_parser import SWIFTrajParser, TrajectoryParseResult
 from tools.swiftraj.build_map import build
 
 pytestmark = pytest.mark.dataset_parser
@@ -69,14 +70,19 @@ def test_formats_and_timestamps(recording, extension, fps):
     parser = SWIFTrajParser()
     assert parser.get_time_range(path) == (0, 1000)
     end = round(1000 / fps)
-    participants, bounds = parser.parse_trajectory(path.name, path.parent, (0, end), [7])
+    result = parser.parse_trajectory(path.name, path.parent, (0, end), [7])
+    assert isinstance(result, TrajectoryParseResult)
+    participants, bounds = result
     assert bounds == (0, end)
     assert participants[7].length == 6
     assert participants[7].width == 2
     track = participants[7].trajectory
     assert track.frames == [0, end]
     assert track.get_state(end).vx == pytest.approx(fps)
-    assert parser.parse_trajectory(path, ids=[88]) == ({}, (None, None))
+    assert parser.parse_trajectory(path, ids=[88]) == ({}, (math.inf, -math.inf))
+    empty = recording([0, 1], [0.0, 1.0], imputed=[1, 1], dt=1 / fps).with_suffix(extension)
+    assert parser.get_time_range(empty) == (math.inf, -math.inf)
+    assert parser.parse_trajectory(empty) == ({}, (math.inf, -math.inf))
 
 
 def test_causal_filter_and_gaps(recording):

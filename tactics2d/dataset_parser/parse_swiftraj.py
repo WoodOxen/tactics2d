@@ -17,6 +17,8 @@ from tactics2d.map.element import Area, Map, RoadLine
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
+from .trajectory_parse_result import TrajectoryParseResult
+
 _VEHICLE = ["vehicle_id", "vehicle_class", "vehicle_length", "vehicle_width"]
 _SAMPLES = ["frame_index", "ground_x", "ground_y", "is_imputed"]
 
@@ -128,16 +130,18 @@ class SWIFTrajParser:
     def __init__(self, *, smooth: bool = True):
         self.smooth = smooth
 
-    def get_time_range(self, file, folder="."):
-        """Return inclusive observed bounds in ms, or (None, None) for no observations."""
+    def get_time_range(self, file, folder=".") -> tuple[float, float]:
+        """Return inclusive observed bounds in ms, or (inf, -inf) for no observations."""
         meta, data = _read(Path(folder) / file)
         period = float(meta["frame_interval"]) * 1000
         if not data.height:
-            return None, None
+            return (math.inf, -math.inf)
         frames = data["frame_index"]
         return round(frames.min() * period), round(frames.max() * period)
 
-    def parse_trajectory(self, file, folder=".", time_range=None, ids=None):
+    def parse_trajectory(
+        self, file, folder=".", time_range=None, ids=None
+    ) -> TrajectoryParseResult:
         """Return vehicles by integer ID and actual inclusive bounds in milliseconds.
 
         Args:
@@ -147,7 +151,8 @@ class SWIFTrajParser:
             ids: Optional iterable of vehicle IDs.
 
         Returns:
-            A participant dictionary and (first, last), or ({}, (None, None)).
+            Participants keyed by integer ID and actual (first, last) bounds,
+            or an empty dictionary and (inf, -inf).
             Velocity components are in m/s and use the exact source frame interval.
 
         Raises:
@@ -191,7 +196,9 @@ class SWIFTrajParser:
                 key, type_=kind, trajectory=trajectory, length=length, width=width
             )
             bounds.extend((trajectory.frames[0], trajectory.frames[-1]))
-        return participants, (min(bounds, default=None), max(bounds, default=None))
+        if not bounds:
+            return TrajectoryParseResult({})
+        return TrajectoryParseResult(participants, (min(bounds), max(bounds)))
 
     def parse_map(self, file, folder=".", *, recording=None):
         """Load a swiftraj-map/1 JSON in local metres, optionally checking its recording.
