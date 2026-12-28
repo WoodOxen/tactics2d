@@ -152,14 +152,22 @@ class CitySimParser:
             (frame * 1000 // self.fps).alias("frameNum (ms)")
         )
 
-    def _read_grid(self, path, columns):
+    def _read_source(self, path, columns):
+        """Read raw observations before sampling or filtering missing GPS positions."""
+        schema = None
         if self.xodr_file is not None:
-            columns = [*columns, "carCenterLat", "carCenterLon"]
+            # Integer (-1, -1) sentinels can fill the entire inference sample.
+            schema = {"carCenterLat": pl.Float64, "carCenterLon": pl.Float64}
+            columns = [*columns, *schema]
         try:
-            data = pl.read_csv(path, columns=columns, infer_schema_length=2000)
+            return pl.read_csv(
+                path, columns=columns, schema_overrides=schema, infer_schema_length=2000
+            )
         except pl.exceptions.ColumnNotFoundError as exc:
             raise ValueError(f"Missing CitySim columns in {path}: {exc}") from exc
-        return self._on_grid(data)
+
+    def _read_grid(self, path, columns):
+        return self._on_grid(self._read_source(path, columns))
 
     def get_time_range(self, file: str, folder: str) -> tuple[float, float]:
         """Return inclusive first and last millisecond stamps on the configured grid.

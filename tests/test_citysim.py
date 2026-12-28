@@ -136,6 +136,40 @@ def test_projection_preserves_gap_and_skips_only_sentinel(tmp_path, road, caplog
         parser.parse_trajectory(file, tmp_path)
 
 
+@pytest.fixture
+def late_gps_recording(tmp_path, road):
+    gps = [(-1, -1)] * 2000 + [(-80.99999, -0.00001)] * 120
+    source = tmp_path / recording(tmp_path, range(len(gps)), gps=gps, speed=0)
+    config = tmp_path / "citysim.json"
+    options = dict(
+        fps=30, target_fps=10, xodr_file=road.name, course_axis_deg=90, skip_missing_gps=True
+    )
+    config.write_text(json.dumps(options))
+    return source, config
+
+
+def test_projection_after_integer_gps_sentinels(late_gps_recording):
+    source, config = late_gps_recording
+    parser = CitySimParser.from_config(config)
+    assert parser.get_time_range(source.name, source.parent) == (66700, 70600)
+    result = parser.parse_trajectory(source.name, source.parent)
+    track = result.participants[7].trajectory
+    assert track.frames == list(range(66700, 70700, 100))
+    assert track.initial_state.location == pytest.approx((500001.113, -1.105), abs=0.001)
+
+
+def test_catalog_after_integer_gps_sentinels(tmp_path, late_gps_recording):
+    from tactics2d.dataset_parser import CitySimCatalog
+    from tools.citysim.build_catalog import build, raw_issues
+
+    source, config = late_gps_recording
+    issues = list(raw_issues(source, CitySimParser.from_config(config)))
+    assert issues == [(i * 1000 // 30, 7, "missing_gps") for i in range(2000)]
+    output = tmp_path / "index"
+    build(source, config, output)
+    assert CitySimCatalog(output).windows(source.name) == [66700]
+
+
 def test_projection_requires_metric_reference_and_gps(tmp_path, road):
     parser = CitySimParser(xodr_file=road, course_axis_deg=90)
     file = recording(tmp_path, [0])

@@ -96,9 +96,7 @@ def driving_surface(path):
 def raw_issues(source, parser):
     """Inspect source keys and GPS sentinels before 10 Hz downsampling."""
     fields = ["carId", "frameNum"]
-    if parser.xodr_file is not None:
-        fields += ["carCenterLon", "carCenterLat"]
-    raw = pl.read_csv(source, columns=fields, infer_schema_length=2000).sort(["carId", "frameNum"])
+    raw = parser._read_source(source, fields).sort(fields)
     car = raw["carId"].to_numpy()
     if not np.isfinite(car).all() or (car % 1 != 0).any():
         raise ValueError(f"Invalid CitySim carId in {source}")

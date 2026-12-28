@@ -116,6 +116,8 @@
 
 ### Fixed
 
+- Read fractional CitySim GPS coordinates after long runs of missing positions
+  when parsing tracks and building quality catalogs.
 - Sort CitySim observations by vehicle and timestamp, reject duplicate samples,
   convert mph to m/s precisely and start previews at the first available frame.
 - Report unsuccessful RRT and RRT* searches with an empty main path and retain their explored
