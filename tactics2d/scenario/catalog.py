@@ -14,7 +14,7 @@ from zipfile import ZIP_STORED, ZipFile
 from tactics2d.participant.trajectory.sampling import integer as _integer
 
 from .batch import ordered_map
-from .builder import _manifest_row, validate_manifests
+from .builder import _manifest_reader, _manifest_row, validate_manifests
 from .scenario import Scenario
 from .selection import check_id
 
@@ -129,8 +129,8 @@ class ScenarioCatalog:
         self._entries = []
         for manifest in map(Path, manifests):
             root = manifest.resolve().parent
-            with manifest.open(encoding="utf-8", newline="") as stream:
-                for row in csv.DictReader(stream):
+            with _manifest_reader(manifest) as reader:
+                for row in reader:
                     self._entries.append(_entry(root, row))
 
     def __len__(self):

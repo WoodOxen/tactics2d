@@ -3,7 +3,6 @@
 
 """Measure complete offline exports and sequential sample loading on local storage."""
 
-import csv
 from dataclasses import dataclass
 from math import ceil
 from statistics import median
@@ -12,7 +11,7 @@ from time import perf_counter
 
 from tactics2d.participant.trajectory.sampling import integer as _integer
 
-from .builder import validate_manifests
+from .builder import _manifest_reader, validate_manifests
 from .catalog import ScenarioCatalog
 from .scenario import Scenario
 
@@ -100,8 +99,8 @@ def benchmark_export(
         count = validate_manifests(manifest)
         latencies = []
         total = empty = derived = 0
-        with manifest.open(encoding="utf-8", newline="") as stream:
-            for row in csv.DictReader(stream):
+        with _manifest_reader(manifest) as reader:
+            for row in reader:
                 path = manifest.parent / row["file"]
                 total += path.stat().st_size
                 start = perf_counter()

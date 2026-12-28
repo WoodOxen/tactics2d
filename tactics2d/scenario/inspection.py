@@ -44,8 +44,14 @@ def _payload(scene):
     if scene.map_ is not None:
         for lane in scene.map_.lanes.values():
             shape = _shape(lane)
-            lanes.append([_points(shape.exterior), shape.is_valid])
-        lines = [_points(line.geometry) for line in scene.map_.roadlines.values()]
+            if shape.geom_type == "Polygon":
+                lanes.append([_points(shape.exterior), shape.is_valid])
+            elif shape.geom_type == "MultiPolygon":
+                for part in shape.geoms:
+                    lanes.append([_points(part.exterior), part.is_valid])
+            elif shape.geom_type == "LineString":
+                lines.append(_points(shape))
+        lines.extend(_points(line.geometry) for line in scene.map_.roadlines.values())
     return dict(
         name=scene.id_,
         frames=frames,

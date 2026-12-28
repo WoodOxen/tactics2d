@@ -95,7 +95,11 @@ def _lane_index(map_):
     if map_ is None:
         return None
     shapes = [_shape(lane) for lane in map_.lanes.values()]
-    valid = [shape for shape in shapes if shape.is_valid and not shape.is_empty]
+    valid = [
+        shape
+        for shape in shapes
+        if shape.geom_type in {"Polygon", "MultiPolygon"} and shape.is_valid and shape.area > 0
+    ]
     return shapely.STRtree(valid) if valid else None
 
 

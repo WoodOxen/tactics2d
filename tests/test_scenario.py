@@ -1088,14 +1088,44 @@ def test_builder_preserves_fractional_grid(tmp_path, rate, duration, count):
 
 
 def test_large_diagnostics_in_manifest(tmp_path):
+    from tactics2d.scenario import benchmark_export
+
     actors = {str(i).zfill(36): actor(str(i).zfill(36), frames=[0]) for i in range(2100)}
-    manifest = ScenarioBuilder(actors, time_range=(0, 3900)).export(tmp_path, duration_s=4, fps=10)
+    builder = ScenarioBuilder(actors, time_range=(0, 3900))
+    manifest = builder.export(tmp_path / "export", duration_s=4, fps=10)
     previous = csv.field_size_limit()
     assert manifest.stat().st_size > 131072
     assert validate_manifests(manifest) == 1
     with pytest.raises(ValueError, match="Overlapping"):
         validate_manifests(manifest, manifest)
+    catalog = ScenarioCatalog(manifest)
+    assert len(catalog) == 1
+    assert len(list(catalog.iter_batches(1))) == 1
+    archive = tmp_path / "large.zip"
+    assert catalog.pack(archive) == archive
+    result = benchmark_export(builder, duration_s=4, fps=10, batch_size=1)
+    assert result.samples == 1
     assert csv.field_size_limit() == previous
+
+
+def test_centerline_only_lane_screening_and_inspection(tmp_path):
+    m = Map()
+    m.add_lane(Lane("line", centerline=LineString([(0, 0), (10, 0)])))
+    scene = ScenarioBuilder({"AV": actor()}, m).build(
+        start_time_ms=0, duration_s=0.4, fps=10, ego_id="AV"
+    )
+    decision = QualityRules(scope="ego", min_lane_fraction=0.5).evaluate(scene)
+    assert not decision.accepted
+    assert decision.tracks[0].lane_fraction is None
+    assert decision.tracks[0].failures == ("min_lane_fraction",)
+
+    report = scene.inspect_html(tmp_path / "centerline.html")
+    html = report.read_text(encoding="utf-8")
+    prefix = '<script id="scene" type="application/json">'
+    start = html.index(prefix) + len(prefix)
+    payload = json.loads(html[start : html.index("</script>", start)])
+    assert payload["lanes"] == []
+    assert payload["lines"] == [[[0.0, 0.0], [10.0, 0.0]]]
 
 
 @pytest.mark.parametrize("suffix", [".pt", ".tactics"])
