@@ -36,7 +36,7 @@
   - 🚲 交通参与者：提供多种内置交通参与者，具备真实的物理参数，详细说明可参考[此处](https://tactics2d.readthedocs.io/en/latest/api/participant/#templates-for-traffic-participants)。
   - 📷 传感器：提供鸟瞰图（BEV）语义分割 RGB 图像和单线激光雷达点云作为模型输入。
 - **可视化**：提供用户友好的可视化工具，可实时渲染交通场景及参与者，并支持录制与回放交通过程。
-- **可靠性**：超过 85% 的代码已被单元测试与集成测试覆盖，保障系统稳定性与可用性。
+- **可靠性**：单元测试与集成测试检查轨迹解析、地图几何和仿真行为，详见[测试选择指南](tests/README.md)。
 
 如需进一步了解 `tactics2d`，请参考我们的完整[文档](https://tactics2d.readthedocs.io/en/latest/)，并可在[这里](https://tactics2d.readthedocs.io/en/latest/#why-tactics2d)查看与其他同类库的详细对比。
 
@@ -123,14 +123,20 @@ pip install -v .
 git submodule update --init --recursive
 ```
 
-### 4. 更多示例
+### 4. 运行测试
 
-我们已为 `tactics2d` 构建完整 CI 流程，[tests](tests) 目录下的样例可用于快速了解接口用法。你可以使用以下命令运行指定样例：
+先测改动模块，再按需要运行快速检查或完整测试。每个参数都应覆盖独立行为、边界或历史缺陷。
+同一行为的等价样本只留代表值。详见[测试取舍标准](tests/README.md)。
 
 ```bash
-pip install pytest
-pytest tests/[test_file_name]::[test_function_name]
+python -m pip install -r tests/requirements.txt
+python -m pytest tests/test_participant.py -q
+python -m pytest tests -q -m smoke
+python -m pytest tests -q -m "not (private_data or integration or slow)"
+python -m pytest tests -q
 ```
+
+用 `python .github/scripts/run_module_tests.py` 可分两组并行运行完整测试。加上 `--cov` 可按 Ubuntu 模块测试的方式将两组覆盖率合并为 `coverage.xml`。
 
 没有私有样本仓库时，安装测试依赖后可运行 `python -m pytest tests -m "not private_data"`。Dependabot 在与完整测试相同的操作系统和 Python 版本组合上运行这条命令。
 

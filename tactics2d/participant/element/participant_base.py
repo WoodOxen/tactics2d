@@ -113,9 +113,10 @@ class ParticipantBase(ABC):
         Returns:
             bool: True if the state is valid, False otherwise.
         """
-        if self.verify:
-            return self.physics_model.verify_state(state, self.current_state)
-        return True
+        if not self.verify or self.physics_model is None:
+            return True
+        previous = self.current_state
+        return previous is None or self.physics_model.verify_state(state, previous)
 
     def _verify_trajectory(self, trajectory: Trajectory) -> bool:
         """This function verifies the trajectory of the traffic participant.
@@ -129,6 +130,25 @@ class ParticipantBase(ABC):
         if self.verify:
             return self.physics_model.verify_states(trajectory)
         return True
+
+    def _bind_trajectory(self, trajectory: Trajectory, participant_name: str):
+        """Bind an accepted trajectory or clear the track after failed verification."""
+        if not isinstance(trajectory, Trajectory):
+            raise TypeError("The trajectory must be an instance of Trajectory.")
+
+        verify = self.verify
+        if verify and not self._verify_trajectory(trajectory):
+            self.trajectory = Trajectory(self.id_)
+            logging.warning(
+                f"The trajectory is invalid. {participant_name} {self.id_} is not bound to the trajectory."
+            )
+            return
+
+        self.trajectory = trajectory
+        if not verify:
+            logging.debug(
+                f"{participant_name} {self.id_} is bound to a trajectory without verification."
+            )
 
     @property
     @abstractmethod

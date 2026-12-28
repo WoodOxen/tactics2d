@@ -35,11 +35,6 @@ def _endpoint_tangents(line: LineString) -> tuple[np.ndarray, np.ndarray] | None
     return start_tangent / start_norm, end_tangent / end_norm
 
 
-def _has_opposed_direction(first: LineString, second: LineString) -> bool:
-    """Return whether two corresponding lines use opposite orientations."""
-    return _tangents_are_opposed(_endpoint_tangents(first), _endpoint_tangents(second))
-
-
 def _tangents_are_opposed(first_tangents, second_tangents) -> bool:
     """Return whether two endpoint-tangent pairs oppose each other."""
     if first_tangents is None or second_tangents is None:

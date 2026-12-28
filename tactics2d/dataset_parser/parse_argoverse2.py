@@ -16,6 +16,7 @@ from tactics2d.map.element import Area, Lane, LaneRelationship, Map, RoadLine
 from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
+from .participant_spec import ParticipantSpec
 from .trajectory_parse_result import TrajectoryParseResult
 
 
@@ -26,43 +27,13 @@ class Argoverse2Parser:
         Wilson, Benjamin, et al. "Argoverse 2: Next generation datasets for self-driving perception and forecasting." arXiv preprint arXiv:2301.00493 (2023).
     """
 
-    _TYPE_MAPPING = {
-        "vehicle": "car",
-        "bus": "bus",
-        "motorcyclist": "motorcycle",
-        "cyclist": "bicycle",
-        "riderless_bicycle": "bicycle",
-        "pedestrian": "pedestrian",
-        "background": "background",
-        "static": "static",
-        "construction": "construction",
-        "unknown": "unknown",
-    }
-
-    _CLASS_MAPPING = {
-        "vehicle": Vehicle,
-        "bus": Vehicle,
-        "motorcyclist": Cyclist,
-        "cyclist": Cyclist,
-        "riderless_bicycle": Cyclist,
-        "pedestrian": Pedestrian,
-        "background": Other,
-        "static": Other,
-        "construction": Other,
-        "unknown": Other,
-    }
-
-    _DEFAULT_SIZE = {
-        "vehicle": (4.0, 2.0),
-        "bus": (4.0, 2.0),
-        "motorcyclist": (2.0, 0.7),
-        "cyclist": (2.0, 0.7),
-        "riderless_bicycle": (2.0, 0.7),
-        "pedestrian": (0.5, 0.5),
-        "background": (None, None),
-        "static": (None, None),
-        "construction": (None, None),
-        "unknown": (None, None),
+    _PARTICIPANT_SPECS = {
+        "vehicle": ParticipantSpec(Vehicle, "car", 4.0, 2.0),
+        "bus": ParticipantSpec(Vehicle, "bus", 4.0, 2.0),
+        "motorcyclist": ParticipantSpec(Cyclist, "motorcycle", 2.0, 0.7),
+        "cyclist": ParticipantSpec(Cyclist, "bicycle", 2.0, 0.7),
+        "riderless_bicycle": ParticipantSpec(Cyclist, "bicycle", 2.0, 0.7),
+        "pedestrian": ParticipantSpec(Pedestrian, "pedestrian", 0.5, 0.5),
     }
 
     _LANE_TYPE_MAPPING = {"VEHICLE": "road", "BIKE": "bicycle_lane"}
@@ -116,14 +87,8 @@ class Argoverse2Parser:
         for row in df.itertuples(index=False):
             if row.track_id not in participants:
                 kind = row.object_type
-                length, width = self._DEFAULT_SIZE.get(kind, (None, None))
-                participants[row.track_id] = self._CLASS_MAPPING.get(kind, Other)(
-                    id_=row.track_id,
-                    type_=self._TYPE_MAPPING.get(kind, kind),
-                    trajectory=Trajectory(id_=row.track_id, fps=10.0),
-                    length=length,
-                    width=width,
-                )
+                spec = self._PARTICIPANT_SPECS.get(kind) or ParticipantSpec(Other, kind)
+                participants[row.track_id] = spec.build(Trajectory(id_=row.track_id, fps=10.0))
             participants[row.track_id].trajectory.add_state(
                 State(
                     frame=int(row.timestep * 100),

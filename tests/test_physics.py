@@ -4,35 +4,28 @@
 """Tests for physics."""
 
 
-import sys
-
-sys.path.append(".")
-sys.path.append("..")
-
-import os
-
-RENDER = "DISPLAY" in os.environ
-
-import logging
 import math
-
-logging.basicConfig(level=logging.INFO)
+from typing import get_type_hints
 
 import numpy as np
-import pygame
 import pytest
 from shapely import hausdorff_distance
-from shapely.affinity import affine_transform, rotate
 from shapely.geometry import LineString
 
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State
 from tactics2d.physics import (
+    DriftStep,
+    PhysicsModelBase,
     PointMass,
     SingleTrackDrift,
     SingleTrackDynamics,
     SingleTrackKinematics,
+    SingleTrackModelBase,
+    SingleTrackStep,
 )
+
+pytestmark = pytest.mark.physics
 
 # fmt: off
 # Pedestrian actions for point mass model testing
@@ -63,104 +56,6 @@ VEHICLE_ACTION_LIST = [
 # fmt: on
 
 
-class Visualizer:
-    def __init__(self, vehicle, fps=60):
-        self.width = vehicle.width
-        self.length = vehicle.length
-        self.bbox = vehicle.geometry
-
-        self.front_axle = [
-            [0.5 * self.length - vehicle.front_overhang, 0.5 * self.width + 0.1],
-            [0.5 * self.length - vehicle.front_overhang, -0.5 * self.width - 0.1],
-        ]
-
-        self.rear_axle = [
-            [-0.5 * self.length + vehicle.rear_overhang, 0.5 * self.width + 0.1],
-            [-0.5 * self.length + vehicle.rear_overhang, -0.5 * self.width - 0.1],
-        ]
-
-        # wheel order: left front, right front, left rear, right rear
-        self.wheels = [
-            (
-                [self.front_axle[0][0] + 0.225, self.front_axle[0][1]],
-                [self.front_axle[0][0] - 0.225, self.front_axle[0][1]],
-            ),
-            (
-                [self.front_axle[1][0] + 0.225, self.front_axle[1][1]],
-                [self.front_axle[1][0] - 0.225, self.front_axle[1][1]],
-            ),
-            (
-                [self.rear_axle[0][0] + 0.225, self.rear_axle[0][1]],
-                [self.rear_axle[0][0] - 0.225, self.rear_axle[0][1]],
-            ),
-            (
-                [self.rear_axle[1][0] + 0.225, self.rear_axle[1][1]],
-                [self.rear_axle[1][0] - 0.225, self.rear_axle[1][1]],
-            ),
-        ]
-
-        pygame.init()
-        self.screen = pygame.display.set_mode((1200, 1200))
-        self.clock = pygame.time.Clock()
-        self.font = pygame.freetype.SysFont(pygame.freetype.get_default_font(), 16)
-        self.fps = fps
-
-    def _scale(self, geometry, scale_factor=20) -> list:
-        point_list = np.array(list(geometry.coords))
-        point_list = point_list * scale_factor
-        return point_list
-
-    def _draw_vehicle(self, state: State, action: tuple):
-        _, steer = action
-
-        # draw vehicle bounding box
-        transform_matrix = [
-            np.cos(state.heading),
-            -np.sin(state.heading),
-            np.sin(state.heading),
-            np.cos(state.heading),
-            state.x,
-            state.y,
-        ]
-        pose = affine_transform(self.bbox, transform_matrix)
-
-        pygame.draw.polygon(self.screen, (0, 245, 255, 100), self._scale(pose))
-
-        # draw axles
-        front_axle = affine_transform(LineString(self.front_axle), transform_matrix)
-        rear_axle = affine_transform(LineString(self.rear_axle), transform_matrix)
-        pygame.draw.lines(self.screen, (0, 0, 0), False, self._scale(front_axle))
-        pygame.draw.lines(self.screen, (0, 0, 0), False, self._scale(rear_axle))
-
-        # draw wheels
-        for wheel, steer_ in zip(self.wheels, [steer, steer, 0, 0]):
-            wheel = affine_transform(LineString(wheel), transform_matrix)
-            wheel = rotate(wheel, steer_, use_radians=True)
-            pygame.draw.lines(self.screen, (0, 0, 0), False, self._scale(wheel), 2)
-
-    def update(self, state: State, action: tuple, true_action: tuple, trajectory: list):
-        self.screen.fill((255, 255, 255))
-        self._draw_vehicle(state, true_action)
-        pygame.draw.lines(
-            self.screen, (100, 100, 100), False, self._scale(LineString(trajectory)), 1
-        )
-
-        infos = [
-            f"frame = {state.frame}",
-            f"state: x = {state.x:.2f}, y = {state.y:.2f}, heading = {state.heading:.2f}, speed = {state.speed:.2f}",
-            f"actions: accel = {action[0]:.2f}, steer = {action[1]:.2f}",
-            f"true actions: accel = {true_action[0]:.2f}, steer = {true_action[1]:.2f}",
-        ]
-        for i, info in enumerate(infos):
-            self.font.render_to(self.screen, (30, 10 + i * 20), info, (0, 0, 0))
-        pygame.display.update()
-        self.clock.tick(self.fps)
-
-    def quit(self):
-        pygame.quit()
-
-
-@pytest.mark.physics
 @pytest.mark.parametrize(
     "speed_range, accel_range, interval, delta_t",
     [(None, None, 100, 5), ([-5, 5], [-2, 2], 9, 5), ([0, 5], [0, 2], 100, 5)],
@@ -189,7 +84,6 @@ def test_point_mass(speed_range, accel_range, interval, delta_t):
     assert distance < 0.01, f"Hausdorff distance {distance:.6f} exceeds threshold 0.01"
 
 
-@pytest.mark.physics
 def test_step_size_insensitivity():
     """RK4-based models must produce nearly identical trajectories regardless of delta_t.
 
@@ -246,7 +140,6 @@ def test_step_size_insensitivity():
             )
 
 
-@pytest.mark.physics
 def test_interval_invariance():
     """With delta_t=5, the trajectory must not depend on how the horizon is split into step() calls."""
     vehicle = Vehicle(0)
@@ -275,7 +168,6 @@ def test_interval_invariance():
         ), f"interval={interval} vs 5: heading {state.heading} != {ref.heading}"
 
 
-@pytest.mark.physics
 def test_drift_converges_at_fine_step():
     """SingleTrackDrift is numerically stiff (a fast mode around 800 s^-1 makes explicit RK4
     stable only below ~3.5 ms), so only fine step sizes converge. This guards the persistent
@@ -310,7 +202,6 @@ def test_drift_converges_at_fine_step():
     assert dist < 0.2, f"drift delta_t=2 vs 1: endpoint distance {dist:.4f} exceeds 0.2"
 
 
-@pytest.mark.physics
 @pytest.mark.parametrize(
     "model_cls", [SingleTrackKinematics, SingleTrackDynamics, SingleTrackDrift]
 )
@@ -343,7 +234,7 @@ def test_single_track_smoke(model_cls):
     )
 
     state = State(frame=0, x=10, y=10, heading=0, speed=0)
-    states = [state]
+    frame = state.frame
     omega_wf = omega_wr = 0
     for action, duration in VEHICLE_ACTION_LIST:
         for _ in np.arange(0, duration, 100):
@@ -353,28 +244,20 @@ def test_single_track_smoke(model_cls):
                 )
             else:
                 state, _, _ = model.step(state, action[0], action[1], 100)
-            assert state.frame == states[-1].frame + 100
+            assert state.frame == frame + 100
             assert math.isfinite(state.x) and math.isfinite(state.y)
             assert math.isfinite(state.speed) and math.isfinite(state.heading)
-            states.append(state)
+            frame = state.frame
 
     # Remainder sub-step path (5 ms sub-steps plus a 4 ms leftover for interval=9).
     if isinstance(model, SingleTrackDrift):
         state, omega_wf, omega_wr, _, _ = model.step(state, omega_wf, omega_wr, 1.0, 0.1, 9)
     else:
         state, _, _ = model.step(state, 1.0, 0.1, 9)
-    assert state.frame == states[-1].frame + 9
+    assert state.frame == frame + 9
     assert math.isfinite(state.x) and math.isfinite(state.y) and math.isfinite(state.speed)
 
-    if RENDER and model_cls is SingleTrackKinematics:
-        visualizer = Visualizer(vehicle)
-        trajectory = [(s.x, s.y) for s in states]
-        for s in states:
-            visualizer.update(s, (0, 0), (0, 0), trajectory)
-        visualizer.quit()
 
-
-@pytest.mark.physics
 @pytest.mark.parametrize("model_cls", [SingleTrackKinematics, SingleTrackDynamics])
 def test_verify_state_rejects_out_of_range(model_cls):
     """verify_state must reject a step pushed beyond the steer/accel range but accept an in-range one."""
@@ -419,7 +302,6 @@ def test_verify_state_rejects_out_of_range(model_cls):
     assert constrained.verify_state(teleport, fast_last) is False
 
 
-@pytest.mark.physics
 def test_grip_cap():
     """SingleTrackKinematics.mu is an opt-in grip limit.
 
@@ -477,7 +359,6 @@ def test_grip_cap():
     assert math.hypot(state_cap5.x - state_cap20.x, state_cap5.y - state_cap20.y) < 0.2
 
 
-@pytest.mark.physics
 def test_friction_ellipse():
     """SingleTrackDynamics.friction_ellipse couples longitudinal and lateral grip.
 
@@ -524,7 +405,6 @@ def test_friction_ellipse():
     assert abs(s_on_brk.heading) < abs(s_off_brk.heading)
 
 
-@pytest.mark.physics
 def test_build_physics_model():
     """Vehicle.build_physics_model wires the template geometry/mass into a physics model."""
     vehicle = Vehicle(0)
@@ -563,3 +443,105 @@ def test_build_physics_model():
     assert drift.mass_height == vehicle.height / 2
     assert drift.I_z == 2000.0
     assert drift.radius == 0.33
+
+
+def test_braking_respects_the_reverse_speed_limit():
+    model = SingleTrackKinematics(1.2, 1.4, speed_range=(-2, 4))
+    state = State(frame=0, heading=0, speed=-2)
+    result = model.step(state, accel=-1, delta=0, interval=100)
+    assert result.next_state.speed == pytest.approx(-2)
+
+
+def test_physics_model_hierarchy():
+    assert PointMass.__bases__ == (PhysicsModelBase,)
+    assert issubclass(SingleTrackModelBase, PhysicsModelBase)
+    for model in (SingleTrackKinematics, SingleTrackDynamics, SingleTrackDrift):
+        assert issubclass(model, SingleTrackModelBase)
+
+
+def test_point_mass_step_returns_a_state_for_vector_acceleration():
+    model = PointMass()
+    result = model.step(State(frame=100, speed=0.0), accel=(1.0, -2.0), interval=100)
+    assert get_type_hints(model.step)["return"] is State
+    assert isinstance(result, State)
+    assert result.frame == 200
+    assert result.velocity == pytest.approx((0.1, -0.2))
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "model", [SingleTrackKinematics(1.2, 1.4), SingleTrackDynamics(1.2, 1.4, 1500, 0.6)]
+)
+def test_single_track_step_supports_fields_and_three_value_unpacking(model):
+    result = model.step(State(frame=10, speed=3.0), accel=1.0, delta=0.05, interval=20)
+    assert get_type_hints(model.step)["return"] is SingleTrackStep
+    assert isinstance(result, SingleTrackStep)
+    state, accel, delta = result
+    assert result.next_state is state and state.frame == 30
+    assert result.accel == accel == 1.0
+    assert result.delta == delta == 0.05
+
+
+@pytest.mark.smoke
+def test_drift_step_keeps_wheel_order_and_reports_applied_controls():
+    model = SingleTrackDrift(1.2, 1.4, 1500, 0.6, steer_range=0.1, accel_range=2.0)
+    result = model.step(
+        State(frame=10, speed=4.0), omega_wf=12, omega_wr=13, accel=3.0, delta=0.2, interval=20
+    )
+    assert get_type_hints(model.step)["return"] is DriftStep
+    assert isinstance(result, DriftStep)
+    state, front, rear, accel, delta = result
+    assert result.next_state is state and state.frame == 30
+    assert (result.next_omega_wf, result.next_omega_wr) == (front, rear)
+    assert result.accel == accel == 2.0
+    assert result.delta == delta == 0.1
+
+
+@pytest.mark.parametrize(
+    "model,args",
+    [
+        (SingleTrackKinematics, (1.2, 1.4)),
+        (SingleTrackDynamics, (1.2, 1.4, 1500, 0.6)),
+        (SingleTrackDrift, (1.2, 1.4, 1500, 0.6)),
+    ],
+)
+def test_single_track_ranges_and_timing(model, args):
+    bounds = (-2.0, 4.0)
+    vehicle = model(
+        *args, steer_range=0.5, speed_range=-1.0, accel_range=bounds, interval=2, delta_t=10
+    )
+    assert vehicle.steer_range == [-0.5, 0.5]
+    assert vehicle.speed_range is None
+    assert vehicle.accel_range is bounds
+    assert (vehicle.interval, vehicle.delta_t) == (2, 2)
+    assert model(*args, interval=2).delta_t == 5
+    assert model(*args, interval=None, delta_t=0).delta_t == 1
+    assert model(*args, speed_range=(2.0, 2.0)).speed_range is None
+
+
+@pytest.mark.parametrize(
+    "model,args",
+    [
+        (SingleTrackKinematics, (1.2, 1.4)),
+        (SingleTrackDynamics, (1.2, 1.4, 1500, 0.6)),
+        (SingleTrackDrift, (1.2, 1.4, 1500, 0.6)),
+    ],
+)
+def test_single_track_remainder_with_speed_limit(model, args):
+    vehicle = model(
+        *args, interval=12, delta_t=5, speed_range=4.0, accel_range=2.0, steer_range=0.1
+    )
+    start = State(frame=100, speed=4.0)
+    wheels = (4.0 / vehicle.radius,) * 2 if model is SingleTrackDrift else ()
+    whole, *outputs = vehicle.step(start, *wheels, accel=3.0, delta=0.2)
+    assert whole.frame == 112
+    assert outputs[-2:] == [2.0, 0.1]
+    assert whole.speed <= 4.0
+
+    split = start
+    for interval in (5, 5, 2):
+        split, *outputs = vehicle.step(split, *wheels, accel=3.0, delta=0.2, interval=interval)
+        wheels = outputs[:-2]
+    # The split run stores the intermediate state between integration steps.
+    assert whole.location == pytest.approx(split.location, abs=1e-12)
+    assert whole.speed == pytest.approx(split.speed, abs=1e-12)

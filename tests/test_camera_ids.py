@@ -26,6 +26,7 @@ def test_bev_camera_accepts_string_map_element_ids():
     map_.add_junction(
         Junction("int_junction_110_0", custom_tags={"shape": [(8, 0), (10, 0), (9, 2)]})
     )
+    map_.add_junction(Junction("no_outline", custom_tags={}))
     map_.add_roadline(
         RoadLine(
             "e0_border_left", LineString([(11, 0), (11, 4)]), type_="line_thin", subtype="solid"
@@ -33,7 +34,7 @@ def test_bev_camera_accepts_string_map_element_ids():
     )
 
     camera = BEVCamera(id_=0, map_=map_)
-    geometry_data, road_ids, _ = camera.update(frame=0, participants={}, participant_ids=[])
+    geometry_data, road_ids, _ = camera.update(frame=0, participants={}, participant_ids=None)
 
     expected_ids = {
         "map:area:int_area_110_0",

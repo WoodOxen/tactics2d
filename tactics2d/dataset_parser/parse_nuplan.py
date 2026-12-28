@@ -22,6 +22,7 @@ from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
 from .boundary_references import resolve_boundary_ids
+from .participant_spec import ParticipantSpec
 from .trajectory_parse_result import TrajectoryParseResult
 
 
@@ -38,24 +39,10 @@ class NuPlanParser:
         Caesar, Holger, et al. "nuplan: A closed-loop ml-based planning benchmark for autonomous vehicles." arXiv preprint arXiv:2106.11810 (2021).
     """
 
-    _CLASS_MAPPING = {
-        "vehicle": Vehicle,
-        "bicycle": Cyclist,
-        "pedestrian": Pedestrian,
-        "traffic_cone": Other,
-        "barrier": Other,
-        "czone_sign": Other,
-        "generic_object": Other,
-    }
-
-    _TYPE_MAPPING = {
-        "vehicle": "vehicle",
-        "bicycle": "bicycle",
-        "pedestrian": "pedestrian",
-        "traffic_cone": "traffic_cone",
-        "barrier": "barrier",
-        "czone_sign": "czone_sign",
-        "generic_object": "generic_object",
+    _PARTICIPANT_SPECS = {
+        "vehicle": ParticipantSpec(Vehicle, "vehicle"),
+        "bicycle": ParticipantSpec(Cyclist, "bicycle"),
+        "pedestrian": ParticipantSpec(Pedestrian, "pedestrian"),
     }
 
     _ROADLINE_MAPPING = {
@@ -105,7 +92,6 @@ class NuPlanParser:
             Tactics2D participant objects and the range is in milliseconds.
         """
 
-        track_infos = {}
         states = {}
         time_stamps = set()
         file_path = self._resolve_path(file, folder)
@@ -142,16 +128,8 @@ class NuPlanParser:
                 ORDER BY track.token
                 """
             )
-            for id_, row in enumerate(cursor.fetchall()):
-                category_name = row["category_name"]
-                track_infos[row["track_token"]] = {
-                    "id_": id_,
-                    "participant_cls": self._CLASS_MAPPING.get(category_name, Other),
-                    "type_": self._TYPE_MAPPING.get(category_name, category_name),
-                    "length": row["length"],
-                    "width": row["width"],
-                    "height": row["height"],
-                }
+            # Assign IDs before filtering observations so they are stable across time windows.
+            track_infos = {row["track_token"]: (id_, row) for id_, row in enumerate(cursor)}
 
             cursor.execute(
                 f"""
@@ -200,15 +178,14 @@ class NuPlanParser:
                 states.setdefault(track_token, []).append(state)
 
         participants = {}
-        for track_token, track_info in track_infos.items():
+        for track_token, (id_, track_info) in track_infos.items():
             if track_token not in states:
                 continue
 
-            id_ = track_info["id_"]
-            participant = track_info["participant_cls"](
-                id_=id_,
-                type_=track_info["type_"],
-                trajectory=Trajectory(id_=id_, fps=20, stable_freq=False),
+            kind = track_info["category_name"]
+            spec = self._PARTICIPANT_SPECS.get(kind) or ParticipantSpec(Other, kind)
+            participant = spec.build(
+                Trajectory(id_=id_, fps=20, stable_freq=False),
                 length=track_info["length"],
                 width=track_info["width"],
                 height=track_info["height"],

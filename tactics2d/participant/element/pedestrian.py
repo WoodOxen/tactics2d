@@ -71,32 +71,18 @@ class Pedestrian(ParticipantBase):
         """
         super().__init__(id_, type_, trajectory, **kwargs)
 
-        self.load_from_template(type_ if type_ in PEDESTRIAN_TEMPLATE else "adult_male")
-
-        self.speed_range = (-self.max_speed, self.max_speed)
-        self.accel_range = (-self.max_accel, self.max_accel)
-
-        if "physics_model" not in kwargs or kwargs["physics_model"] is None:
-            self.physics_model = PointMass(
-                speed_range=self.speed_range, accel_range=self.accel_range
-            )
-        else:
-            self.physics_model = kwargs["physics_model"]
-
-        self._refresh_geometry()
-
-    def _refresh_geometry(self):
-        if hasattr(self, "width") and self.width is not None:
-            self._radius = self.width / 2
-        else:
-            self._radius = 0
+        self.physics_model = kwargs.get("physics_model")
+        self._auto_physics = None
+        self.load_from_template(
+            type_ if type_ in PEDESTRIAN_TEMPLATE else "adult_male", overwrite=False
+        )
 
     @property
     def geometry(self) -> float:
-        return self._radius
+        return self.width / 2 if self.width is not None else 0
 
     def load_from_template(self, type_name: str, overwrite: bool = True, template: dict = None):
-        """This function automatically complete the missing attributes of the instance based on the template.
+        """Apply a template and refresh the footprint and motion limits.
 
         Args:
             type_name (str): The name of the template parameter set to load.
@@ -114,6 +100,14 @@ class Pedestrian(ParticipantBase):
             logging.warning(
                 f"{type_name} is not in the template. Cannot auto-complete the empty attributes"
             )
+            return
+
+        self.speed_range = (-self.max_speed, self.max_speed)
+        self.accel_range = (-self.max_accel, self.max_accel)
+        if self.physics_model is self._auto_physics:
+            self.physics_model = self._auto_physics = PointMass(
+                speed_range=self.speed_range, accel_range=self.accel_range
+            )
 
     def bind_trajectory(self, trajectory: Trajectory):
         """This function binds a trajectory to the pedestrian.
@@ -124,20 +118,7 @@ class Pedestrian(ParticipantBase):
         Raises:
             TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
         """
-        if not isinstance(trajectory, Trajectory):
-            raise TypeError("The trajectory must be an instance of Trajectory.")
-
-        if self.verify:
-            if not self._verify_trajectory(trajectory):
-                self.trajectory = Trajectory(self.id_)
-                logging.warning(
-                    f"The trajectory is invalid. Pedestrian {self.id_} is not bound to the trajectory."
-                )
-            else:
-                self.trajectory = trajectory
-        else:
-            self.trajectory = trajectory
-            logging.debug(f"Pedestrian {self.id_} is bound to a trajectory without verification.")
+        self._bind_trajectory(trajectory, "Pedestrian")
 
     def get_pose(self, frame: int = None) -> Tuple[Tuple[float, float], float]:
         """This function gets the pose of the pedestrian at the requested frame.
@@ -150,7 +131,7 @@ class Pedestrian(ParticipantBase):
             radius (float): The radius of the pedestrian.
         """
         location = self.trajectory.get_state(frame).location
-        return (location, self._radius)
+        return (location, self.geometry)
 
     def get_trace(self, frame_range: Tuple[int, int] = None) -> LinearRing:
         """This function gets the trace of the pedestrian within the requested frame range.

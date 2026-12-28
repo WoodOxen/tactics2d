@@ -29,6 +29,11 @@ warmup, step length and horizon. See [scenario export](../tutorial/scenario_expo
 For multi-frame prediction, `predict_batch` reads `agent_ids` once and uses the same IDs
 for every frame, including when you pass a generator.
 
+When constructing a rollout result, pass replay metadata such as `start_frame`
+and `completed_steps` by keyword. LimSim's `trajectory` and `plans` still follow
+`metrics` as positional arguments. The same convention applies when running
+LimSim from a Python 3.9 source checkout with compatible dependencies.
+
 ::: tactics2d.behavior
     options: {toc_label: Behavior API}
 

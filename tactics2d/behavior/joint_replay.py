@@ -3,7 +3,7 @@
 
 """Joint behavior replay implementation."""
 
-from typing import Dict, Iterable, Iterator
+from typing import Dict, Iterable, Iterator, Optional
 
 import numpy as np
 
@@ -122,7 +122,7 @@ class JointReplayState:
                 written += 1
         return written
 
-    def result_fields(self, ids, end_index: int, collision: int | None, progress_ids) -> Dict:
+    def result_fields(self, ids, end_index: int, collision: Optional[int], progress_ids) -> Dict:
         """Export native tracks and count only predictions reached before the stop.
 
         Args:

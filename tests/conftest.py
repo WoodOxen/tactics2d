@@ -3,13 +3,14 @@
 
 """Conftest implementation."""
 
+import gc
 import os
 from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
 
-from tactics2d.dataset_parser import WOMDParser
+from tactics2d.dataset_parser import DLPParser, WOMDParser
 from tactics2d.participant.element import Vehicle
 
 # Set environment variables before test modules import model and rendering code.
@@ -19,20 +20,6 @@ os.environ["PYTHON_SKIP_TKINTER"] = "1"
 # even on developer machines or self-hosted runners that expose a GPU.  Tests
 # that explicitly validate CUDA can opt in from a separate process.
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
-
-
-@pytest.fixture
-def runtime_dir(request):
-    """Return a module-scoped output directory under tests/runtime/.
-
-    Each test module gets its own subdirectory named after the module file
-    (e.g. tests/runtime/test_map_generator/). The directory is created if it
-    does not exist.
-    """
-    module_name = Path(request.module.__file__).stem
-    dir_path = Path(__file__).parent / "runtime" / module_name
-    dir_path.mkdir(parents=True, exist_ok=True)
-    return dir_path
 
 
 @pytest.fixture(scope="session")
@@ -57,16 +44,28 @@ def sample_path(trajectory_root):
     return locate
 
 
+@pytest.fixture
+def bulk_recording():
+    """Reduce cyclic scans while millions of recorded states are still live."""
+    original = gc.get_threshold()
+    if 0 < original[0] < 100_000:
+        gc.set_threshold(100_000, *original[1:])
+    try:
+        yield
+    finally:
+        gc.set_threshold(*original)
+
+
 @pytest.fixture(scope="session")
-def dlp_folder(trajectory_root, sample_path, tmp_path_factory):
-    """Use the installed recording or unzip it once outside the data checkout."""
+def dlp_recording(trajectory_root, sample_path, tmp_path_factory):
+    """Share the recording index across full and windowed reads."""
     folder = trajectory_root / "DLP"
-    if (folder / "DJI_0012_frames.json").is_file():
-        return folder
-    target = tmp_path_factory.mktemp("dlp")
-    with ZipFile(sample_path("DLP.zip")) as archive:
-        archive.extractall(target)
-    return target / "DLP"
+    if not (folder / "DJI_0012_frames.json").is_file():
+        target = tmp_path_factory.mktemp("dlp")
+        with ZipFile(sample_path("DLP.zip")) as archive:
+            archive.extractall(target)
+        folder = target / "DLP"
+    return DLPParser(), folder
 
 
 @pytest.fixture(scope="session")
@@ -108,9 +107,6 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     """Configure matplotlib backend before any tests run."""
 
-    config.addinivalue_line(
-        "markers", "bits_workflow: mark BITS training/evaluation workflow tests"
-    )
     try:
         import matplotlib
 

@@ -3,11 +3,11 @@
 
 """Area implementation."""
 
-
-import logging
 from typing import Any, Tuple
 
 from shapely.geometry import Polygon
+
+from .speed_limit import speed_limit_mps
 
 
 class Area:
@@ -47,8 +47,6 @@ class Area:
         "speed_limit",
     )
 
-    _speed_units = ["km/h", "mi/h", "m/s", "mph"]
-
     def __init__(
         self,
         id_: str,
@@ -78,7 +76,7 @@ class Area:
             location (str, optional): The location of the area (urban, nonurban, etc.).
             inferred_participants (list, optional): The allowing type of traffic participants that can pass the area. If not specified, the area is not restricted to any type of traffic participants.
             speed_limit (float, optional): The speed limit in this area.
-            speed_limit_unit (str, optional): The unit of speed limit in this area. The valid units are `km/h`, `mi/h`, and `m/s`. Defaults to "km/h". The speed limit will be automatically converted to `m/s` when initializing the instance. If the unit is invalid, the speed limit will be set to None.
+            speed_limit_unit (str, optional): The unit of speed limit in this area. The valid units are `km/h`, `mi/h`, `mph`, and `m/s`. Defaults to "km/h". The speed limit will be automatically converted to `m/s` when initializing the instance. If the unit is invalid, the speed limit will be set to None.
             speed_limit_mandatory (bool, optional): Whether the speed limit is mandatory or not.
             custom_tags (dict, optional): The custom tags of the area.
         """
@@ -94,24 +92,7 @@ class Area:
         self.speed_limit_mandatory = speed_limit_mandatory
         self.custom_tags = custom_tags
 
-        self._set_speed_limit_unit(speed_limit, speed_limit_unit)
-
-    def _set_speed_limit_unit(self, speed_limit: float, speed_limit_unit: str):
-        if speed_limit_unit not in self._speed_units:
-            logging.warning(
-                "Invalid speed limit unit %s. The legal units types are %s"
-                % (speed_limit_unit, ", ".join(self._speed_units))
-            )
-            self.speed_limit = None
-
-        if speed_limit is None:
-            self.speed_limit = None
-        elif speed_limit_unit == "m/s":
-            self.speed_limit = speed_limit
-        elif speed_limit_unit == "km/h":
-            self.speed_limit = round(speed_limit / 3.6, 3)
-        elif speed_limit_unit == "mi/h" or speed_limit_unit == "mph":
-            self.speed_limit = round(speed_limit / 2.237, 3)
+        self.speed_limit = speed_limit_mps(speed_limit, speed_limit_unit)
 
     @property
     def shape(self, outer_only: bool = False) -> Tuple[list, list]:

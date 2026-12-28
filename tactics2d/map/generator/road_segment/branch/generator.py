@@ -22,6 +22,7 @@ from ..elements import (
     add_ordered_lane_neighbors,
     build_lane_from_boundaries,
     build_optional_roadline_from_points,
+    build_parallel_lanes,
     link_lanes,
 )
 from ..interface import build_lane_interface
@@ -82,58 +83,25 @@ def _build_main_road_section(
         token = one_way_boundary_token(boundary_idx, main_n + 1)
         ids: list[str] = []
 
+        tags = {
+            "module": module,
+            "submodule": "main",
+            "boundary_index": boundary_idx,
+            side_key: side_value,
+        }
         if boundary_idx == outside_boundary_idx:
-            before_rl, id_counter = build_optional_roadline_from_points(
-                id_counter,
-                before_pts,
-                marking_kwargs=get_roadline_render_kwargs(
-                    token,
-                    {
-                        "module": module,
-                        "submodule": "main",
-                        "boundary_index": boundary_idx,
-                        side_key: side_value,
-                        "segment": "before_branch_opening",
-                        "opening_hidden": True,
-                    },
-                ),
+            pieces = (
+                (before_pts, {"segment": "before_branch_opening", "opening_hidden": True}),
+                (after_pts, {"segment": "after_branch_opening", "opening_hidden": True}),
             )
-            if before_rl is not None:
-                ids.append(before_rl.id_)
-                roadlines.append(before_rl)
-
-            after_rl, id_counter = build_optional_roadline_from_points(
-                id_counter,
-                after_pts,
-                marking_kwargs=get_roadline_render_kwargs(
-                    token,
-                    {
-                        "module": module,
-                        "submodule": "main",
-                        "boundary_index": boundary_idx,
-                        side_key: side_value,
-                        "segment": "after_branch_opening",
-                        "opening_hidden": True,
-                    },
-                ),
-            )
-            if after_rl is not None:
-                ids.append(after_rl.id_)
-                roadlines.append(after_rl)
         else:
+            pieces = ((boundary_pts, {"kept_on_main": True}),)
+
+        for points, piece_tags in pieces:
             rl, id_counter = build_optional_roadline_from_points(
                 id_counter,
-                boundary_pts,
-                marking_kwargs=get_roadline_render_kwargs(
-                    token,
-                    {
-                        "module": module,
-                        "submodule": "main",
-                        "boundary_index": boundary_idx,
-                        side_key: side_value,
-                        "kept_on_main": True,
-                    },
-                ),
+                points,
+                marking_kwargs=get_roadline_render_kwargs(token, {**tags, **piece_tags}),
             )
             if rl is not None:
                 ids.append(rl.id_)
@@ -141,26 +109,15 @@ def _build_main_road_section(
 
         main_boundary_line_ids.append(ids)
 
-    main_lanes: list[Lane] = []
-    for lane_idx in range(main_n):
-        lane = build_lane_from_boundaries(
-            id_=id_counter,
-            left_points=main_boundaries[lane_idx],
-            right_points=main_boundaries[lane_idx + 1],
-            left_roadline_ids=main_boundary_line_ids[lane_idx],
-            right_roadline_ids=main_boundary_line_ids[lane_idx + 1],
-            speed_limit=speed,
-            custom_tags={
-                "module": module,
-                "submodule": "main",
-                "lane_index": lane_idx,
-                side_key: side_value,
-            },
-        )
-        id_counter += 1
-        main_lanes.append(lane)
-
-    add_ordered_lane_neighbors(main_lanes)
+    main_lanes, id_counter = build_parallel_lanes(
+        id_counter,
+        main_boundaries,
+        main_boundary_line_ids,
+        speed_limit=speed,
+        custom_tags={"module": module, "submodule": "main"},
+    )
+    for lane in main_lanes:
+        lane.custom_tags[side_key] = side_value
     return main_lanes, roadlines, main_boundary_line_ids, id_counter
 
 
@@ -413,6 +370,33 @@ def _build_branch_segment(
     )
 
 
+def _branch_config(
+    generator, kind, side, main_lane_count, branch_lane_count, lane_width, speed_limit, s_ratio
+) -> BranchConfig:
+    main_n, branch_n = int(main_lane_count), int(branch_lane_count)
+    lane_w, speed = float(lane_width), float(speed_limit)
+    if main_n < 1:
+        raise ValueError("main_lane_count must be >= 1.")
+    if branch_n < 1:
+        raise ValueError("branch_lane_count must be >= 1.")
+    if branch_n > main_n:
+        raise ValueError(f"{kind.name} requires branch_lane_count <= main_lane_count.")
+    if lane_w <= 0.0:
+        raise ValueError("lane_width must be positive.")
+    return BranchConfig(
+        bk=kind,
+        side=side,
+        main_n=main_n,
+        branch_n=branch_n,
+        lane_w=lane_w,
+        speed=speed,
+        taper_length=generator.taper_length,
+        branch_length=generator.branch_length,
+        step_size=generator.step_size,
+        s_ratio=s_ratio,
+    )
+
+
 class Fork:
     """One-way lane-level fork generator where traffic diverges from the main road.
 
@@ -480,32 +464,16 @@ class Fork:
         diverge_s_ratio: float | None = None,
     ) -> DraftMap:
         """Build a fork from explicit main and branch endpoint poses."""
-        main_n = int(main_lane_count)
-        branch_n = int(branch_lane_count)
-        lane_w = float(lane_width)
-        speed = float(speed_limit)
-
-        if main_n < 1:
-            raise ValueError("main_lane_count must be >= 1.")
-        if branch_n < 1:
-            raise ValueError("branch_lane_count must be >= 1.")
-        if branch_n > main_n:
-            raise ValueError("fork requires branch_lane_count <= main_lane_count.")
-        if lane_w <= 0.0:
-            raise ValueError("lane_width must be positive.")
-
         return _build_branch_segment(
-            BranchConfig(
-                bk=FORK,
-                side=self.fork_side,
-                main_n=main_n,
-                branch_n=branch_n,
-                lane_w=lane_w,
-                speed=speed,
-                taper_length=self.taper_length,
-                branch_length=self.branch_length,
-                step_size=self.step_size,
-                s_ratio=diverge_s_ratio,
+            _branch_config(
+                self,
+                FORK,
+                self.fork_side,
+                main_lane_count,
+                branch_lane_count,
+                lane_width,
+                speed_limit,
+                diverge_s_ratio,
             ),
             np.asarray(main_start_point, dtype=float),
             float(main_start_heading),
@@ -581,32 +549,16 @@ class Merge:
         merge_s_ratio: float | None = None,
     ) -> DraftMap:
         """Build a merge from explicit main and branch endpoint poses."""
-        main_n = int(main_lane_count)
-        branch_n = int(branch_lane_count)
-        lane_w = float(lane_width)
-        speed = float(speed_limit)
-
-        if main_n < 1:
-            raise ValueError("main_lane_count must be >= 1.")
-        if branch_n < 1:
-            raise ValueError("branch_lane_count must be >= 1.")
-        if branch_n > main_n:
-            raise ValueError("merge requires branch_lane_count <= main_lane_count.")
-        if lane_w <= 0.0:
-            raise ValueError("lane_width must be positive.")
-
         return _build_branch_segment(
-            BranchConfig(
-                bk=MERGE,
-                side=self.merge_side,
-                main_n=main_n,
-                branch_n=branch_n,
-                lane_w=lane_w,
-                speed=speed,
-                taper_length=self.taper_length,
-                branch_length=self.branch_length,
-                step_size=self.step_size,
-                s_ratio=merge_s_ratio,
+            _branch_config(
+                self,
+                MERGE,
+                self.merge_side,
+                main_lane_count,
+                branch_lane_count,
+                lane_width,
+                speed_limit,
+                merge_s_ratio,
             ),
             np.asarray(main_start_point, dtype=float),
             float(main_start_heading),

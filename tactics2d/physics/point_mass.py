@@ -6,7 +6,7 @@
 
 import logging
 import math
-from typing import Tuple, Union
+from typing import Optional, Tuple, Union
 
 import numpy as np
 
@@ -15,7 +15,7 @@ from tactics2d.participant.trajectory import State
 from .physics_model_base import PhysicsModelBase
 
 
-class PointMass(PhysicsModelBase):
+class PointMass(PhysicsModelBase[State]):
     """This class implements a point mass model for a traffic participant. The point mass model supposes that the mass of the object is concentrated at the center of the object. The state of the object is represented by its center position, velocity, and heading. The object is assumed to be operating in a 2D plane (x-y).
 
     !!! warning
@@ -213,7 +213,9 @@ class PointMass(PhysicsModelBase):
 
         return next_state
 
-    def step(self, state: State, accel: Tuple[float, float], interval: int = None) -> State:
+    def step(
+        self, state: State, accel: Tuple[float, float], interval: Optional[int] = None
+    ) -> State:
         """This function updates the state of the traffic participant based on the point mass model.
 
         Args:

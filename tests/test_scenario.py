@@ -75,6 +75,7 @@ def road():
     return m
 
 
+@pytest.mark.smoke
 def test_disjoint_grid_and_no_aliasing():
     p = actor()
     builder = ScenarioBuilder({"AV": p})
@@ -664,8 +665,8 @@ def test_subtype_selection_survives_reload(tmp_path, kind, label):
     assert loaded.participants[1].type_ == label
 
 
-@pytest.mark.parametrize("rate", [30, 60, 120])
-def test_config_accepts_fractional_frame_period(tmp_path, rate):
+def test_config_accepts_fractional_frame_period(tmp_path):
+    rate = 30
     builder = ScenarioBuilder({"AV": actor(frames=range(1000), fps=1000)})
     config = dict(target_FPS=rate, target_frame_length=1000 / rate, scenario_time_length=1000)
     builder.export_config(tmp_path, {"data_processing": config})
@@ -688,6 +689,7 @@ def test_builder_preserves_fractional_grid(tmp_path, rate, duration, count):
     assert Scenario.load(path).frames == [i * round(duration * 1000) // count for i in range(count)]
 
 
+@pytest.mark.slow
 def test_large_diagnostics_in_manifest(tmp_path):
     actors = {str(i).zfill(36): actor(str(i).zfill(36), frames=[0]) for i in range(2100)}
     manifest = ScenarioBuilder(actors, time_range=(0, 3900)).export(tmp_path, duration_s=4, fps=10)

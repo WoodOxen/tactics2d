@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import defaultdict
+from typing import NamedTuple
 
 import defusedxml.ElementTree as ET
 import numpy as np
@@ -16,6 +18,13 @@ from shapely.coords import CoordinateSequence
 from shapely.geometry import LineString, MultiLineString, Polygon
 
 from tactics2d.map.element import Area, Lane, Map, Node, Regulatory, RoadLine
+from tactics2d.map.element.speed_limit import speed_limit_mps
+
+
+class _AreaMembers(NamedTuple):
+    id_: int
+    line_ids: dict[str, list[int]]
+    regulatory_ids: set[int]
 
 
 class OSMParser:
@@ -99,6 +108,9 @@ class OSMParser:
         Raises:
             SyntaxError: If the points are not continuous.
         """
+        if not point_list:
+            point_list.extend(new_points)
+            return
         if point_list[-1] == new_points[0]:
             pass
         elif point_list[0] == new_points[0]:
@@ -225,7 +237,10 @@ class OSMParser:
             elif tag.attrib["k"] in directly_save:
                 if tag.attrib["k"] == "speed_limit":
                     try:
-                        tags["speed_limit"] = float(tag.attrib["v"])
+                        speed = float(tag.attrib["v"])
+                        if not math.isfinite(speed) or speed < 0:
+                            raise ValueError
+                        tags["speed_limit"] = speed
                     except (ValueError, TypeError):
                         logging.warning("Invalid speed_limit value: %s", tag.attrib["v"])
                 elif tag.attrib["k"] == "inferred_participants":
@@ -252,76 +267,67 @@ class OSMParser:
 
         return tags
 
-    def _parse_area(self, xml_node: ET.Element, map_: Map) -> Area:
-        """Parse an OSM area element from an XML node.
-
-        Args:
-            xml_node (ET.Element): The XML node of the area.
-            map_ (Map): The map that the area belongs to.
-
-        Returns:
-            Area: The parsed area, or None if the outer boundary is empty or parsing fails.
-        """
+    def _area_members(self, xml_node: ET.Element) -> _AreaMembers:
+        """Resolve area references while preserving the order of each ring's ways."""
         area_id = self._mapped_relation_id(int(xml_node.attrib["id"]))
         line_ids = dict(inner=[], outer=[])
-        regulatory_ids = []
-
+        regulatory_ids = set()
         for member in xml_node.findall("member"):
             member_id = int(member.attrib["ref"])
-            if member.attrib["role"] == "outer":
-                line_ids["outer"].append(self._mapped_way_id(member_id))
-            elif member.attrib["role"] == "inner":
-                line_ids["inner"].append(self._mapped_way_id(member_id))
-            elif member.attrib["role"] == "regulatory_element":
-                regulatory_ids.append(self._mapped_relation_id(member_id))
+            role = member.attrib["role"]
+            if role in line_ids:
+                line_ids[role].append(self._mapped_way_id(member_id))
+            elif role == "regulatory_element":
+                regulatory_ids.add(self._mapped_relation_id(member_id))
 
-        outer_point_list = []
-        for line_id in line_ids["outer"]:
-            if len(outer_point_list) == 0:
-                if map_.roadlines.get(line_id):
-                    outer_point_list = list(map_.roadlines[line_id].geometry.coords)
-            else:
-                if map_.roadlines.get(line_id):
-                    new_points = list(map_.roadlines[line_id].geometry.coords)
-                    try:
-                        self._append_point_list(outer_point_list, new_points, area_id)
-                    except SyntaxError as err:
-                        logging.error(err)
-                        return None
+        return _AreaMembers(area_id, line_ids, regulatory_ids)
 
-        if len(outer_point_list) == 0:
-            return None
-
-        if outer_point_list[0] != outer_point_list[-1]:
+    def _assemble_area(self, xml_node, members: _AreaMembers, outer, inner_lines) -> Area:
+        """Close successive inner rings in member order and retain all source references."""
+        area_id, line_ids, regulatory_ids = members
+        if outer[0] != outer[-1]:
             logging.warning("The outer boundary of area %d is not closed.", area_id)
 
-        inner_point_list = [[]]
-        inner_idx = 0
-        for line_id in line_ids["inner"]:
-            if len(inner_point_list[inner_idx]) == 0:
-                if map_.roadlines.get(line_id):
-                    inner_point_list[inner_idx] = list(map_.roadlines[line_id].geometry.coords)
-            else:
-                if map_.roadlines.get(line_id):
-                    new_points = list(map_.roadlines[line_id].geometry.coords)
-                    try:
-                        self._append_point_list(inner_point_list[inner_idx], new_points, area_id)
-                    except SyntaxError as err:
-                        logging.error(err)
-                        return None
-
-            if inner_point_list[inner_idx][0] == inner_point_list[inner_idx][-1]:
-                inner_point_list.append([])
-                inner_idx += 1
-        if len(inner_point_list[-1]) == 0:
-            del inner_point_list[-1]
-        elif inner_point_list[-1][0] != inner_point_list[-1][-1]:
+        holes = []
+        ring = []
+        for line in inner_lines:
+            if line is not None:
+                self._append_point_list(ring, list(line.geometry.coords), area_id)
+            # A missing way can interrupt a ring but cannot start one.
+            if ring[0] == ring[-1]:
+                holes.append(ring)
+                ring = []
+        if ring:
             logging.warning("The inner boundary of area %d is not closed.", area_id)
-        polygon = Polygon(outer_point_list, inner_point_list)
+            holes.append(ring)
 
-        area_tags = self._get_lanelet2_tags(xml_node)
+        polygon = Polygon(outer, holes)
+        return Area(area_id, polygon, line_ids, regulatory_ids, **self._get_lanelet2_tags(xml_node))
 
-        return Area(area_id, polygon, line_ids, set(regulatory_ids), **area_tags)
+    def _parse_area(self, xml_node: ET.Element, map_: Map) -> Area | None:
+        """Join available OSM outer ways in order and reject disconnected rings."""
+        members = self._area_members(xml_node)
+        outer = []
+        try:
+            for line_id in members.line_ids["outer"]:
+                line = map_.roadlines.get(line_id)
+                if line is not None:
+                    self._append_point_list(outer, list(line.geometry.coords), members.id_)
+            if not outer:
+                return None
+            inner = (map_.roadlines.get(i) for i in members.line_ids["inner"])
+            return self._assemble_area(xml_node, members, outer, inner)
+        except SyntaxError as err:
+            logging.error(err)
+            return None
+
+    def _parse_area_lanelet2(self, xml_node: ET.Element, map_: Map) -> Area:
+        """Stitch unordered outer ways and let the relation loader report missing members."""
+        members = self._area_members(xml_node)
+        segments = [map_.roadlines[i].geometry.coords for i in members.line_ids["outer"]]
+        outer = self._stitch_polylines(segments, members.id_)
+        inner = (map_.roadlines[i] for i in members.line_ids["inner"])
+        return self._assemble_area(xml_node, members, outer, inner)
 
     @staticmethod
     def _load_nodes(xml_root: ET.Element, map_: Map, projector: Proj | None, origin: tuple | None):
@@ -598,8 +604,8 @@ class OSMParser:
             logging.warning("The sides of lane %d is intersected.", lane_id)
 
         lane_tags = self._get_lanelet2_tags(xml_node)
-        # A text tag with this name is not a geometry-bearing relation member.
         custom = lane_tags["custom_tags"]
+        # A text tag with this name is not a geometry-bearing relation member.
         if "centerline" in custom:
             custom["osm_tags"] = {"centerline": custom.pop("centerline")}
         # The same way can be used in opposite directions by different lanelets.
@@ -629,59 +635,10 @@ class OSMParser:
             centerline=self._lanelet_centerline(map_, lane_id, centerline_ids, (v_lx, v_ly)),
             line_ids=line_ids,
             regulatory_ids=set(regulatory_ids),
+            speed_limit_unit=custom.get("speed_limit_unit", "km/h"),
+            speed_limit_mandatory=custom.get("speed_limit_mandatory", True),
             **lane_tags,
         )
-
-    def _parse_area_lanelet2(self, xml_node: ET.Element, map_: Map) -> Area:
-        """Parse a Lanelet2 area from an XML node.
-
-        Args:
-            xml_node (ET.Element): The XML node of the area.
-            map_ (Map): The map that the area belongs to.
-
-        Returns:
-            Area: An area with Lanelet2 tags.
-        """
-        area_id = self._mapped_relation_id(int(xml_node.attrib["id"]))
-        line_ids = dict(inner=[], outer=[])
-        regulatory_ids = []
-
-        for member in xml_node.findall("member"):
-            member_id = int(member.attrib["ref"])
-            if member.attrib["role"] == "outer":
-                line_ids["outer"].append(self._mapped_way_id(member_id))
-            elif member.attrib["role"] == "inner":
-                line_ids["inner"].append(self._mapped_way_id(member_id))
-            elif member.attrib["role"] == "regulatory_element":
-                regulatory_ids.append(self._mapped_relation_id(member_id))
-
-        outer_segments = [
-            list(map_.roadlines[line_id].geometry.coords) for line_id in line_ids["outer"]
-        ]
-        outer_point_list = self._stitch_polylines(outer_segments, area_id)
-        if outer_point_list[0] != outer_point_list[-1]:
-            logging.warning("The outer boundary of area %d is not closed.", area_id)
-
-        inner_point_list = [[]]
-        inner_idx = 0
-        for line_id in line_ids["inner"]:
-            if len(inner_point_list[inner_idx]) == 0:
-                inner_point_list[inner_idx] = list(map_.roadlines[line_id].geometry.coords)
-            else:
-                new_points = list(map_.roadlines[line_id].geometry.coords)
-                self._append_point_list(inner_point_list[inner_idx], new_points, area_id)
-            if inner_point_list[inner_idx][0] == inner_point_list[inner_idx][-1]:
-                inner_point_list.append([])
-                inner_idx += 1
-        if len(inner_point_list[-1]) == 0:
-            del inner_point_list[-1]
-        elif inner_point_list[-1][0] != inner_point_list[-1][-1]:
-            logging.warning("The inner boundary of area %d is not closed.", area_id)
-        polygon = Polygon(outer_point_list, inner_point_list)
-
-        area_tags = self._get_lanelet2_tags(xml_node)
-
-        return Area(area_id, polygon, line_ids, set(regulatory_ids), **area_tags)
 
     def _parse_regulatory_lanelet2(self, xml_node: ET.Element) -> Regulatory:
         """Parse a Lanelet2 regulatory element from an XML node.
@@ -709,11 +666,38 @@ class OSMParser:
 
         return Regulatory(regulatory_id, relations, ways, **regulatory_tags)
 
+    @staticmethod
+    def _apply_speed_limits(map_: Map) -> None:
+        """Resolve lanelet members and reverse references in regulation order."""
+        members = defaultdict(set)
+        for lane in map_.lanes.values():
+            for rule_id in lane.regulatory_ids:
+                members[rule_id].add(lane.id_)
+
+        for rule in map_.regulations.values():
+            if rule.subtype != "speed_limit":
+                continue
+            lane_ids = members[rule.id_]
+            lane_ids.update(key for key, role in rule.relations.items() if role == "refers")
+            tags = rule.custom_tags
+            speed = speed_limit_mps(tags.get("speed_limit"), tags.get("speed_limit_unit", "km/h"))
+            for lane_id in lane_ids:
+                lane = map_.lanes.get(lane_id)
+                if lane is None:
+                    continue
+                lane.regulatory_ids.add(rule.id_)
+                if lane.speed_limit is None and speed is not None:
+                    lane.speed_limit = speed
+                    if "speed_limit_mandatory" not in lane.custom_tags:
+                        lane.speed_limit_mandatory = tags.get("speed_limit_mandatory", True)
+
     def parse(self, file_path: str, configs: dict = None) -> Map:
         """Parse an OpenStreetMap file into a Tactics2D Map.
 
         In Lanelet2 mode, build lane connections and adjacency from the aligned
-        boundaries after all lanelet relations have been loaded.
+        boundaries after all lanelet relations have been loaded. Explicit lane
+        speed limits take precedence over the first linked numeric speed rule.
+        Limits default to km/h on input and are stored in m/s on the lane.
 
         Args:
             file_path (str): The absolute path of the `.osm` file.
@@ -798,6 +782,8 @@ class OSMParser:
                                 "Skipping relation %s: %s", xml_node.attrib.get("id"), error
                             )
 
+            if map_.regulations:
+                self._apply_speed_limits(map_)
             map_.build_lane_topology()
 
         else:

@@ -64,36 +64,6 @@ class SingleLineLidar(SensorBase):
     def freq_detect(self) -> float:
         return self._freq_detect
 
-    def _estimate_line_idx_range(self, polygon) -> Tuple[int, int]:
-        """Estimate the lidar index range that an obstacle may fall within.
-
-        Args:
-            polygon: Shapely polygon representing an obstacle.
-
-        Returns:
-            Tuple of (start_idx, end_idx) representing the range of lidar beam indices
-            that could intersect with the obstacle's bounding box.
-        """
-        bound = polygon.bounds
-        angles = [
-            np.arctan2(bound[1] - self._position.y, bound[0] - self._position.x),
-            np.arctan2(bound[1] - self._position.y, bound[2] - self._position.x),
-            np.arctan2(bound[3] - self._position.y, bound[0] - self._position.x),
-            np.arctan2(bound[3] - self._position.y, bound[2] - self._position.x),
-        ]
-        angles = [angle if angle >= 0 else angle + 2 * np.pi for angle in angles]
-        angle_range = (min(angles), max(angles))
-
-        line_idx_range = (
-            max(int(np.floor((angle_range[0] - self._heading) / self.angle_resolution)), 0),
-            min(
-                int(np.ceil((angle_range[1] - self._heading) / self.angle_resolution)),
-                self.point_density,
-            ),
-        )
-
-        return line_idx_range
-
     def _rotate_and_filter_obstacles(
         self, ego_pos: Tuple[float, float, float], obstacles: List
     ) -> List:

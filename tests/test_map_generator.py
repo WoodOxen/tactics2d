@@ -8,7 +8,7 @@ import pytest
 from shapely.geometry import LineString, box
 
 from tactics2d.map import DraftMap
-from tactics2d.map.element import Map
+from tactics2d.map.element import Lane, Map
 from tactics2d.map.generator import (
     EntranceRamp,
     ExitRamp,
@@ -21,6 +21,8 @@ from tactics2d.map.generator import (
     attach_lanes_to_interface,
 )
 from tactics2d.map.generator.road_segment.interface import (
+    align_lane_end,
+    clip_lane_to_adjacent,
     fit_approach_reference,
     interface_boundary_points,
     interface_slots,
@@ -276,46 +278,55 @@ def test_draft_map_rejects_incompatible_interfaces():
         assembly.connect("first.out", "second.in")
 
 
-def test_existing_lanes_attach_to_interface_with_symmetric_relationships():
+@pytest.mark.parametrize("approaching", [True, False])
+def test_attach_lanes_preserves_target_and_links_both_directions(approaching):
     first = Road().build(np.array([0.0, 0.0]), 0.0, np.array([25.0, 0.0]), 0.0, 2)
     second = Road().build(np.array([20.0, 0.0]), 0.0, np.array([40.0, 0.0]), 0.0, 2)
     assembly = DraftMap()
     assembly.include(first, namespace="first")
     assembly.include(second, namespace="second")
-    source_ids = assembly.interface("first.out").lane_ids
-    target = assembly.interface("second.in")
-
-    attached = attach_lanes_to_interface(assembly.lanes, source_ids, target, approaching=True)
-
-    assert len(attached) == 2
-    for source_id, target_ids in attached:
-        np.testing.assert_allclose(
-            assembly.lanes[source_id].centerline().coords[-1],
-            assembly.lanes[target_ids[0]].centerline().coords[0],
-        )
-        assert set(target_ids) <= assembly.lanes[source_id].successors
-        assert all(source_id in assembly.lanes[target_id].predecessors for target_id in target_ids)
-
-
-def test_interface_attaches_to_departing_lanes_with_symmetric_relationships():
-    first = Road().build(np.array([0.0, 0.0]), 0.0, np.array([20.0, 0.0]), 0.0, 2)
-    second = Road().build(np.array([15.0, 0.0]), 0.0, np.array([40.0, 0.0]), 0.0, 2)
-    assembly = DraftMap()
-    assembly.include(first, namespace="first")
-    assembly.include(second, namespace="second")
-    departing_ids = assembly.interface("second.in").lane_ids
-    source = assembly.interface("first.out")
-
-    attached = attach_lanes_to_interface(assembly.lanes, departing_ids, source, approaching=False)
+    outgoing, incoming = assembly.interface("first.out"), assembly.interface("second.in")
+    existing, target = (outgoing, incoming) if approaching else (incoming, outgoing)
+    attached = attach_lanes_to_interface(
+        assembly.lanes, existing.lane_ids, target, approaching=approaching
+    )
 
     assert len(attached) == 2
-    for departing_id, source_ids in attached:
-        np.testing.assert_allclose(
-            assembly.lanes[source_ids[0]].centerline().coords[-1],
-            assembly.lanes[departing_id].centerline().coords[0],
-        )
-        assert all(departing_id in assembly.lanes[source_id].successors for source_id in source_ids)
-        assert set(source_ids) <= assembly.lanes[departing_id].predecessors
+    for lane_id, (other_id,) in attached:
+        before, after = (lane_id, other_id) if approaching else (other_id, lane_id)
+        end = assembly.lanes[before].centerline().coords[-1]
+        assert end[0] == pytest.approx(20 if approaching else 25)
+        np.testing.assert_allclose(end, assembly.lanes[after].centerline().coords[0])
+        assert after in assembly.lanes[before].successors
+        assert before in assembly.lanes[after].predecessors
+
+
+def _straight_lane(name, start, end):
+    return Lane(name, LineString([(start, 2), (end, 2)]), LineString([(start, -2), (end, -2)]))
+
+
+def test_lane_alignment_and_clipping_preserve_the_opposite_end():
+    road, successor = _straight_lane("road", 0, 10), _straight_lane("next", 10.5, 20)
+    assert not align_lane_end(road, successor, max_gap_m=0.49)
+    assert road.centerline().coords[-1] == (10, 0)
+    assert align_lane_end(road, successor, max_gap_m=0.5)
+    assert road.centerline().coords[-1] == successor.centerline().coords[0]
+
+    previous = _straight_lane("previous", -5, 2)
+    clip_lane_to_adjacent(road, previous, lane_at_end=False, adjacent_at_start=False)
+    assert road.geometry.bounds == (2, -2, 10.5, 2)
+    assert road.centerline().coords[-1] == successor.centerline().coords[0]
+    assert road.centerline().coords[0] == previous.centerline().coords[-1]
+
+
+def test_lane_alignment_and_clipping_cannot_consume_the_entire_lane():
+    road, successor = _straight_lane("road", 0, 0.5), _straight_lane("next", 0, 10)
+    original = road.geometry.wkb, road.centerline().wkb
+
+    assert not align_lane_end(road, successor, max_gap_m=0.5)
+    with pytest.raises(ValueError, match="no valid lane"):
+        clip_lane_to_adjacent(road, successor, lane_at_end=True, adjacent_at_start=True)
+    assert (road.geometry.wkb, road.centerline().wkb) == original
 
 
 def test_draft_interface_exposes_physical_cross_section():
@@ -378,6 +389,49 @@ def test_road_transition_uses_named_interfaces():
     _assert_draft(draft, ("in", "out"))
     assert draft.interface("in").lane_count == 2
     assert draft.interface("out").lane_count == 3
+
+
+@pytest.mark.parametrize("side, widening", [("left", True), ("right", False)])
+def test_transition_at_pinned_narrow_end_opens_only_the_taper(side, widening):
+    start, end = (1, 2) if widening else (2, 1)
+    x = 0 if widening else 40
+    points = np.array([[x, 0], [x, -3.5]])
+    draft = RoadTransition(change_side=side, lane_side="right", step_size=0.25).build_on_reference(
+        np.array([[0, 0], [40, 0]]),
+        start,
+        end,
+        -3.5 * np.arange(end + 1),
+        start_boundary_points=points if widening else None,
+        end_boundary_points=None if widening else points,
+        start_heading=0.0 if widening else None,
+        end_heading=None if widening else 0.0,
+    )
+
+    _assert_draft(draft, ("in", "out"))
+    narrow = draft.interface("in" if widening else "out")
+    wide = draft.interface("out" if widening else "in")
+    np.testing.assert_allclose(interface_boundary_points(narrow, draft.lanes), points)
+    (through_id,) = narrow.lane_ids
+    (taper_id,) = set(wide.lane_ids) - {through_id}
+    through, taper = draft.lanes[through_id], draft.lanes[taper_id]
+    tip, neighbor = (0, 1) if widening else (-1, -2)
+    for edge in (through.left_side, through.right_side):
+        assert edge.coords[tip][1] == pytest.approx(edge.coords[neighbor][1])
+    assert taper.left_side.coords[tip] == taper.right_side.coords[tip]
+    assert taper.left_side.coords[neighbor][1] > taper.right_side.coords[neighbor][1]
+
+
+def test_transition_rejects_reversed_boundaries_at_the_narrow_end():
+    transition = RoadTransition(change_side="right", lane_side="right", step_size=0.25)
+    with pytest.raises(ValueError, match="valid road cross-section"):
+        transition.build_on_reference(
+            np.array([[0, 0], [40, 0]]),
+            2,
+            1,
+            np.array([0, -3.5]),
+            end_boundary_points=np.array([[40, -3.5], [40, 0]]),
+            end_heading=0.0,
+        )
 
 
 @pytest.mark.filterwarnings("error::RuntimeWarning")
@@ -469,6 +523,17 @@ def test_fork_and_merge_use_domain_interface_names():
     )
     _assert_draft(fork, ("main_in", "main_out", "branch_out"))
     _assert_draft(merge, ("main_in", "main_out", "branch_in"))
+    for draft, side_key in ((fork, "fork_side"), (merge, "merge_side")):
+        split = [
+            line.custom_tags
+            for line in draft.roadlines.values()
+            if line.custom_tags.get("opening_hidden")
+        ]
+        assert [tags["segment"] for tags in split] == [
+            "before_branch_opening",
+            "after_branch_opening",
+        ]
+        assert all(tags[side_key] == "right" for tags in split)
 
 
 @pytest.mark.parametrize(
@@ -494,6 +559,29 @@ def test_ramps_use_domain_interface_names(builder, ramp_point, ramp_heading, ram
     assert isinstance(draft, DraftMap)
     assert draft.interface_names == ("main_in", "main_out", ramp_name)
     assert draft.lanes
+
+
+@pytest.mark.parametrize("side,sign", [("left", 1), ("right", -1)])
+def test_exit_ramp_keeps_auxiliary_markings_on_the_correct_side(side, sign):
+    draft = ExitRamp(ramp_side=side).build(
+        [0, 0], 0, [230, 0], 0, [195, sign * 36], sign * 0.4, main_lane_count=3
+    )
+    connector = draft.lanes[draft.interface("ramp_out").lane_groups[0][0]]
+    (auxiliary_id,) = connector.predecessors
+    auxiliary = draft.lanes[auxiliary_id]
+    assert int(auxiliary.id_) + 3 == int(connector.id_)
+    for lane in (auxiliary, connector):
+        for offset, boundary in enumerate(("left", "right"), start=-2):
+            (line_id,) = lane.line_ids[boundary]
+            assert int(line_id) == int(lane.id_) + offset
+            tags = draft.roadlines[line_id].custom_tags
+            assert tags["side"] == boundary
+            if lane is auxiliary:
+                assert tags["segment"] == "exit_auxiliary_taper_parallel"
+                assert tags["marking_pattern"] == ("solid" if boundary == side else "dashed")
+            else:
+                assert tags["segment"] == "exit_connector"
+                assert tags["ramp_side"] == side
 
 
 def test_intersection_builds_only_requested_movements():
@@ -566,6 +654,7 @@ def test_synchronized_intersection_reuses_only_failed_stations(monkeypatch):
     assert model.plan(calls[0]) == {pair: tuple(move["pairs"]) for pair, move in planned.items()}
 
 
+@pytest.mark.smoke
 @pytest.mark.parametrize("driving_side", ["right", "left"])
 def test_intersection_turns_join_physical_slots(driving_side):
     arms = [_arm(h, incoming=2, outgoing=2) for h in (0.0, np.pi / 2, np.pi, 3 * np.pi / 2)]
@@ -648,6 +737,63 @@ def test_roundabout_builds_ring_and_named_arm_interfaces():
     assert any((lane.custom_tags or {}).get("type") == "entry" for lane in draft.lanes.values())
     assert draft.junctions
     assert inspect_lane_geometry(draft)["status"] == "passed"
+
+    sections = [lane for lane in draft.lanes.values() if lane.custom_tags.get("segment") == 0]
+    opening = [
+        lane
+        for lane in draft.lanes.values()
+        if lane.custom_tags.get("type") == "opening" and lane.custom_tags["arm"] == 0
+    ]
+    assert [lane.custom_tags["opening_part"] for lane in opening] == [0, 1, 2] * 2
+    for inner, outer in [sections, *zip(opening[:3], opening[3:])]:
+        assert inner.right_neighbors == {outer.id_}
+        assert outer.left_neighbors == {inner.id_}
+        for lane in (inner, outer):
+            outer_id = lane.line_ids["right"][0]
+            inner_id = lane.line_ids["left"][0]
+            assert int(outer_id) + 1 == int(inner_id) == int(lane.id_) - 1
+            assert draft.roadlines[outer_id].custom_tags["side"] == "outer"
+            assert draft.roadlines[inner_id].custom_tags["side"] == "inner"
+    for lane, following in zip(opening[2::3], sections):
+        assert lane.successors == {following.id_}
+
+
+def test_roundabout_asymmetric_arm_pins_entry_and_exit_to_their_ring_lanes():
+    arms = [_arm(0.0, radius=40.0, incoming=2)]
+    arms.extend(_arm(h, radius=40.0) for h in (np.pi / 2, np.pi, 3 * np.pi / 2))
+    draft = Roundabout(ring_radius=12.0).build(np.zeros(2), arms)
+    entries = [draft.lanes[i] for (i,) in draft.interface("arm_0_in").lane_groups]
+    exits = [draft.lanes[i] for (i,) in draft.interface("arm_0_out").lane_groups]
+    assert [lane.custom_tags["ring_lane_index"] for lane in entries] == [0, 1]
+    assert [lane.custom_tags["ring_lane_index"] for lane in exits] == [1]
+    first = int(entries[0].id_)
+    assert [int(lane.id_) for lane in entries + exits] == [first, first + 3, first + 6]
+
+    # The road end is offset by half the 2.8 m splitter and a half-lane per side.
+    for lane, kind, ring_end, road_y in (
+        (entries[0], "entry", -1, 3.15),
+        (entries[1], "entry", -1, 6.65),
+        (exits[0], "exit", 0, -3.15),
+    ):
+        assert lane.custom_tags["type"] == kind
+        assert 20 <= lane.custom_tags[f"{kind}_angle_deg"] <= 60 + 1e-9
+        road_end = 0 if ring_end == -1 else -1
+        np.testing.assert_allclose(lane.centerline().coords[road_end], [40, road_y], atol=1e-9)
+        (ring_id,) = lane.successors if kind == "entry" else lane.predecessors
+        ring = draft.lanes[ring_id]
+        assert ring.custom_tags["ring_lane_index"] == lane.custom_tags["ring_lane_index"]
+        for side in ("left", "right"):
+            (line_id,) = lane.line_ids[side]
+            line = draft.roadlines[line_id]
+            assert line.type_ == line.subtype == "virtual"
+            assert line.custom_tags["marking_token"] == "dotted_white"
+            assert line.custom_tags["side"] == side
+            assert line.custom_tags["role"] == f"{kind}_connection_boundary"
+            (ring_line_id,) = ring.line_ids[side]
+            ring_line = draft.roadlines[ring_line_id]
+            np.testing.assert_allclose(
+                line.geometry.coords[ring_end], ring_line.geometry.coords[road_end], atol=1e-9
+            )
 
 
 def test_intersection_and_roundabout_build_on_references():
@@ -974,6 +1120,40 @@ def test_connector_templates_preserve_order_and_curvature_for_scoring():
     np.testing.assert_array_equal(only.centerline, connect_bezier(*straight))
 
 
+def test_connector_cubic_ties_follow_grid_order_and_stop_at_first_fit():
+    from tactics2d.map.generator.road_segment.intersection.connector import (
+        collect_construction_metrics,
+        search_connector_geometry,
+    )
+
+    midpoints = []
+
+    def accept_fifth(center, left, right, polygon):
+        assert polygon.is_valid
+        midpoints.append(center[len(center) // 2, 0])
+        return len(midpoints) == 5
+
+    with collect_construction_metrics() as metrics:
+        result = search_connector_geometry(
+            np.zeros(2),
+            0.0,
+            np.array([20.0, 0.0]),
+            0.0,
+            3.5,
+            6.0,
+            0.25,
+            None,
+            surface_check_with_polygon=accept_fifth,
+        )
+
+    # All straight cubics have the same score. Their midpoints identify the controls.
+    np.testing.assert_allclose(midpoints, [10, 10, 9.475, 8.725, 8.35], rtol=0, atol=1e-12)
+    assert result[0][len(result[0]) // 2, 0] == midpoints[-1]
+    assert metrics["numeric_candidates"] == 64
+    assert metrics["surface_rejections"] == 3
+    assert metrics["primary_cubic_accepted"] == 1
+
+
 def test_connector_uses_standard_reference_before_general_search():
     from tactics2d.map.generator.road_segment.intersection.connector import (
         collect_construction_metrics,
@@ -993,7 +1173,6 @@ def test_connector_uses_standard_reference_before_general_search():
 def test_interface_clipping_reconstructs_centerline_to_final_containment_contract():
     from shapely.geometry import LineString, Polygon
 
-    from tactics2d.map.element import Lane
     from tactics2d.map.generator.road_segment.interface import (
         LaneInterfaceSlot,
         clip_lane_to_interface,
@@ -1019,7 +1198,6 @@ def test_interface_clipping_reconstructs_centerline_to_final_containment_contrac
 
 
 def test_region_interfaces_preserve_asymmetric_arm_midpoint_and_movement_slots():
-    from tactics2d.map.element import Lane
     from tactics2d.map.generator.road_segment.interface import build_region_interfaces
 
     arm = build_arm_section((10.0, 0.0), 0.0, 2, 1)
@@ -1130,6 +1308,26 @@ def test_region_movement_geometry_retains_lane_repairs(monkeypatch, issue):
         np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize("count", [2, 8, 9, 10, 41])
+def test_pavement_checks_reuse_stations_across_different_surfaces(count):
+    from tactics2d.map.generator.road_segment.intersection.connector import (
+        collect_construction_metrics,
+        surface_fits_pavement,
+    )
+
+    center = np.linspace([-3.0, 0.0], [3.0, 0.0], count)
+    center.setflags(write=False)
+    pavement = box(-5, -2, 5, 2)
+    gap = pavement.difference(box(-1, -1, 1, 1))
+    surface = box(-3, -0.5, 3, 0.5)
+    with collect_construction_metrics() as metrics:
+        assert not surface_fits_pavement(surface, gap, center)
+        assert surface_fits_pavement(surface, pavement, center)
+        assert not surface_fits_pavement(surface, gap, center)
+    # With endpoints alone, only the complete difference can detect this hole.
+    assert metrics.get("certified_pavement_rejections", 0) == (0 if count == 2 else 2)
+
+
 def test_pavement_rejection_witness_matches_exact_area():
     from shapely.geometry import LineString
 
@@ -1148,3 +1346,41 @@ def test_pavement_rejection_witness_matches_exact_area():
         surface = box(9.0, 3.0, 10.0 + area, 4.0)
         center = np.array([[9.5, 3.5], [10.0 + area / 2.0, 3.5]])
         assert surface_fits_pavement(surface, pavement, center) == (area < 0.01)
+
+
+def test_lane_polygons_align_unequal_boundaries_and_batches():
+    from tactics2d.map.generator.road_segment.lane_geometry import lane_polygons
+
+    left = np.array([[0, 1], [2, 1], [5, 1]])
+    right = np.array([[0, -1], [5, -1]])
+    polygon = lane_polygons(left, right)
+    assert polygon.equals(box(0, -1, 5, 1))
+    batch = lane_polygons([left, left + 4], [right, right + 4])
+    assert batch[0].equals_exact(polygon, 0)
+    assert batch[1].equals(box(4, 3, 9, 5))
+
+
+def test_connector_entrypoints_share_surface_checks_and_nested_metrics():
+    import pickle
+
+    from tactics2d.map.generator.road_segment.intersection import (
+        connector,
+        connector_validation,
+        construction_metrics,
+    )
+
+    center = np.array([[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]])
+    evaluated = connector.evaluate_connector_surface(center, center[0], 0, center[-1], 0, 3.5, 6)
+    assert isinstance(evaluated, connector.ConnectorSurface)
+    assert evaluated.surface_valid
+    assert type(evaluated).__module__ == connector.__name__
+    restored = pickle.loads(pickle.dumps(evaluated))
+    assert restored.polygon.equals_exact(evaluated.polygon, 0)
+    with connector.collect_construction_metrics() as outer:
+        with construction_metrics.collect_construction_metrics() as inner:
+            assert not connector.surface_fits_pavement(evaluated.polygon, box(20, 0, 21, 1), center)
+        assert inner == {"certified_pavement_rejections": 1}
+        assert connector_validation.surface_fits_pavement(
+            evaluated.polygon, box(-1, -2, 11, 2), center
+        )
+        assert outer == {}

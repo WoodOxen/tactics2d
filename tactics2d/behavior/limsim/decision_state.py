@@ -32,7 +32,7 @@ class AgentDecisionState:
     width: float = 1.9
     action: LimSimAction = LimSimAction.KS
     is_background: bool = False
-    routing_participant: str | None = None
+    routing_participant: Optional[str] = None
 
     def with_lane_access(self, enabled: bool) -> "AgentDecisionState":
         """Apply the planner setting, treating untyped vehicle states as cars."""

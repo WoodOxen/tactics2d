@@ -118,15 +118,36 @@ class Map:
             finally:
                 self._pending_elements = None
 
-    def _register_element(self, element):
+    def _register_element(self, element, collection: dict, kind: MapElement):
+        id_ = element.id_
+        if id_ in self.ids:
+            name = kind.name.capitalize()
+            if id_ not in collection:
+                raise KeyError(f"The id of {name} {id_} is used by the other road element.")
+            if kind in (MapElement.NODE, MapElement.ROADLINE, MapElement.JUNCTION):
+                verb = "Replaced"
+            else:
+                verb = "Replacing"
+            warnings.warn(
+                f"{name} {id_} already exists! {verb} the {name.lower()} with new data.",
+                stacklevel=2,
+            )
+            # A replacement may shrink the map's previous extent.
+            self._boundary = None
+            self._min_x = self._max_x = self._min_y = self._max_y = None
+
+        if kind is MapElement.LANE:
+            self._unindexed_lane_ids = None
+        collection[id_] = element
+        self.ids[id_] = kind
         self._boundary = None
         if self._pending_elements is not None:
             if isinstance(element, Node) or self._get_element_geometry(element) is not None:
-                self._pending_elements[element.id_] = element
+                self._pending_elements[id_] = element
                 return
             # An element losing its geometry also loses its position in the index.
-            self._pending_elements.pop(element.id_, None)
-        self._add_element_to_spatial_index(element.id_, element)
+            self._pending_elements.pop(id_, None)
+        self._add_element_to_spatial_index(id_, element)
         self._update_boundary_with_element(element)
 
     def _flush_batch(self):
@@ -434,6 +455,7 @@ class Map:
 
         When supplied, `candidate_lane_ids` limits both spatial matches and
         nearby connected lanes, including those on the preferred route.
+        For equal minimum scores, the first lane in map insertion order wins.
         """
 
         if not self.lanes:
@@ -459,6 +481,7 @@ class Map:
         preferred = set(preferred_lane_ids)
         best_id = None
         best_score = np.inf
+        tied_ids = None
         query = Point(x, y)
         for lane_id in candidate_ids:
             lane = self.lanes.get(lane_id)
@@ -484,6 +507,13 @@ class Map:
                 score += off_route_penalty
             if score < best_score:
                 best_id, best_score = lane_id, score
+                tied_ids = None
+            elif score == best_score and best_id is not None:
+                if tied_ids is None:
+                    tied_ids = {best_id}
+                tied_ids.add(lane_id)
+        if tied_ids:
+            return next(key for key in self.lanes if key in tied_ids)
         return best_id
 
     def add_node(self, node: Node):
@@ -495,17 +525,7 @@ class Map:
         Raises:
             KeyError: If the id of the node is used by any other road element.
         """
-        if node.id_ in self.ids:
-            if node.id_ in self.nodes:
-                warnings.warn(f"Node {node.id_} already exists! Replaced the node with new data.")
-                # Reset boundary on replacement since old coordinates may affect min/max
-                self._boundary = None
-                self._min_x = self._max_x = self._min_y = self._max_y = None
-            else:
-                raise KeyError(f"The id of Node {node.id_} is used by the other road element.")
-        self.nodes[node.id_] = node
-        self.ids[node.id_] = MapElement.NODE
-        self._register_element(node)
+        self._register_element(node, self.nodes, MapElement.NODE)
 
     def add_roadline(self, roadline: RoadLine):
         """This function adds a roadline to the map.
@@ -516,22 +536,7 @@ class Map:
         Raises:
             KeyError: If the id of the roadline is used by any other road element.
         """
-        if roadline.id_ in self.ids:
-            if roadline.id_ in self.roadlines:
-                warnings.warn(
-                    f"Roadline {roadline.id_} already exists! Replaced the roadline with new data."
-                )
-                # Reset boundary on replacement since old coordinates may affect min/max
-                self._boundary = None
-                self._min_x = self._max_x = self._min_y = self._max_y = None
-            else:
-                raise KeyError(
-                    f"The id of Roadline {roadline.id_} is used by the other road element."
-                )
-
-        self.roadlines[roadline.id_] = roadline
-        self.ids[roadline.id_] = MapElement.ROADLINE
-        self._register_element(roadline)
+        self._register_element(roadline, self.roadlines, MapElement.ROADLINE)
 
     def add_junction(self, junction: Junction):
         """This function adds a junction to the map.
@@ -539,22 +544,7 @@ class Map:
         Args:
             junction (Junction): The junction to be added to the map.
         """
-        if junction.id_ in self.ids:
-            if junction.id_ in self.junctions:
-                warnings.warn(
-                    f"Junction {junction.id_} already exists! Replaced the junction with new data."
-                )
-                # Reset boundary on replacement since old coordinates may affect min/max
-                self._boundary = None
-                self._min_x = self._max_x = self._min_y = self._max_y = None
-            else:
-                raise KeyError(
-                    f"The id of Junction {junction.id_} is used by the other road element."
-                )
-
-        self.junctions[junction.id_] = junction
-        self.ids[junction.id_] = MapElement.JUNCTION
-        self._register_element(junction)
+        self._register_element(junction, self.junctions, MapElement.JUNCTION)
 
     def add_lane(self, lane: Lane):
         """This function adds a lane to the map.
@@ -565,19 +555,7 @@ class Map:
         Raises:
             KeyError: If the id of the lane is used by any other road element.
         """
-        if lane.id_ in self.ids:
-            if lane.id_ in self.lanes:
-                warnings.warn(f"Lane {lane.id_} already exists! Replacing the lane with new data.")
-                # Reset boundary on replacement since old coordinates may affect min/max
-                self._boundary = None
-                self._min_x = self._max_x = self._min_y = self._max_y = None
-            else:
-                raise KeyError(f"The id of Lane {lane.id_} is used by the other road element.")
-
-        self._unindexed_lane_ids = None
-        self.lanes[lane.id_] = lane
-        self.ids[lane.id_] = MapElement.LANE
-        self._register_element(lane)
+        self._register_element(lane, self.lanes, MapElement.LANE)
 
     def build_lane_topology(self) -> None:
         """Add reciprocal lane connections from travel-oriented boundaries in place.
@@ -652,18 +630,7 @@ class Map:
         Raises:
             KeyError: If the id of the area is used by any other road element.
         """
-        if area.id_ in self.ids:
-            if area.id_ in self.areas:
-                warnings.warn(f"Area {area.id_} already exists! Replacing the area with new data.")
-                # Reset boundary on replacement since old coordinates may affect min/max
-                self._boundary = None
-                self._min_x = self._max_x = self._min_y = self._max_y = None
-            else:
-                raise KeyError(f"The id of Area {area.id_} is used by the other road element.")
-
-        self.areas[area.id_] = area
-        self.ids[area.id_] = MapElement.AREA
-        self._register_element(area)
+        self._register_element(area, self.areas, MapElement.AREA)
 
     def add_regulatory(self, regulatory: Regulatory):
         """This function adds a traffic regulation to the map.
@@ -674,22 +641,7 @@ class Map:
         Raises:
             KeyError: If the id of the regulatory is used by any other road element.
         """
-        if regulatory.id_ in self.ids:
-            if regulatory.id_ in self.regulations:
-                warnings.warn(
-                    f"Regulatory {regulatory.id_} already exists! Replacing the regulatory with new data."
-                )
-                # Reset boundary on replacement since old coordinates may affect min/max
-                self._boundary = None
-                self._min_x = self._max_x = self._min_y = self._max_y = None
-            else:
-                raise KeyError(
-                    f"The id of Regulatory {regulatory.id_} is used by the other road element."
-                )
-
-        self.regulations[regulatory.id_] = regulatory
-        self.ids[regulatory.id_] = MapElement.REGULATORY
-        self._register_element(regulatory)
+        self._register_element(regulatory, self.regulations, MapElement.REGULATORY)
 
     def set_boundary(self, boundary: tuple):
         """This function sets the boundary of the map.

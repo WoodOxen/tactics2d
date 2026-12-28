@@ -5,13 +5,24 @@
 
 
 import math
-from typing import Tuple, Union
-
-import numpy as np
+from typing import NamedTuple, Optional, Tuple, Union
 
 from tactics2d.participant.trajectory import State
 
-from .physics_model_base import PhysicsModelBase
+from .single_track_model_base import SingleTrackModelBase
+
+
+class DriftStep(NamedTuple):
+    """Next state, front and rear wheel speeds (rad/s), and applied controls.
+
+    ``accel`` is longitudinal acceleration in m/s² and ``delta`` is steering in radians.
+    """
+
+    next_state: State
+    next_omega_wf: float
+    next_omega_wr: float
+    accel: float
+    delta: float
 
 
 class Tire:
@@ -59,7 +70,7 @@ class Tire:
     r_vy6 = -10.704  # variation of S_vy_kappa/mu_y F_z with arctan(kappa)
 
 
-class SingleTrackDrift(PhysicsModelBase):
+class SingleTrackDrift(SingleTrackModelBase[DriftStep]):
     """This class implements a dynamic single-track model for a vehicle.
 
     !!! warning
@@ -164,44 +175,7 @@ class SingleTrackDrift(PhysicsModelBase):
         self.I_z = I_z
         self.I_yw = I_yw
 
-        if isinstance(steer_range, float):
-            self.steer_range = None if steer_range < 0 else [-steer_range, steer_range]
-        elif hasattr(steer_range, "__len__") and len(steer_range) == 2:
-            if steer_range[0] >= steer_range[1]:
-                self.steer_range = None
-            else:
-                self.steer_range = steer_range
-        else:
-            self.steer_range = None
-
-        if isinstance(speed_range, float):
-            self.speed_range = None if speed_range < 0 else [-speed_range, speed_range]
-        elif hasattr(speed_range, "__len__") and len(speed_range) == 2:
-            if speed_range[0] >= speed_range[1]:
-                self.speed_range = None
-            else:
-                self.speed_range = speed_range
-        else:
-            self.speed_range = None
-
-        if isinstance(accel_range, float):
-            self.accel_range = None if accel_range < 0 else [-accel_range, accel_range]
-        elif hasattr(accel_range, "__len__") and len(accel_range) == 2:
-            if accel_range[0] >= accel_range[1]:
-                self.accel_range = None
-            else:
-                self.accel_range = accel_range
-        else:
-            self.accel_range = None
-
-        self.interval = interval
-
-        if delta_t is None:
-            self.delta_t = self._DELTA_T
-        else:
-            self.delta_t = max(delta_t, self._MIN_DELTA_T)
-            if self.interval is not None:
-                self.delta_t = min(self.delta_t, self.interval)
+        self._configure_single_track(steer_range, speed_range, accel_range, interval, delta_t)
 
     def _pure_slip_longitudinal_tire_forces(self, kappa: float, gamma: float, F_z: float) -> float:
         S_hx = self.tire.p_hx1
@@ -371,13 +345,10 @@ class SingleTrackDrift(PhysicsModelBase):
         accel: float,
         delta: float,
         interval: int,
-    ) -> State:
+    ) -> Tuple[State, float, float]:
         # Completely refer to https://gitlab.lrz.de/tum-cps/commonroad-vehicle-models/-/blob/master/MATLAB/vehiclemodels/vehicleDynamics_STD.m . I haven't fully understood the implementation yet.
 
-        dts = [float(self.delta_t) / 1000] * (interval // self.delta_t)
-        remainder = interval % self.delta_t
-        if remainder > 0:
-            dts.append(float(remainder) / 1000)
+        dts = self._integration_steps(interval)
 
         # Loop-invariant terms: delta is constant across sub-steps.
         tan_delta = math.tan(delta)
@@ -405,8 +376,6 @@ class SingleTrackDrift(PhysicsModelBase):
         else:
             T_B = self.mass * self.radius * accel
             T_E = 0
-
-        speed_range = self.speed_range
 
         def _deriv(v, phi, beta, d_phi, omega_wf, omega_wr):
             """Right-hand side of the drift ODE at a given state.
@@ -518,12 +487,7 @@ class SingleTrackDrift(PhysicsModelBase):
             x, y, v, phi, d_phi, beta, omega_wf, omega_wr = _rk4_step(
                 x, y, v, phi, d_phi, beta, omega_wf, omega_wr, dt
             )
-
-            if speed_range is not None:
-                if v < speed_range[0]:
-                    v = speed_range[0]
-                elif v > speed_range[1]:
-                    v = speed_range[1]
+            v = self._limit_speed(v)
 
         state = State(
             frame=state.frame + interval,
@@ -545,8 +509,8 @@ class SingleTrackDrift(PhysicsModelBase):
         omega_wr: float,
         accel: float,
         delta: float,
-        interval: int = None,
-    ) -> Tuple[State, float, float]:
+        interval: Optional[int] = None,
+    ) -> DriftStep:
         """This function updates the state of the traffic participant based on the single-track drift model.
 
         Args:
@@ -564,29 +528,10 @@ class SingleTrackDrift(PhysicsModelBase):
             accel (float): The acceleration that is applied to the traffic participant.
             delta (float): The steering angle that is applied to the traffic participant.
         """
-        accel = np.clip(accel, *self.accel_range) if self.accel_range is not None else accel
-        delta = np.clip(delta, *self.steer_range) if self.steer_range is not None else delta
-        interval = interval if interval is not None else self.interval
+        accel, delta, interval = self._step_inputs(accel, delta, interval)
 
         next_state, next_omega_wf, next_omega_wr = self._step(
             state, omega_wf, omega_wr, accel, delta, interval
         )
 
-        return next_state, next_omega_wf, next_omega_wr, accel, delta
-
-    def verify_state(self, state: State, last_state: State, interval: int = None) -> bool:
-        """This function provides a very rough check for the state transition.
-
-        !!! info
-        Uses the shared single-track reachability check of `PhysicsModelBase` (same rough
-        check as the single track kinematics model).
-
-        Args:
-            state (State): The current state of the traffic participant.
-            last_state (State): The last state of the traffic participant.
-            interval (int, optional): The time interval between the last state and the new state. The unit is millisecond.
-
-        Returns:
-            True if the new state is valid, False otherwise.
-        """
-        return self._verify_kinematic_state(state, last_state, interval)
+        return DriftStep(next_state, next_omega_wf, next_omega_wr, accel, delta)

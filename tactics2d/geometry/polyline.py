@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import numpy as np
+import shapely
 from shapely.geometry import LineString, Point
 
 from .spatial import angle_between, cubic_hermite_points, normalize_angle
@@ -29,12 +30,21 @@ def left_normals(pts: np.ndarray) -> np.ndarray:
     return _unit_left_normals(_as_polyline(pts, min_points=0))
 
 
-def left_normals_batch(pts: np.ndarray) -> np.ndarray:
-    """Compute unit left normals along the point axis of (..., N, 2) polylines."""
+def _as_xy_paths(pts):
     pts = np.asarray(pts, dtype=float)
     if pts.ndim < 2 or pts.shape[-1] != 2:
         raise ValueError(f"pts must have shape (..., N, 2), got {pts.shape}.")
-    return _unit_left_normals(pts)
+    return pts
+
+
+def left_normals_batch(pts: np.ndarray) -> np.ndarray:
+    """Compute unit left normals along the point axis of (..., N, 2) polylines."""
+    return _unit_left_normals(_as_xy_paths(pts))
+
+
+def _xy_norm(vectors):
+    x, y = vectors[..., 0], vectors[..., 1]
+    return np.sqrt(x * x + y * y)
 
 
 def _unit_left_normals(pts):
@@ -46,10 +56,11 @@ def _unit_left_normals(pts):
     tangents[..., 0, :] = pts[..., 1, :] - pts[..., 0, :]
     tangents[..., -1, :] = pts[..., -1, :] - pts[..., -2, :]
 
-    norms = np.linalg.norm(tangents, axis=-1, keepdims=True)
-    tangents /= np.where(norms < 1e-12, 1.0, norms)
+    x, y = tangents[..., 0], tangents[..., 1]
+    norms = _xy_norm(tangents)
+    norms[norms < 1e-12] = 1.0
     normals = np.empty_like(tangents)
-    normals[..., 0], normals[..., 1] = -tangents[..., 1], tangents[..., 0]
+    normals[..., 0], normals[..., 1] = -y / norms, x / norms
     return normals
 
 
@@ -75,6 +86,14 @@ def offset(pts: np.ndarray, offset: float | np.ndarray) -> np.ndarray:
     return pts + distances[:, None] * left_normals(pts)
 
 
+def _segment_lengths(pts):
+    return np.linalg.norm(np.diff(pts, axis=0), axis=1)
+
+
+def _cumulative_lengths(lengths):
+    return np.concatenate([[0.0], np.cumsum(lengths)])
+
+
 def arc_length(pts: np.ndarray) -> float:
     """Return the arc length of a polyline.
 
@@ -91,7 +110,7 @@ def arc_length(pts: np.ndarray) -> float:
     if len(pts) < 2:
         return 0.0
 
-    return float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1)))
+    return float(np.sum(_segment_lengths(pts)))
 
 
 def arc_lengths(pts: np.ndarray) -> np.ndarray:
@@ -113,8 +132,17 @@ def arc_lengths(pts: np.ndarray) -> np.ndarray:
     if len(pts) < 2:
         return np.zeros(len(pts), dtype=float)
 
-    seg_lens = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-    return np.concatenate([[0.0], np.cumsum(seg_lens)])
+    return _cumulative_lengths(_segment_lengths(pts))
+
+
+def segment_lengths_and_turns(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return segment lengths and signed changes of unwrapped XY heading in radians."""
+    delta = np.diff(np.asarray(points, dtype=float), axis=0)
+    lengths = np.linalg.norm(delta, axis=1)
+    if len(delta) < 2:
+        return lengths, lengths[:0]
+    headings = np.unwrap(np.arctan2(delta[:, 1], delta[:, 0]))
+    return lengths, np.diff(headings)
 
 
 def segment_lengths_and_curvatures(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -123,12 +151,60 @@ def segment_lengths_and_curvatures(points: np.ndarray) -> tuple[np.ndarray, np.n
     For a planar road in metres, divide each unwrapped heading change by the
     mean length of its adjacent segments, floored at 1e-9 m. Keep repeated vertices.
     """
-    delta = np.diff(np.asarray(points, dtype=float), axis=0)
-    lengths = np.linalg.norm(delta, axis=1)
-    if len(delta) < 2:
-        return lengths, lengths[:0]
-    turns = np.diff(np.unwrap(np.arctan2(delta[:, 1], delta[:, 0])))
+    lengths, turns = segment_lengths_and_turns(points)
     return lengths, turns / np.maximum(0.5 * (lengths[:-1] + lengths[1:]), 1e-9)
+
+
+def segment_lengths_and_abs_curvatures(
+    points: np.ndarray, *, min_spacing: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return lengths (m) and unsigned curvature (rad/m) for (..., N, 2) paths.
+
+    The angle between adjacent segments comes directly from their cross and dot
+    products. Clamp the mean segment length to min_spacing metres. Repeated
+    vertices are retained. The final axes have N-1 and N-2 entries respectively.
+    """
+    if not 0 < min_spacing < np.inf:
+        raise ValueError("min_spacing must be finite and positive.")
+    delta = np.diff(_as_xy_paths(points), axis=-2)
+    lengths = _xy_norm(delta)
+    first, second = delta[..., :-1, :], delta[..., 1:, :]
+    dot = first[..., 0] * second[..., 0] + first[..., 1] * second[..., 1]
+    turns = np.abs(np.arctan2(_cross_2d(first, second), dot))
+    return lengths, turns / np.maximum(0.5 * (lengths[..., :-1] + lengths[..., 1:]), min_spacing)
+
+
+def _paired_line_samples(left: LineString, right: LineString, sample_count: int) -> np.ndarray:
+    fractions = np.linspace(0.0, 1.0, sample_count)
+    return shapely.line_interpolate_point([left, right], fractions[:, None], normalized=True)
+
+
+def interpolate_centerline(left: LineString, right: LineString, sample_count: int) -> LineString:
+    """Average XY positions at equal fractions along two lines with the same orientation.
+
+    The result has ``sample_count`` vertices including both ends. Supply two
+    nonempty lines and at least two samples. Elevation is ignored.
+    """
+    points = _paired_line_samples(left, right, sample_count)
+    xy = shapely.get_coordinates(points).reshape(sample_count, 2, 2)
+    return LineString((xy[:, 0] + xy[:, 1]) * 0.5)
+
+
+def sample_line_distances(left: LineString, right: LineString, sample_count: int) -> np.ndarray:
+    """Measure XY separation at equal arc-length fractions along two oriented lines.
+
+    Return one distance in coordinate units per sample. For two or more
+    samples both endpoints are included. Neither line is reversed.
+    """
+    points = _paired_line_samples(left, right, sample_count)
+    return shapely.distance(points[:, 0], points[:, 1])
+
+
+def line_heading(line: LineString, s: float) -> float:
+    """Return the heading in radians across a 1 m window at an on-line station in metres."""
+    ahead = line.interpolate(min(s + 0.5, line.length))
+    behind = line.interpolate(max(s - 0.5, 0.0))
+    return float(np.arctan2(ahead.y - behind.y, ahead.x - behind.x))
 
 
 def endpoint_heading(points: np.ndarray, *, at_end: bool = False) -> float:
@@ -150,7 +226,7 @@ def endpoint_pairing_distances(points: np.ndarray, start, end) -> tuple[float, f
 def remove_repeated_vertices(points: np.ndarray) -> np.ndarray:
     """Copy the first vertex and ends of segments over 1e-7 m from a nonempty metric path."""
     points = np.asarray(points, dtype=float)
-    keep = np.r_[True, np.linalg.norm(np.diff(points, axis=0), axis=1) > 1e-7]
+    keep = np.r_[True, _segment_lengths(points) > 1e-7]
     return points[keep]
 
 
@@ -193,6 +269,12 @@ def project_arc_length(polyline: np.ndarray, point: np.ndarray) -> float:
     return float(LineString(polyline).project(Point(float(point[0]), float(point[1]))))
 
 
+def _interpolate_positions(pts, cumulative_lengths, s_query):
+    xs = np.interp(s_query, cumulative_lengths, pts[:, 0])
+    ys = np.interp(s_query, cumulative_lengths, pts[:, 1])
+    return np.column_stack([xs, ys])
+
+
 def sample_uniformly(
     pts: np.ndarray, s_start: float, s_end: float, n_samples: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -227,9 +309,7 @@ def sample_uniformly(
     n_samples = max(2, int(n_samples))
 
     s_query = np.linspace(s_start, s_end, n_samples)
-    xs = np.interp(s_query, cumulative_lengths, pts[:, 0])
-    ys = np.interp(s_query, cumulative_lengths, pts[:, 1])
-    positions = np.column_stack([xs, ys])
+    positions = _interpolate_positions(pts, cumulative_lengths, s_query)
 
     indices = np.searchsorted(cumulative_lengths, s_query, side="right") - 1
     indices = np.clip(indices, 0, len(pts) - 2)
@@ -341,8 +421,7 @@ def first_self_intersection_fraction(points: np.ndarray) -> float | None:
     points = _as_polyline(points)
     if len(points) < 4:
         return None
-    lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
-    cumulative = np.concatenate([[0.0], np.cumsum(lengths)])
+    cumulative = arc_lengths(points)
     total = float(cumulative[-1])
     if total < 1e-12:
         return None
@@ -375,8 +454,7 @@ def cut_at_fraction(points: np.ndarray, fraction: float) -> np.ndarray:
         return points[:1]
     if fraction >= 1.0:
         return points
-    lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
-    cumulative = np.concatenate([[0.0], np.cumsum(lengths)])
+    cumulative = arc_lengths(points)
     total = float(cumulative[-1])
     if total < 1e-12:
         return points
@@ -448,12 +526,16 @@ def resample(points: np.ndarray, n: int) -> np.ndarray:
     if len(points) == 1 or n <= 1:
         return points[:1].copy()
 
-    total = arc_length(points)
+    lengths = _segment_lengths(points)
+    total = float(np.sum(lengths))
     if total < 1e-9:
         return np.repeat(points[:1], int(n), axis=0)
 
-    positions, _, _ = sample_uniformly(points, 0.0, total, int(n))
-    return positions
+    points = _as_polyline(points)
+    cumulative = _cumulative_lengths(lengths)
+    # Match sample_uniformly's endpoint clamp even when sum and cumsum round differently.
+    stations = np.linspace(0.0, min(total, cumulative[-1]), max(2, int(n)))
+    return _interpolate_positions(points, cumulative, stations)
 
 
 def _intersection_points(geometry) -> list[Point]:
@@ -569,8 +651,7 @@ def cut(line: LineString, pt: Point, keep: str) -> np.ndarray:
 
     dist = float(line.project(pt))
 
-    dists = np.zeros(len(coords), dtype=float)
-    dists[1:] = np.cumsum(np.linalg.norm(np.diff(coords, axis=0), axis=1))
+    dists = arc_lengths(coords)
 
     idx = int(np.searchsorted(dists, dist))
     if idx == 0:

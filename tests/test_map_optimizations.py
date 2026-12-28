@@ -125,6 +125,41 @@ def test_replacement_shrinks_bounds_and_updates_an_existing_index(load):
 
 
 @pytest.mark.map_element
+@pytest.mark.parametrize(
+    "add, make_element, verb",
+    [
+        (Map.add_node, lambda: Node(1, 0, 0), "Replaced"),
+        (Map.add_roadline, lambda: RoadLine(1, LineString([(0, 0), (1, 1)])), "Replaced"),
+        (Map.add_junction, lambda: Junction(1), "Replaced"),
+        (Map.add_lane, lambda: Lane(1), "Replacing"),
+        (Map.add_area, lambda: Area(1, Polygon([(0, 0), (1, 0), (0, 1)])), "Replacing"),
+        (Map.add_regulatory, lambda: Regulatory(1, subtype="stop_sign"), "Replacing"),
+    ],
+)
+def test_element_registration_distinguishes_replacement_and_conflict(add, make_element, verb):
+    map_ = Map()
+    add(map_, make_element())
+    replacement = make_element()
+    name = type(replacement).__name__.capitalize()
+    with pytest.warns(UserWarning) as warnings:
+        add(map_, replacement)
+    expected = f"{name} 1 already exists! {verb} the {name.lower()} with new data."
+    assert [str(w.message) for w in warnings] == [expected]
+    assert map_.get_by_id(1) is replacement
+
+    occupied = Map()
+    if isinstance(replacement, Node):
+        occupied.add_junction(Junction(1))
+    else:
+        occupied.add_node(Node(1, 0, 0))
+    original = occupied.get_by_id(1)
+    with pytest.raises(KeyError) as conflict:
+        add(occupied, replacement)
+    assert conflict.value.args == (f"The id of {name} 1 is used by the other road element.",)
+    assert occupied.get_by_id(1) is original
+
+
+@pytest.mark.map_element
 def test_batch_keeps_successful_additions_on_id_conflict_until_reset():
     map_ = Map()
     node = Node(1, 7, 8)

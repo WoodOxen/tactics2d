@@ -10,6 +10,15 @@ Track the position and motion of vehicles, cyclists and pedestrians over time.
 
 Print the default parameters for [vehicles](#tactics2d.participant.element.list_vehicle_templates){#four-wheel-vehicle-models}, [cyclists](#tactics2d.participant.element.list_cyclist_templates){#cyclist-models} or [pedestrians](#tactics2d.participant.element.list_pedestrian_templates){#pedestrian-models}.
 
+Cyclist and pedestrian constructors fill missing dimensions and motion limits
+from their templates. For a dataset track, measured dimensions in metres take
+precedence over dataset defaults, followed by the participant template.
+The bicycle footprint uses length and width. The pedestrian radius is half the width.
+
+With verification enabled and a physics model available, `Vehicle.add_state`
+accepts the initial state, then checks each transition. A rejected transition
+raises `RuntimeError` and leaves the trajectory and current pose unchanged.
+
 ## Sample one trajectory
 
 ```python

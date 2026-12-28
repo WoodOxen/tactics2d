@@ -16,6 +16,7 @@ from shapely.geometry import (
 
 from tactics2d.geometry.polyline import (
     _intersection_points,
+    arc_length,
     chaikin,
     concatenate,
     curvature_stats,
@@ -28,20 +29,37 @@ from tactics2d.geometry.polyline import (
     first_self_intersection_fraction,
     has_self_intersection,
     heading_at_arc_length,
+    interpolate_centerline,
     left_normals,
     left_normals_batch,
+    line_heading,
     offset,
     point_at_arc_length,
     project_arc_length,
     remove_repeated_vertices,
     resample,
+    sample_line_distances,
+    sample_uniformly,
+    segment_lengths_and_abs_curvatures,
     segment_lengths_and_curvatures,
+    segment_lengths_and_turns,
     signed_distance_to_polyline,
     smooth_joint,
 )
 
 STRAIGHT = np.array([[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]])
 ELBOW = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]])
+
+
+def test_paired_lines_use_each_xy_arc_length_and_keep_orientation():
+    left = LineString([(0, 2, 6), (2, 2, 4), (2, 4, 0)])
+    right = LineString([(0, 0, 9), (0, 0, 9), (6, 0, 9)])
+    center = interpolate_centerline(left, right, 3)
+    np.testing.assert_allclose(center.coords, [(0, 1), (2.5, 1), (4, 2)])
+    np.testing.assert_allclose(sample_line_distances(left, right, 3), np.sqrt([4, 5, 32]))
+    np.testing.assert_allclose(
+        sample_line_distances(left, right.reverse(), 3), np.sqrt([40, 5, 20])
+    )
 
 
 def test_endpoint_pairings_measure_both_ends_and_preserve_ties():
@@ -109,6 +127,16 @@ def test_batch_normals_preserve_polyline_axes_and_inputs():
     assert left_normals_batch(points[:, :0]).shape == (3, 0, 2)
     with pytest.raises(ValueError):
         left_normals(points)
+
+
+@pytest.mark.math
+def test_batch_normals_preserve_tiny_segments_and_zero_tangents():
+    lines = np.array([[[0, 0], [0, 0]], [[0, 0], [3, 4]], [[0, 0], [0, 5e-13]]])
+    lines.setflags(write=False)
+    expected = np.array([[0, 0], [-0.8, 0.6], [-5e-13, 0]])
+    np.testing.assert_allclose(
+        left_normals_batch(lines), np.repeat(expected[:, None], 2, axis=1), rtol=1e-15, atol=0
+    )
 
 
 @pytest.mark.math
@@ -182,6 +210,22 @@ def test_resample_spaces_the_requested_number_of_points():
     # An empty polyline and n <= 1 keep their degenerate shape.
     assert resample(np.empty((0, 2)), 4).shape == (0, 2)
     assert resample(STRAIGHT, 1).shape == (1, 2)
+
+
+@pytest.mark.math
+def test_resample_matches_uniform_positions_for_repeated_and_uneven_segments():
+    points = np.column_stack((np.arange(52), np.arange(52) % 3)).astype(float)
+    points[2:6] = points[1]
+    points[-1] = points[-2]
+    points.setflags(write=False)
+    positions, _, _ = sample_uniformly(points, 0.0, arc_length(points), 37)
+    # Both paths must use the exact same interpolation stations.
+    np.testing.assert_array_equal(resample(points, 37), positions)
+    np.testing.assert_array_equal(resample([[1, 0], [1, 1e-10]], 4), [[1, 0]] * 4)
+    np.testing.assert_array_equal(resample(points[:1], 3), points[:1])
+    np.testing.assert_array_equal(resample(points, 0), points[:1])
+    with pytest.raises(ValueError, match="shape"):
+        resample([[1, 0, 0], [2, 0, 0]], 4)
 
 
 @pytest.mark.math
@@ -281,3 +325,37 @@ def test_signed_distance_to_polyline_signs_by_side():
 
     with pytest.raises(ValueError, match="zero-length segment"):
         signed_distance_to_polyline(np.array([[1.0, 1.0]]), np.array([[0.0, 0.0], [0.0, 0.0]]))
+
+
+def test_signed_turns_and_unsigned_curvature_batches():
+    paths = np.array([ELBOW, ELBOW[::-1]])
+    paths.setflags(write=False)
+    lengths, curvature = segment_lengths_and_abs_curvatures(paths, min_spacing=1e-6)
+    np.testing.assert_allclose(lengths, [[10, 10], [10, 10]])
+    np.testing.assert_allclose(curvature, np.full((2, 1), np.pi / 20))
+    for path, sign in zip(paths, (1, -1)):
+        lengths, turns = segment_lengths_and_turns(path)
+        np.testing.assert_allclose(lengths, [10, 10])
+        np.testing.assert_allclose(turns, [sign * np.pi / 2])
+
+    west = np.array([[1.0, -0.01], [0.0, 0.0], [-1.0, -0.01]])
+    np.testing.assert_allclose(segment_lengths_and_turns(west)[1], [2 * np.arctan(0.01)])
+
+
+def test_tiny_and_repeated_segments_preserve_stations():
+    points = [[0, 0], [1e-9, 0], [1e-9, 1e-9], [1e-9, 1e-9]]
+    lengths, curvature = segment_lengths_and_abs_curvatures(points, min_spacing=1e-6)
+    np.testing.assert_allclose(lengths, [1e-9, 1e-9, 0])
+    np.testing.assert_allclose(curvature, [np.pi / 2e-6, 0])
+    with pytest.raises(ValueError, match="shape"):
+        segment_lengths_and_abs_curvatures(np.ones((4, 3)), min_spacing=1e-6)
+    with pytest.raises(ValueError, match="min_spacing"):
+        segment_lengths_and_abs_curvatures(points, min_spacing=0)
+
+
+def test_line_heading_uses_clipped_half_metre_offsets():
+    line = LineString(ELBOW)
+    assert line_heading(line, 0) == pytest.approx(0)
+    assert line_heading(line, 9.75) == pytest.approx(np.arctan2(0.25, 0.75))
+    assert line_heading(line, 10) == pytest.approx(np.pi / 4)
+    assert line_heading(line, 20) == pytest.approx(np.pi / 2)

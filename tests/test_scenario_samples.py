@@ -37,11 +37,13 @@ def sample(root, pattern):
     return path
 
 
-LEVELX_MAPS = {
-    "highD": HIGHD_MAP_CONFIG,
-    "inD": IND_MAP_CONFIG,
-    "rounD": ROUND_MAP_CONFIG,
-    "exiD": EXID_MAP_CONFIG,
+# Recording ID, participants in the first 10 seconds, optional map configuration.
+LEVELX_RECORDINGS = {
+    "highD": (1, 20, HIGHD_MAP_CONFIG),
+    "inD": (0, 10, IND_MAP_CONFIG),
+    "rounD": (0, 12, ROUND_MAP_CONFIG),
+    "exiD": (1, 38, EXID_MAP_CONFIG),
+    "uniD": (0, 47, None),
 }
 
 
@@ -53,25 +55,26 @@ def recording(dataset, base):
         parser = Argoverse2Parser()
         actors, times = parser.parse_trajectory(path.name, path.parent)
         map_ = parser.parse_map(sample(path.parent, "*.json").name, path.parent)
-    elif dataset in LEVELX_MAPS or dataset == "uniD":
-        path = sample(base, f"{dataset}/data/[0-9][0-9]_tracks.csv")
-        index = int(path.name[:2])
-        folder = path.parent
+    elif dataset in LEVELX_RECORDINGS:
+        index, expected, maps = LEVELX_RECORDINGS[dataset]
+        folder = sample(base, f"{dataset}/data/{index:02d}_tracks.csv").parent
         parser = LevelXParser(dataset)
         actors, times = parser.parse_trajectory(index, str(folder), (0, 10000))
-        if dataset in LEVELX_MAPS:
+        assert len(actors) == expected
+        assert 0 <= times[0] <= times[1] <= 10000
+        if maps is not None:
             name = f"{dataset}_{int(parser.get_location(index, str(folder)))}"
             osm = sample(base.parent, f"map/{dataset}/{name}.osm")
-            map_ = OSMParser(lanelet2=True).parse(str(osm), LEVELX_MAPS[dataset][name])
-    elif dataset.startswith("NuPlan/"):
-        split = dataset.split("/")[1]
-        db = sample(base, f"NuPlan/data/cache/{split}/*.db")
+            map_ = OSMParser(lanelet2=True).parse(str(osm), maps[name])
+    elif dataset == "NuPlan":
+        # All six logs are checked by test_nuplan_parser. Use one for scene serialization.
+        db = sample(base, "NuPlan/data/cache/train_boston/*.db")
         actors, times = NuPlanParser().parse_trajectory(db.name, str(db.parent))
     elif dataset == "WOMD":
         path = sample(base, "WOMD/motion_data_one_scenario.tfrecord")
         parser = WOMDParser()
-        actors, times = parser.parse_trajectory(0, file=path.name, folder=str(path.parent))
-        map_ = parser.parse_map(0, file=path.name, folder=str(path.parent))
+        actors, times = parser.parse_trajectory(file=path.name, folder=str(path.parent))
+        map_ = parser.parse_map(file=path.name, folder=str(path.parent))
     elif dataset == "CitySim":
         root = Path(os.environ.get("CITYSIM_RAW_ROOT", base / "CitySim"))
         path = sample(root, "Intersection B*/Trajectories/IntersectionB-01.csv")
@@ -80,6 +83,9 @@ def recording(dataset, base):
         name = "DR_USA_Intersection_" + dataset.split("/")[1]
         path = sample(base, f"INTERACTION/recorded_trackfiles/{name}/vehicle_tracks_000.csv")
         actors, times = InteractionParser().parse_trajectory(0, str(path.parent), (0, 10000))
+        assert 0 <= times[0] <= times[1] <= 10000
+        if name == "DR_USA_Intersection_EP0":
+            assert len(actors) == 5
         if name == "DR_USA_Intersection_GL":
             osm = sample(base.parent, f"map/INTERACTION/{name}.osm")
             map_ = OSMParser(lanelet2=True).parse(str(osm), INTERACTION_MAP_CONFIG[name])
@@ -88,24 +94,7 @@ def recording(dataset, base):
 
 @pytest.mark.parametrize(
     "dataset",
-    [
-        "AV2",
-        "highD",
-        "WOMD",
-        "CitySim",
-        "INTERACTION/EP0",
-        "INTERACTION/GL",
-        "inD",
-        "rounD",
-        "exiD",
-        "uniD",
-        "NuPlan/train_boston",
-        "NuPlan/train_pittsburgh",
-        "NuPlan/train_singapore",
-        "NuPlan/train_vegas_1",
-        "NuPlan/test",
-        "NuPlan/val",
-    ],
+    ["AV2", *LEVELX_RECORDINGS, "WOMD", "CitySim", "INTERACTION/EP0", "INTERACTION/GL", "NuPlan"],
 )
 def test_real_recording_windows(dataset, tmp_path, trajectory_root):
     builder = recording(dataset, trajectory_root)
@@ -116,6 +105,7 @@ def test_real_recording_windows(dataset, tmp_path, trajectory_root):
         path = tmp_path / f"scene_{scene.time_range[0]}.tactics"
         warnings = scene.save(path)
         restored = Scenario.load(path)
+        assert restored.metadata["recording_id"] == dataset
         assert restored.frames == scene.frames and len(scene.frames) == 40
         assert restored.participants.keys() == scene.participants.keys()
         assert restored.external_links == scene.external_links
@@ -123,7 +113,7 @@ def test_real_recording_windows(dataset, tmp_path, trajectory_root):
         for pid, actor in restored.participants.items():
             original = scene.participants[pid]
             assert actor.trajectory.frames == original.trajectory.frames
-            if dataset.startswith("NuPlan/"):
+            if dataset == "NuPlan":
                 assert actor.source_id == original.source_id
             for frame, state in actor.trajectory.history_states.items():
                 expected = original.trajectory.get_state(frame)
@@ -154,18 +144,6 @@ def test_real_recording_windows(dataset, tmp_path, trajectory_root):
                     scene.time_range[0] <= s["time_ms"] < scene.time_range[1]
                     for s in rule.custom_tags.get("states", [])
                 )
-        print(
-            dataset,
-            scene.time_range,
-            "actors",
-            scene.num_participants,
-            "lanes",
-            len(scene.map_.lanes) if scene.map_ else 0,
-            "warnings",
-            len(warnings),
-            "invalid outlines",
-            sum("Invalid outline" in w for w in warnings),
-        )
     if dataset == "AV2":
         local = builder.build(
             start_time_ms=builder.start,

@@ -7,13 +7,16 @@ import inspect
 import logging
 import subprocess
 import sys
+from dataclasses import replace
 from threading import Barrier
 
 import pytest
 
 from tactics2d.behavior import BehaviorModelBase, BehaviorRolloutResult
 from tactics2d.behavior.lane_access import routing_participant
+from tactics2d.behavior.results import TrajectoryRolloutResult
 from tactics2d.participant.element import Pedestrian, Vehicle
+from tactics2d.participant.trajectory import Trajectory
 
 
 @pytest.mark.parametrize(
@@ -143,3 +146,17 @@ def test_rollout_declares_the_shared_arguments():
 
     assert call.arguments["start_frame"] is None
     assert call.arguments["controlled_ids"] is None
+
+
+def test_rollout_metadata_keeps_the_trajectory_and_plans_positional():
+    trajectory = Trajectory(7)
+    plans = {100: [(200, 1.0, 2.0)]}
+    args = (7, [100, 200], [7], {7: trajectory}, 1, None, trajectory, plans)
+    result = TrajectoryRolloutResult(*args, start_frame=100)
+
+    assert result.trajectory is trajectory and result.plans is plans
+    assert replace(result, completed_steps=1).start_frame == 100
+    start = inspect.signature(TrajectoryRolloutResult).parameters["start_frame"]
+    assert start.kind is inspect.Parameter.KEYWORD_ONLY
+    with pytest.raises(TypeError):
+        TrajectoryRolloutResult(*args, 100)
