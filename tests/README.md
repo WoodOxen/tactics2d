@@ -31,7 +31,9 @@ From the Tactics2D checkout, use explicit paths to avoid traversing data links.
 | Full suite, including available assets | `python -m pytest tests -q -rs --durations=20` |
 | Full suite in two processes | `python .github/scripts/run_module_tests.py` |
 
-The full module CI jobs run the dataset parser, parser scenarios, map converter
+Module CI schedules each OS and Python version independently. All four macOS
+versions can request runners at once. Each full job runs two pytest processes.
+The first runs the dataset parser, parser scenarios, map converter
 and map parser together. The second process discovers the rest of `tests/`,
 including new modules. Either process can fail the job. Set `OPENBLAS_NUM_THREADS`,
 `OMP_NUM_THREADS` and `MKL_NUM_THREADS` to 1 for comparable local runs. Add
