@@ -80,6 +80,19 @@ def test_formats_and_timestamps(recording, extension, fps):
     assert track.frames == [0, end]
     assert track.get_state(end).vx == pytest.approx(fps)
     assert parser.parse_trajectory(path, ids=[88]) == ({}, (math.inf, -math.inf))
+    after, after_bounds = parser.parse_trajectory(path, time_range=(end, math.inf))
+    assert after_bounds == (end, 1000)
+    assert after[7].trajectory.frames == [end, 1000]
+    before, before_bounds = parser.parse_trajectory(path, time_range=(-math.inf, end))
+    assert before_bounds == (0, end)
+    assert before[7].trajectory.frames == [0, end]
+    full, full_bounds = parser.parse_trajectory(path, time_range=(-math.inf, math.inf))
+    assert full_bounds == (0, 1000)
+    assert full[7].trajectory.frames == [0, end, 1000]
+    assert parser.parse_trajectory(path, time_range=(math.inf, math.inf)) == (
+        {},
+        (math.inf, -math.inf),
+    )
     empty = recording([0, 1], [0.0, 1.0], imputed=[1, 1], dt=1 / fps).with_suffix(extension)
     assert parser.get_time_range(empty) == (math.inf, -math.inf)
     assert parser.parse_trajectory(empty) == ({}, (math.inf, -math.inf))

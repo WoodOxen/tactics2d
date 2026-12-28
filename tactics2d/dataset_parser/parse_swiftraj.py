@@ -180,11 +180,11 @@ class SWIFTrajParser:
         Raises:
             ValueError: For reversed bounds, duplicate observations or invalid measurements.
         """
-        if time_range is not None and time_range[0] > time_range[1]:
+        if time_range is not None and not (time_range[0] <= time_range[1]):
             raise ValueError("Reversed SWIFTraj time range")
         meta, data = _read(Path(folder) / file, ids=ids)
         dt = float(meta["frame_interval"])
-        if time_range is not None:
+        if time_range is not None and math.isfinite(time_range[1]):
             # Keep prior samples for the causal filter, but avoid splitting future tracks.
             data = data.filter(
                 pl.col("frame_index") <= math.ceil((time_range[1] + 1) / (dt * 1000))
