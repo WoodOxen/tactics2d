@@ -7,7 +7,7 @@
 import logging
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Dict, Optional, Tuple, Union
+from typing import Optional, Tuple, Union
 
 import numpy as np
 
@@ -15,6 +15,7 @@ from tactics2d.map.parser.parse_xodr import XODRParser
 from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
+from .participant_spec import ParticipantSpec
 from .trajectory_parse_result import TrajectoryParseResult
 
 
@@ -40,66 +41,34 @@ class DriveInsightDParser:
         Zhdanov, Pavlo, et al. "DriveInsight: CCTV-based dataset capturing real-world scenarios." IEEE Transactions on Circuits and Systems for Video Technology, 2025 (under review).
     """
 
-    _TYPE_MAPPING: Dict[str, str] = {
-        "car": "car",
-        "truck": "truck",
-        "bus": "bus",
-        "motorcycle": "motorcycle",
-        "bicycle": "bicycle",
-        "pedestrian": "pedestrian",
-        "other": "other",
+    _PARTICIPANT_SPECS = {
+        "car": ParticipantSpec(Vehicle, "car", 4.5, 2.0),
+        "truck": ParticipantSpec(Vehicle, "truck", 8.0, 2.5),
+        "bus": ParticipantSpec(Vehicle, "bus", 12.0, 2.5),
+        "motorcycle": ParticipantSpec(Cyclist, "motorcycle", 2.2, 0.8),
+        "bicycle": ParticipantSpec(Cyclist, "bicycle", 1.8, 0.6),
+        "pedestrian": ParticipantSpec(Pedestrian, "pedestrian", 0.5, 0.5),
+        "other": ParticipantSpec(Other, "other", 2.0, 1.0),
     }
 
-    _CLASS_MAPPING = {
-        "car": Vehicle,
-        "truck": Vehicle,
-        "bus": Vehicle,
-        "motorcycle": Cyclist,
-        "bicycle": Cyclist,
-        "pedestrian": Pedestrian,
-        "other": Other,
-    }
-
-    _DEFAULT_DIMENSIONS: Dict[str, Tuple[float, float]] = {
-        "car": (4.5, 2.0),
-        "truck": (8.0, 2.5),
-        "bus": (12.0, 2.5),
-        "motorcycle": (2.2, 0.8),
-        "bicycle": (1.8, 0.6),
-        "pedestrian": (0.5, 0.5),
-        "other": (2.0, 1.0),
-    }
-
-    def _extract_entity_info(self, entity: ET.Element) -> dict:
-        vehicle_node = _find_first(entity, "Vehicle")
-        pedestrian_node = _find_first(entity, "Pedestrian")
-
-        if vehicle_node is not None:
-            category = vehicle_node.get("vehicleCategory", "car").lower()
-            type_ = category if category in self._TYPE_MAPPING else "car"
-            default_l, default_w = self._DEFAULT_DIMENSIONS.get(type_, (4.5, 2.0))
-            dim_node = _find_first(vehicle_node, "Dimensions")
-            length = float(dim_node.get("length", default_l)) if dim_node is not None else default_l
-            width = float(dim_node.get("width", default_w)) if dim_node is not None else default_w
-        elif pedestrian_node is not None:
-            type_ = "pedestrian"
-            length, width = self._DEFAULT_DIMENSIONS["pedestrian"]
+    def _make_participant(self, entity: ET.Element, id_: str):
+        trajectory = Trajectory(id_=id_, fps=None, stable_freq=False)
+        node = _find_first(entity, "Vehicle")
+        if node is None:
+            node = _find_first(entity, "Pedestrian")
+            if node is None:
+                return self._PARTICIPANT_SPECS["other"].build(trajectory)
+            spec = self._PARTICIPANT_SPECS["pedestrian"]
         else:
-            type_ = "other"
-            length, width = self._DEFAULT_DIMENSIONS["other"]
-
-        return {"type": type_, "length": length, "width": width}
-
-    def _make_participant(self, info: dict, id_: str):
-        type_ = self._TYPE_MAPPING.get(info["type"], "other")
-        class_ = self._CLASS_MAPPING.get(info["type"], Other)
-
-        return class_(
-            id_=id_,
-            type_=type_,
-            length=info["length"],
-            width=info["width"],
-            trajectory=Trajectory(id_=id_, fps=None, stable_freq=False),
+            category = node.get("vehicleCategory", "car").lower()
+            spec = self._PARTICIPANT_SPECS.get(category, self._PARTICIPANT_SPECS["car"])
+        dimensions = _find_first(node, "Dimensions")
+        attrs = dimensions.attrib if dimensions is not None else {}
+        return spec.build(
+            trajectory,
+            length=float(attrs["length"]) if "length" in attrs else None,
+            width=float(attrs["width"]) if "width" in attrs else None,
+            height=float(attrs["height"]) if "height" in attrs else None,
         )
 
     def _extract_metadata(self, root: ET.Element) -> dict:
@@ -161,8 +130,7 @@ class DriveInsightDParser:
             name = entity.get("name")
             if not name:
                 continue
-            info = self._extract_entity_info(entity)
-            participants[name] = self._make_participant(info, name)
+            participants[name] = self._make_participant(entity, name)
 
         actual_t_min = np.inf
         actual_t_max = -np.inf

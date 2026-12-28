@@ -9,8 +9,11 @@ from enum import IntEnum
 from typing import Any, Optional, Tuple, Union
 
 import numpy as np
-import shapely
 from shapely.geometry import LinearRing, LineString, Point
+
+from tactics2d.geometry.polyline import interpolate_centerline, line_heading, sample_line_distances
+
+from .speed_limit import speed_limit_mps
 
 
 class LaneRelationship(IntEnum):
@@ -85,7 +88,6 @@ class Lane:
         "_centerline_cache",
     )
 
-    _speed_units = ["km/h", "mi/h", "m/s", "mph"]
     # A lane may belong to multiple maps. They check this token before refreshing their indexes.
     _centerline_revision = object()
 
@@ -124,7 +126,7 @@ class Lane:
             location (str, optional): The location of the lane (urban, nonurban, etc.). Defaults to None.
             inferred_participants (list, optional): The allowing type of traffic participants that can pass the lane. If not specified, the lane is not restricted to any type of traffic participants. Defaults to None.
             speed_limit (float, optional): The speed limit in this lane. Defaults to None.
-            speed_limit_unit (str, optional): The unit of speed limit in this lane. The valid units are `km/h`, `mi/h`, and `m/s`. Defaults to "km/h". The speed limit will be automatically converted to `m/s` when initializing the instance. If the unit is invalid, the speed limit will be set to None.
+            speed_limit_unit (str, optional): The unit of speed limit in this lane. The valid units are `km/h`, `mi/h`, `mph`, and `m/s`. Defaults to "km/h". The speed limit will be automatically converted to `m/s` when initializing the instance. If the unit is invalid, the speed limit will be set to None.
             speed_limit_mandatory (bool, optional): Whether the speed limit is mandatory or not.
             custom_tags (dict, optional): The custom tags of the lane. Legacy
                 `centerline` coordinates are accepted at construction.
@@ -156,7 +158,7 @@ class Lane:
         else:
             self.geometry = geometry
 
-        self._set_speed_limit_unit(speed_limit, speed_limit_unit)
+        self.speed_limit = speed_limit_mps(speed_limit, speed_limit_unit)
 
         self.predecessors = set()
         self.successors = set()
@@ -183,23 +185,6 @@ class Lane:
         if "_explicit_centerline" not in slots:
             self._explicit_centerline = self._legacy_centerline()
             self._centerline_cache = {}
-
-    def _set_speed_limit_unit(self, speed_limit: float, speed_limit_unit: str):
-        if speed_limit_unit not in self._speed_units:
-            logging.warning(
-                "Invalid speed limit unit %s. The legal units types are %s"
-                % (speed_limit_unit, ", ".join(self._speed_units))
-            )
-            self.speed_limit = None
-
-        if speed_limit is None:
-            self.speed_limit = None
-        elif speed_limit_unit == "m/s":
-            self.speed_limit = speed_limit
-        elif speed_limit_unit == "km/h":
-            self.speed_limit = round(speed_limit / 3.6, 3)
-        elif speed_limit_unit == "mi/h" or speed_limit_unit == "mph":
-            self.speed_limit = round(speed_limit / 2.237, 3)
 
     @property
     def starts(self) -> list:
@@ -292,23 +277,14 @@ class Lane:
         return centerline
 
     def get_width(self, samples: int = 5, default: Optional[float] = None) -> Optional[float]:
-        """Estimate lane width by sampling distances between left and right boundaries."""
+        """Average boundary separation in metres at equal fractions of each side.
 
-        if self.left_side is None or self.right_side is None:
+        Use at least two samples. A missing or zero-length side returns ``default``.
+        """
+        left, right = self.left_side, self.right_side
+        if left is None or right is None or left.length <= 0.0 or right.length <= 0.0:
             return default
-
-        left = LineString(self.left_side)
-        right = LineString(self.right_side)
-        if left.length <= 0.0 or right.length <= 0.0:
-            return default
-
-        sample_count = max(2, int(samples))
-        distances = []
-        for ratio in np.linspace(0.0, 1.0, num=sample_count):
-            left_point = left.interpolate(float(ratio), normalized=True)
-            right_point = right.interpolate(float(ratio), normalized=True)
-            distances.append(left_point.distance(right_point))
-        return float(np.mean(distances)) if distances else default
+        return float(sample_line_distances(left, right, max(2, int(samples))).mean())
 
     def project_point(self, point: Union[Point, Tuple[float, float]]) -> Optional[LaneProjection]:
         """Project a point onto the lane centerline.
@@ -325,9 +301,7 @@ class Lane:
         query = point if isinstance(point, Point) else Point(point)
         progress = float(centerline.project(query))
         projected = centerline.interpolate(progress)
-        ahead = centerline.interpolate(min(progress + 0.5, centerline.length))
-        behind = centerline.interpolate(max(progress - 0.5, 0.0))
-        heading = float(np.arctan2(ahead.y - behind.y, ahead.x - behind.x))
+        heading = line_heading(centerline, progress)
         query_vec = np.array([query.x - projected.x, query.y - projected.y])
         normal = np.array([-np.sin(heading), np.cos(heading)])
         distance = float(query.distance(projected))
@@ -397,14 +371,6 @@ class Lane:
                 self.left_neighbors.update(id_)
             elif relationship == LaneRelationship.RIGHT_NEIGHBOR:
                 self.right_neighbors.update(id_)
-
-
-def interpolate_centerline(left: LineString, right: LineString, sample_count: int) -> LineString:
-    """Average XY positions at equal fractions along two travel-oriented sides."""
-    samples = np.linspace(0.0, 1.0, sample_count)
-    points = shapely.line_interpolate_point([left, right], samples[:, None], normalized=True)
-    xy = shapely.get_coordinates(points).reshape(sample_count, 2, 2)
-    return LineString((xy[:, 0] + xy[:, 1]) * 0.5)
 
 
 def link_lanes(predecessor: Lane, successor: Lane) -> None:

@@ -182,21 +182,18 @@ class RenderManager:
             self._rearrange_layout()
 
     def remove_sensor(self, id_: int):
-        try:
-            self._sensors.pop(id_)
-        except KeyError:
+        """Release the participant binding before discarding the sensor."""
+        if id_ not in self._sensors:
             warnings.warn(f"Sensor {id_} does not exist.")
             return
 
+        if self.is_bound(id_):
+            self.unbind(id_)
+        self._sensors.pop(id_)
         self._renderers.pop(id_, None)
         self._off_screen_flags.pop(id_, None)
         self._obs_callbacks.pop(id_, None)
-
-        if id_ in self._bound_sensors:
-            self.unbind(id_)
-
-        if id_ in self._layouts:
-            self._layouts.pop(id_)
+        self._layouts.pop(id_, None)
 
     def is_bound(self, id_) -> bool:
         return id_ in self._bound_sensors
@@ -232,7 +229,6 @@ class RenderManager:
             if sensor_id in self._bound_sensors:
                 participant_id = self._bound_sensors[sensor_id]
                 if participant_id not in participants:
-                    self.unbind(sensor_id)
                     to_remove.append(sensor_id)
                     continue
 
@@ -242,7 +238,6 @@ class RenderManager:
                     position = Point(state.location)
                     heading = state.heading
                 except KeyError:
-                    self.unbind(sensor_id)
                     to_remove.append(sensor_id)
                     continue
             else:
@@ -287,16 +282,9 @@ class RenderManager:
         return [cb() for cb in self._obs_callbacks.values()]
 
     def reset(self):
-        sensor_ids = list(self._sensors.keys())
-        for sensor_id in sensor_ids:
+        """Remove all sensors and their bindings at the end of an episode."""
+        for sensor_id in list(self._sensors):
             self.remove_sensor(sensor_id)
-
-        self._sensors.clear()
-        self._renderers.clear()
-        self._off_screen_flags.clear()
-        self._bound_sensors.clear()
-        self._layouts.clear()
-        self._obs_callbacks.clear()
 
     def close(self):
         pygame.quit()

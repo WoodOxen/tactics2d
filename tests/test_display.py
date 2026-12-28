@@ -4,12 +4,16 @@
 """Tests for display module."""
 
 import json
-import tempfile
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+import tactics2d.display.renderers as renderers
+import tactics2d.display.renderers.web as web
+from tactics2d import display
 from tactics2d.display import (
     CameraMetadata,
     DisplayBackend,
@@ -26,6 +30,62 @@ from tactics2d.display import (
     TrafficLightState,
     create_display_backend,
 )
+
+pytestmark = pytest.mark.display
+
+
+@pytest.mark.smoke
+def test_display_exports_are_discoverable_and_cached():
+    from tactics2d.dataset_parser import LEVELX_DATASETS
+
+    for package in (display, renderers, web):
+        assert set(package.__all__) <= set(dir(package))
+        for name in package.__all__:
+            assert getattr(package, name) is vars(package)[name]
+        with pytest.raises(AttributeError):
+            getattr(package, "MissingRenderer")
+    assert display.FrontendRenderer is web.FrontendRenderer
+    assert display.MatplotlibRenderer is renderers.MatplotlibRenderer
+    assert display.RenderManager is renderers.RenderManager
+    assert web.preview.LEVELX_DATASETS is LEVELX_DATASETS
+
+
+@pytest.mark.parametrize(
+    "statement,allowed",
+    [
+        ("assert isinstance(display.create_display_backend(None), display.NullBackend)", ()),
+        ("assert display.SceneSnapshotConverter and display.FrameCollector", ()),
+        ("assert display.BrowserBackend and display.FrontendRenderer", ("web.renderer",)),
+        (
+            "assert display.build_map_preview_sensor and display.ensure_frontend_server",
+            ("web.preview",),
+        ),
+        ("assert display.MatplotlibBackend", ("matplotlib",)),
+        ("assert display.PygameBackend", ("pygame",)),
+        ("assert display.run_server", ("web.server", "fastapi")),
+    ],
+)
+def test_display_imports_only_the_requested_backend(statement, allowed):
+    """Run each selection in a fresh interpreter, independent of collection order."""
+    code = f"""
+import sys
+import tactics2d.display as display
+assert set(display.__all__) <= set(dir(display))
+assert "tactics2d.display.renderers" not in sys.modules
+{statement}
+modules = {{"matplotlib", "pygame", "fastapi", "tactics2d.dataset_parser",
+           "web.server", "web.preview", "web.renderer"}}
+for name in modules.difference({allowed!r}):
+    module = "tactics2d.display.renderers." + name if name.startswith("web.") else name
+    assert module not in sys.modules, module
+"""
+    subprocess.run(
+        [sys.executable, "-B", "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        timeout=60,
+    )
+
 
 # ---------------------------------------------------------------------------
 # SceneSnapshot
@@ -290,64 +350,44 @@ class TestFrameCollector:
         assert backend.close_count == 1
 
 
-class TestGifRecorder:
-    def test_no_frames_warns(self):
-        backend = _MockBackend()
-        recorder = GifRecorder(backend, "test.gif")
-        recorder.save()  # should warn but not raise
-
-    def test_import_error_when_imageio_missing(self):
-        backend = _MockBackend()
-        recorder = GifRecorder(backend, "test.gif")
-        recorder.render(SceneSnapshot())
-
-        try:
-            import imageio  # noqa: F401
-        except ImportError:
-            with pytest.raises(ImportError):
-                recorder.save()
-        else:
-            # imageio is available; just verify save succeeds
-            with tempfile.TemporaryDirectory() as tmpdir:
-                recorder._output_path = Path(tmpdir) / "test.gif"
-                recorder.save()
-                assert (Path(tmpdir) / "test.gif").exists()
+@pytest.mark.parametrize("writer", [GifRecorder, FrameExporter])
+def test_empty_recording_warns_without_writing(writer, tmp_path, caplog):
+    writer(_MockBackend(), tmp_path / "output").save()
+    assert "No frames" in caplog.text
+    assert not list(tmp_path.iterdir())
 
 
-class TestFrameExporter:
-    def test_no_frames_warns(self):
-        backend = _MockBackend()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            exporter = FrameExporter(backend, tmpdir)
-            exporter.save()
+@pytest.mark.parametrize(
+    "writer, module, dependency",
+    [(GifRecorder, "imageio", "imageio"), (FrameExporter, "PIL", "Pillow")],
+)
+def test_recorder_requires_encoder(writer, module, dependency, monkeypatch, tmp_path):
+    recorder = writer(_MockBackend(), tmp_path / "output")
+    recorder.render(SceneSnapshot())
+    monkeypatch.setitem(sys.modules, module, None)
+    with pytest.raises(ImportError, match=f"requires {dependency}"):
+        recorder.save()
 
-    def test_export_png_files(self):
-        backend = _MockBackend()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            exporter = FrameExporter(backend, tmpdir)
 
-            for _ in range(3):
-                exporter.render(SceneSnapshot())
+def test_save_gif(tmp_path):
+    pytest.importorskip("imageio")
+    path = tmp_path / "test.gif"
+    recorder = GifRecorder(_MockBackend(), path)
+    recorder.render(SceneSnapshot())
+    recorder.save()
+    assert path.read_bytes().startswith(b"GIF8")
 
-            exporter.save()
 
-            files = sorted(Path(tmpdir).glob("*.png"))
-            assert len(files) == 3
-            assert files[0].name == "frame_00000.png"
-            assert files[1].name == "frame_00001.png"
-            assert files[2].name == "frame_00002.png"
-
-    def test_import_error_when_pil_missing(self):
-        backend = _MockBackend()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            exporter = FrameExporter(backend, tmpdir)
-            exporter.render(SceneSnapshot())
-
-            try:
-                from PIL import Image  # noqa: F401
-            except ImportError:
-                with pytest.raises(ImportError):
-                    exporter.save()
+def test_export_png_sequence(tmp_path):
+    exporter = FrameExporter(_MockBackend(), tmp_path)
+    for _ in range(3):
+        exporter.render(SceneSnapshot())
+    exporter.save()
+    assert sorted(p.name for p in tmp_path.glob("*.png")) == [
+        "frame_00000.png",
+        "frame_00001.png",
+        "frame_00002.png",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -365,12 +405,20 @@ class TestMatplotlibBackend:
         backend.reset()
         backend.close()
 
-    def test_render_returns_array(self):
+    def test_render_draws_an_emergency_lane_in_red(self):
         backend = MatplotlibBackend()
         backend.reset()
 
+        lane = RoadElement(
+            id_="lane",
+            shape="polygon",
+            type_="lane",
+            color="emergency_lane",
+            geometry=[(-10, -5), (10, -5), (10, 5), (-10, 5)],
+        )
         snapshot = SceneSnapshot(
             frame=0,
+            road_elements={lane.id_: lane},
             cameras=[CameraMetadata(id_="cam", position=(0, 0), yaw=0.0, perception_range=50.0)],
         )
         result = backend.render(snapshot)
@@ -379,6 +427,8 @@ class TestMatplotlibBackend:
         assert isinstance(result, np.ndarray)
         assert result.ndim == 3
         assert result.shape[2] == 3  # RGB
+        red, green, blue = result[result.shape[0] // 2, result.shape[1] // 2]
+        assert red > max(green, blue)
 
     def test_render_before_reset_returns_none(self):
         backend = MatplotlibBackend()

@@ -3,10 +3,41 @@
 
 """Shared results returned by behavior-model rollouts."""
 
+import sys
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Dict, List, Optional, Tuple
 
 from tactics2d.participant.trajectory import Trajectory
+
+if sys.version_info >= (3, 10):
+    rollout_result = dataclass
+    _keyword_field = partial(field, kw_only=True)
+else:
+    from dataclasses import fields
+    from functools import wraps
+    from inspect import Parameter, signature
+
+    _keyword_field = partial(field, metadata={"kw_only": True})
+
+    def rollout_result(cls):
+        """Keep inherited replay metadata keyword-only on Python 3.9."""
+        cls = dataclass(cls)
+        init = cls.__init__
+        sig = signature(init)
+        # Subclass fields such as trajectory must precede the shared keyword-only fields.
+        names = [f.name for f in fields(cls) if f.metadata.get("kw_only")]
+        positional = [p for p in sig.parameters.values() if p.name not in names]
+        keywords = [sig.parameters[name].replace(kind=Parameter.KEYWORD_ONLY) for name in names]
+        sig = sig.replace(parameters=positional + keywords)
+
+        @wraps(init)
+        def initialize(*args, **kwargs):
+            init(**sig.bind(*args, **kwargs).arguments)
+
+        initialize.__signature__ = sig
+        cls.__init__ = initialize
+        return cls
 
 
 @dataclass
@@ -21,7 +52,7 @@ class ClosedLoopMetrics:
     collided: bool = False
 
 
-@dataclass
+@rollout_result
 class BehaviorRolloutResult:
     """Common result returned by every behavior-model rollout.
 
@@ -42,16 +73,16 @@ class BehaviorRolloutResult:
     trajectories: Dict[object, Trajectory] = field(default_factory=dict)
     cycles: int = 0
     metrics: Optional[ClosedLoopMetrics] = None
-    start_frame: Optional[int] = field(default=None, kw_only=True)
-    committed_from_ms: Optional[int] = field(default=None, kw_only=True)
-    committed_until_ms: Optional[int] = field(default=None, kw_only=True)
-    completed_steps: int = field(default=0, kw_only=True)
-    termination_reason: str = field(default="completed", kw_only=True)
-    requested_ids: Optional[List[object]] = field(default=None, kw_only=True)
-    committed_ids: List[object] = field(default_factory=list, kw_only=True)
+    start_frame: Optional[int] = _keyword_field(default=None)
+    committed_from_ms: Optional[int] = _keyword_field(default=None)
+    committed_until_ms: Optional[int] = _keyword_field(default=None)
+    completed_steps: int = _keyword_field(default=0)
+    termination_reason: str = _keyword_field(default="completed")
+    requested_ids: Optional[List[object]] = _keyword_field(default=None)
+    committed_ids: List[object] = _keyword_field(default_factory=list)
 
 
-@dataclass
+@rollout_result
 class TrajectoryRolloutResult(BehaviorRolloutResult):
     """Output of a receding-horizon replay on the recorded frame grid."""
 

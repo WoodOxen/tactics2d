@@ -86,7 +86,7 @@ class OsmWriter:
         self._node_cache = {}
 
         root = ET.Element("osm", {"version": "0.6", "generator": "Tactics2D xodr2osm"})
-        speed_relations: list[tuple[int, float, list[int]]] = []
+        speed_relations: list[tuple[int, float, list[int], bool]] = []
 
         for lane in map_.lanes.values():
             left_coords, right_coords = self._extract_boundaries(lane)
@@ -104,12 +104,12 @@ class OsmWriter:
             rel_id = self.write_lanelet_relation(root, lane_subtype, location, left_wid, right_wid)
 
             speed_ms = getattr(lane, "speed_limit", None)
-            if speed_ms is not None and speed_ms > 0:
-                speed_kmh = round(speed_ms * 3.6, 3)
-                speed_relations.append((self._alloc(), speed_kmh, [rel_id]))
+            if speed_ms is not None and 0 <= speed_ms < float("inf"):
+                mandatory = getattr(lane, "speed_limit_mandatory", True)
+                speed_relations.append((self._alloc(), speed_ms * 3.6, [rel_id], mandatory))
 
-        for reg_id, kmh, lane_ids in speed_relations:
-            self.write_speed_regulatory(root, reg_id, kmh, lane_ids)
+        for rule in speed_relations:
+            self._write_speed_regulatory(root, *rule)
 
         return root
 
@@ -240,6 +240,10 @@ class OsmWriter:
             speed_kmh: Speed limit in kilometres per hour.
             lane_rel_ids: List of lanelet relation IDs this limit applies to.
         """
+        self._write_speed_regulatory(root, reg_id, speed_kmh, lane_rel_ids, True)
+
+    @staticmethod
+    def _write_speed_regulatory(root, reg_id, speed_kmh, lane_rel_ids, mandatory):
         reg = ET.SubElement(
             root, "relation", {"id": str(reg_id), "action": "modify", "visible": "true"}
         )
@@ -247,8 +251,9 @@ class OsmWriter:
             ET.SubElement(reg, "member", {"type": "relation", "ref": str(lid), "role": "refers"})
         ET.SubElement(reg, "tag", {"k": "type", "v": "regulatory_element"})
         ET.SubElement(reg, "tag", {"k": "subtype", "v": "speed_limit"})
-        ET.SubElement(reg, "tag", {"k": "speed_limit", "v": f"{speed_kmh:.1f}"})
-        ET.SubElement(reg, "tag", {"k": "speed_limit_mandatory", "v": "yes"})
+        # Preserve the lane's 0.001 m/s resolution through a km/h round trip.
+        ET.SubElement(reg, "tag", k="speed_limit", v=str(round(speed_kmh, 3)))
+        ET.SubElement(reg, "tag", k="speed_limit_mandatory", v="yes" if mandatory else "no")
 
     def _alloc(self) -> int:
         """Return a unique decrementing OSM element ID."""

@@ -24,6 +24,9 @@ from tactics2d.physics import SingleTrackKinematics
 from tactics2d.traffic import ScenarioManager, ScenarioStatus, TrafficStatus
 from tactics2d.traffic.event_detection import NoAction, OffLane, OutBound, TimeExceed
 
+from .ego_snapshot import build_ego_snapshot
+from .episode_status import check_scenario_limits, episode_flags
+
 MAX_STEER = 0.5
 MAX_ACCEL = 2.0
 MIN_ACCEL = -4.0
@@ -48,9 +51,10 @@ class RacingEnv(gym.Env):
     ## Status and Reward
 
     The car completes the track by visiting all its tiles. The completion
-    reward is `100 * (1 - 0.1 * steps / total_tiles)`. Exceeding the step
-    limit costs 1. Leaving the track sets `TrafficStatus.OFF_LANE` and
-    truncates the episode with a reward of −5. During normal driving the reward is
+    reward is `100 * (1 - 0.1 * steps / total_tiles)`. Exceeding the step or
+    inactivity limit costs 1. Leaving the map sets `ScenarioStatus.OUT_BOUND`.
+    Leaving the track within the map sets `TrafficStatus.OFF_LANE`. Both truncate
+    the episode with a reward of −5. During normal driving the reward is
     `0.1 * (visited_tiles - steps)`.
 
     A successful episode sets `terminated`. An abnormal status sets
@@ -125,13 +129,15 @@ class RacingEnv(gym.Env):
         cnt_step = self.scenario_manager.cnt_step
 
         if (
-            scenario_status == ScenarioStatus.TIME_EXCEEDED
-            or scenario_status == ScenarioStatus.NO_ACTION
+            scenario_status is ScenarioStatus.TIME_EXCEEDED
+            or scenario_status is ScenarioStatus.NO_ACTION
         ):
             reward = -1
-        elif traffic_status == ScenarioStatus.OUT_BOUND or traffic_status == TrafficStatus.OFF_LANE:
+        elif (
+            scenario_status is ScenarioStatus.OUT_BOUND or traffic_status is TrafficStatus.OFF_LANE
+        ):
             reward = -5
-        elif scenario_status == ScenarioStatus.COMPLETED:
+        elif scenario_status is ScenarioStatus.COMPLETED:
             reward = (num_tile - 0.1 * cnt_step) / num_tile * 100
         else:
             time_penalty = -0.1 * cnt_step
@@ -168,12 +174,7 @@ class RacingEnv(gym.Env):
         observation = self.scenario_manager.update(steering, accel)
         scenario_status, traffic_status = self.scenario_manager.check_status(action)
 
-        terminated = False
-        truncated = False
-        if scenario_status == ScenarioStatus.COMPLETED:
-            terminated = True
-        elif (scenario_status != ScenarioStatus.NORMAL) or (traffic_status != TrafficStatus.NORMAL):
-            truncated = True
+        terminated, truncated = episode_flags(scenario_status, traffic_status)
 
         reward = self._get_rewards(scenario_status, traffic_status)
 
@@ -201,48 +202,7 @@ class RacingEnv(gym.Env):
         super().close()
 
     def _build_snapshot(self) -> "SceneSnapshot":
-        """Build a SceneSnapshot from current scenario state.
-
-        Returns:
-            A :class:`~tactics2d.display.SceneSnapshot` for the current frame.
-        """
-        from tactics2d.display.snapshot import CameraMetadata, ParticipantElement, SceneSnapshot
-
-        agent = self.scenario_manager.agent
-        state = agent.current_state
-        participants = self.scenario_manager.participants
-        pose = agent.get_pose()
-
-        participant_elements = {}
-        for pid, p in participants.items():
-            element = ParticipantElement(
-                id_=pid,
-                shape="polygon",
-                geometry=list(pose.coords) if pid == 0 else [],
-                position=(state.x, state.y),
-                rotation=state.heading,
-                type_="vehicle",
-                velocity=(state.vx, state.vy),
-                length=p.length,
-                width=p.width,
-            )
-            participant_elements[pid] = element
-
-        cameras = [
-            CameraMetadata(
-                id_="ego-camera",
-                position=(state.x, state.y),
-                yaw=state.heading,
-                perception_range=30.0,
-            )
-        ]
-
-        return SceneSnapshot(
-            frame=self.scenario_manager.cnt_step,
-            participants=participant_elements,
-            cameras=cameras,
-            ego_participant_id=0,
-        )
+        return build_ego_snapshot(self.scenario_manager, perception_range=30.0)
 
     def reset(self, seed: int = None, options: dict = None):
         super().reset(seed=seed, options=options)
@@ -253,8 +213,8 @@ class RacingEnv(gym.Env):
 
         infos = {
             "state": self.scenario_manager.agent.current_state,
-            "traffic_status": TrafficStatus.NORMAL,
-            "scenario_status": ScenarioStatus.NORMAL,
+            "traffic_status": self.scenario_manager.traffic_status,
+            "scenario_status": self.scenario_manager.scenario_status,
         }
 
         return observation, infos
@@ -394,40 +354,24 @@ class RacingEnv(gym.Env):
             return self.get_observation()
 
         def check_status(self, action: np.ndarray):
-            scenario_status = ScenarioStatus.NORMAL
-            traffic_status = TrafficStatus.NORMAL
             agent_pose = Polygon(self.agent.get_pose())
-
-            is_time_exceed = self.status_checklist["time_exceed"].update()
-            if is_time_exceed:
-                scenario_status = ScenarioStatus.TIME_EXCEEDED
-                return scenario_status, traffic_status
-
-            is_no_action = self.status_checklist["no_action"].update(agent_pose)
-            if is_no_action:
-                traffic_status = ScenarioStatus.NO_ACTION
-                return scenario_status, traffic_status
-
-            is_out_bound = self.status_checklist["out_bound"].update(agent_pose)
-            if is_out_bound:
-                traffic_status = ScenarioStatus.OUT_BOUND
-                return scenario_status, traffic_status
-
-            if self.status_checklist["off_road"].update(agent_pose):
-                return ScenarioStatus.FAILED, TrafficStatus.OFF_LANE
-
-            # regard the scenario as accomplished if all the tiles are visited
-            if all(self.tile_visited.values()):
-                scenario_status = ScenarioStatus.COMPLETED
-                return scenario_status, traffic_status
-
-            return scenario_status, traffic_status
+            self.scenario_status = check_scenario_limits(self.status_checklist, agent_pose)
+            self.traffic_status = TrafficStatus.NORMAL
+            if self.scenario_status is ScenarioStatus.NORMAL:
+                if self.status_checklist["off_road"].update(agent_pose):
+                    self.scenario_status = ScenarioStatus.FAILED
+                    self.traffic_status = TrafficStatus.OFF_LANE
+                elif all(self.tile_visited.values()):
+                    self.scenario_status = ScenarioStatus.COMPLETED
+            return self.scenario_status, self.traffic_status
 
         def render(self):
             self.render_manager.render()
 
         def reset(self):
             self.tile_visited.clear()
+            self.scenario_status = ScenarioStatus.NORMAL
+            self.traffic_status = TrafficStatus.NORMAL
             self.tile_visiting = None
             self.start_line = None
             self.end_line = None

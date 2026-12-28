@@ -26,9 +26,8 @@ class NoAction(EventBase):
             max_step (int, optional): Number of consecutive nearly unchanged poses
                 tolerated before the detector triggers. Defaults to 100.
         """
-        self.last_pose = None
-        self.cnt_no_action = 0
         self.max_step = max_step
+        self.reset()
 
     def update(self, agent_pose: Polygon) -> bool:
         """This function updates the no-action counter based on the given agent pose.
@@ -55,6 +54,6 @@ class NoAction(EventBase):
         return self.cnt_no_action > self.max_step
 
     def reset(self):
-        """This function resets the no-action counter."""
-        self.last_action = None
+        """Discard the last footprint and count at the start of an episode."""
+        self.last_pose = None
         self.cnt_no_action = 0

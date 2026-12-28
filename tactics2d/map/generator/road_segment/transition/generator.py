@@ -465,6 +465,7 @@ class RoadTransition:
         roadlines: list[RoadLine] = []
         lanes: list[Lane] = []
         id_counter = 0
+        extra_left = {"left": lane_delta, "right": 0}.get(side, lane_delta // 2)
 
         def _exact_points(values: np.ndarray | None, lane_count: int) -> np.ndarray | None:
             if values is None:
@@ -477,19 +478,7 @@ class RoadTransition:
                 )
             if lane_count == max_n:
                 return points
-            extra = max_n - lane_count
-            if side == "left":
-                n_left, n_right = extra, 0
-            elif side == "right":
-                n_left, n_right = 0, extra
-            else:
-                n_left = extra // 2
-                n_right = extra - n_left
-            padded = np.empty((max_n + 1, 2), dtype=float)
-            padded[n_left : n_left + len(points)] = points
-            padded[:n_left] = points[0]
-            padded[n_left + len(points) :] = points[-1]
-            return padded
+            return np.pad(points, ((extra_left, lane_delta - extra_left), (0, 0)), mode="edge")
 
         exact_start = _exact_points(start_boundary_points, start_n)
         exact_end = _exact_points(end_boundary_points, end_n)
@@ -636,6 +625,28 @@ class RoadTransition:
                     if _valid_boundaries(direct_boundaries):
                         boundary_points = direct_boundaries
                         boundaries_valid = True
+            if not boundaries_valid and lane_delta and len(center_pts) > 3:
+                # Pinning both sides of a zero-width tip to the same tangent
+                # overlaps their first segment. Keep the through lane pinned
+                # and restore only the taper width at the adjacent sample.
+                exact, angle, neighbor = (
+                    (exact_start, start_heading, 1)
+                    if start_n < end_n
+                    else (exact_end, end_heading, -2)
+                )
+                if exact is not None and angle is not None:
+                    raw = build_transition_boundaries(center_pts, start_offsets, end_offsets)
+                    normal = np.array([-np.sin(angle), np.cos(angle)])
+                    last = extra_left + min(start_n, end_n)
+                    for i, boundary in enumerate(boundary_points):
+                        anchor = min(max(i, extra_left), last)
+                        if i != anchor:
+                            width = np.linalg.norm(raw[i, neighbor] - raw[anchor, neighbor])
+                            boundary[neighbor] = (
+                                boundary_points[anchor][neighbor]
+                                + (width if i < anchor else -width) * normal
+                            )
+                    boundaries_valid = _valid_boundaries(boundary_points)
             if not boundaries_valid:
                 raise ValueError("road transition cannot preserve a valid road cross-section")
 

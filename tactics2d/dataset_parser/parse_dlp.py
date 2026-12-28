@@ -4,6 +4,7 @@
 """Dragon Lake Parking dataset parser implementation."""
 
 
+from operator import itemgetter
 from pathlib import Path
 from typing import Tuple
 
@@ -12,12 +13,23 @@ import orjson
 
 from tactics2d.participant.element import Cyclist, Obstacle, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
+from tactics2d.participant.trajectory.state import state_from_observation
 
+from .participant_spec import ParticipantSpec
 from .trajectory_parse_result import TrajectoryParseResult
+
+
+def _version(path):
+    stat = path.stat()
+    return path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 class DLPParser:
     """This class implements a parser of the Dragon Lake Parking Dataset.
+
+    The first nonempty selection indexes one recording. Reuse this parser for
+    other windows to avoid reloading the large frames and instances files.
+    Each call creates independent participants and states.
 
     Attributes:
         frame_ids (list[int]): Recorded timestamps in milliseconds from the last selection,
@@ -27,36 +39,67 @@ class DLPParser:
         Shen, Xu, et al. "Parkpredict: Motion and intent prediction of vehicles in parking lots." 2020 IEEE Intelligent Vehicles Symposium (IV). IEEE, 2020.
     """
 
-    _TYPE_MAPPING = {
-        "Car": "car",
-        "Medium Vehicle": "car",
-        "Bus": "bus",
-        "Motorcycle": "motorcycle",
-        "Bicycle": "bicycle",
-        "Pedestrian": "pedestrian",
-        "Undefined": "other",
-    }
-
-    _CLASS_MAPPING = {
-        "Car": Vehicle,
-        "Medium Vehicle": Vehicle,
-        "Bus": Vehicle,
-        "Motorcycle": Cyclist,
-        "Bicycle": Cyclist,
-        "Pedestrian": Pedestrian,
-        "Undefined": Other,
+    _PARTICIPANT_SPECS = {
+        "Car": ParticipantSpec(Vehicle, "car"),
+        "Medium Vehicle": ParticipantSpec(Vehicle, "car"),
+        "Bus": ParticipantSpec(Vehicle, "bus"),
+        "Motorcycle": ParticipantSpec(Cyclist, "motorcycle"),
+        "Bicycle": ParticipantSpec(Cyclist, "bicycle"),
+        "Pedestrian": ParticipantSpec(Pedestrian, "pedestrian"),
+        "Undefined": ParticipantSpec(Other, "other"),
     }
 
     def __init__(self):
         self.frame_ids = []
+        self._index = None
+
+    def _select_frames(self, frame_path, instance_path, time_range):
+        """Reuse only the last recording, never mutable participants or decoded JSON."""
+
+        def select(frames):
+            rows = [(t, data) for t, data in frames if time_range[0] <= t <= time_range[1]]
+            self.frame_ids = [t for t, _ in rows]
+            return rows
+
+        frame_key = _version(frame_path)
+        if self._index is not None and self._index[0] == frame_key:
+            _, instance_key, packed = self._index
+            selected = select(packed)
+            if not selected or instance_key == _version(instance_path):
+                return selected
+
+        self._index = None
+        # Round before sorting to preserve input order on the 40 ms grid.
+        source = orjson.loads(frame_path.read_bytes())
+        frames = sorted(
+            ((round(f["timestamp"] * 1000), f) for f in source.values()), key=itemgetter(0)
+        )
+        selected = select(frames)
+        if not selected:
+            return []
+
+        instance_key = _version(instance_path)
+        instances = orjson.loads(instance_path.read_bytes())
+        fields = itemgetter("agent_token", "coords", "heading", "speed", "acceleration")
+
+        def pack(frame):
+            rows = map(instances.__getitem__, frame["instances"])
+            return orjson.dumps(list(map(fields, rows)))
+
+        # Packed frames retain only the observations consumed by State.
+        try:
+            packed = tuple((stamp, pack(frame)) for stamp, frame in frames)
+        except (KeyError, TypeError):
+            # Missing records outside the requested window must not invalidate it.
+            return [(stamp, pack(frame)) for stamp, frame in selected]
+        self._index = frame_key, instance_key, packed
+        return select(packed)
 
     def _generate_participant(self, token, row):
-        return self._CLASS_MAPPING[row["type"]](
-            id_=token,
-            type_=self._TYPE_MAPPING[row["type"]],
+        return self._PARTICIPANT_SPECS[row["type"]].build(
+            Trajectory(id_=token, fps=25.0, stable_freq=False),
             length=row["size"][0],
             width=row["size"][1],
-            trajectory=Trajectory(id_=token, fps=25.0, stable_freq=False),
         )
 
     def _generate_obstacle(self, row, time_range):
@@ -75,7 +118,7 @@ class DLPParser:
         trajectory.add_state(state)
         return Obstacle(
             id_=token,
-            type_=self._TYPE_MAPPING[row["type"]],
+            type_=self._PARTICIPANT_SPECS[row["type"]].type_,
             length=row["size"][0],
             width=row["size"][1],
             trajectory=trajectory,
@@ -102,46 +145,31 @@ class DLPParser:
 
         file_id = [int(part) for part in str(file).split("_") if part.isdigit()][0]
 
-        def read(name):
-            path = Path(folder) / f"DJI_{file_id:04d}_{name}.json"
-            return orjson.loads(path.read_bytes())
+        def path(name):
+            return Path(folder) / f"DJI_{file_id:04d}_{name}.json"
 
-        frames = []
-        for frame in read("frames").values():
-            # Decimal seconds may fall just below the exact 40 ms grid after scaling.
-            stamp = round(frame["timestamp"] * 1000)
-            if time_range[0] <= stamp <= time_range[1]:
-                frames.append((stamp, frame["instances"]))
-        frames.sort(key=lambda item: item[0])
-        self.frame_ids = [stamp for stamp, _ in frames]
+        frames = self._select_frames(path("frames"), path("instances"), time_range)
         if not frames:
             return TrajectoryParseResult({})
         actual_stamp_range = (frames[0][0], frames[-1][0])
 
-        # DLP stores instances by token. Read only the states referenced by selected frames.
-        instances = read("instances")
-        agents = read("agents")
+        agents = orjson.loads(path("agents").read_bytes())
         participants = {}
-        for stamp, tokens in frames:
-            for token in tokens:
-                row = instances[token]
-                agent_id = row["agent_token"]
+        for stamp, payload in frames:
+            for agent_id, coords, heading, speed, acceleration in orjson.loads(payload):
                 if agent_id not in participants:
                     participants[agent_id] = self._generate_participant(agent_id, agents[agent_id])
-                state = State(
-                    frame=stamp,
-                    x=row["coords"][0],
-                    y=row["coords"][1],
-                    heading=row["heading"],
-                    speed=row["speed"],
-                    ax=row["acceleration"][0],
-                    ay=row["acceleration"][1],
-                )
+                x, y = coords[0], coords[1]
+                ax, ay = acceleration[0], acceleration[1]
+                # Preserve State's coercions and errors for non-float JSON values.
+                typed = tuple(map(type, (x, y, heading, speed, ax, ay))) == (float,) * 6
+                build_state = state_from_observation if typed else State
+                state = build_state(stamp, x, y, heading, None, None, speed, ax, ay)
                 participants[agent_id].trajectory.add_state(state)
 
         # Preserve source order for renderers assigning sequential display IDs.
         participants = {token: participants[token] for token in agents if token in participants}
-        for row in read("obstacles").values():
+        for row in orjson.loads(path("obstacles").read_bytes()).values():
             token = row["obstacle_token"]
             if token in participants:
                 raise ValueError(f"Duplicate DLP participant token {token!r}")

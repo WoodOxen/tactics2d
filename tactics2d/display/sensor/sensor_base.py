@@ -86,11 +86,11 @@ class SensorBase(ABC):
     def is_bound(self) -> bool:
         return self._bind_id is not None
 
-    def bind_with(self, bind_id: int) -> None:
+    def bind_with(self, bind_id: Optional[int]) -> None:
         """Bind the sensor to a participant with the given ID.
 
         Args:
-            bind_id: ID of the participant to bind to.
+            bind_id: ID of the participant to bind to, or None to release the binding.
         """
         self._bind_id = bind_id
 

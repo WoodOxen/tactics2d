@@ -34,7 +34,7 @@ EN | [CN](README.CN.md)
   - 🚲 Traffic participants -- Features a variety of built-in traffic participants with realistic physics parameters, detailed further [here](https://tactics2d.readthedocs.io/en/latest/api/participant/#templates-for-traffic-participants).
   - 📷 Sensors -- Provides bird's-eye-view (BEV) semantic segmentation RGB image and single-line LiDAR point cloud for model input.
 - **Visualization** -- Offers a user-friendly visualization tool for real-time rendering of traffic scenarios and participants, along with the capability to record and replay traffic scenarios.
-- **Reliability** -- Over 85\% code is covered by unit tests and integration tests.
+- **Reliability** -- Unit and integration tests check trajectory parsing, map geometry and simulation behavior. See the [test selection guide](tests/README.md).
 
 For further information on `tactics2d`, please refer to our comprehensive [documentation](https://tactics2d.readthedocs.io/en/latest/), and a detailed comparison with other similar libraries is available [here](https://tactics2d.readthedocs.io/en/latest/#why-tactics2d).
 
@@ -124,14 +124,20 @@ To run [train_parking_demo.ipynb](docs/tutorial/train_parking_demo.ipynb), which
 git submodule update --init --recursive
 ```
 
-### 4. For More Samples
+### 4. Running tests
 
-We have built a complete CI pipeline for `tactics2d`. The samples under [tests](tests) are good samples for you to get familiar with the interfaces. To run the samples, you can use the following command:
+Start with the changed module, then run the fast checks or the full suite.
+See the [test selection guide](tests/README.md) for what to keep, combine or remove.
 
 ```bash
-pip install pytest
-pytest tests/[test_file_name]::[test_function_name]
+python -m pip install -r tests/requirements.txt
+python -m pytest tests/test_participant.py -q
+python -m pytest tests -q -m smoke
+python -m pytest tests -q -m "not (private_data or integration or slow)"
+python -m pytest tests -q
 ```
+
+To run the full suite in two processes, use `python .github/scripts/run_module_tests.py`. Add `--cov` to merge their coverage into `coverage.xml`, as in the Ubuntu module jobs.
 
 Without the private sample repository, run `python -m pytest tests -m "not private_data"` after installing the test dependencies. Dependabot uses this command on the same platforms and Python versions as the full suite.
 

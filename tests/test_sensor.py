@@ -4,15 +4,12 @@
 """Tests for BEVCamera and SingleLineLidar sensors."""
 
 import math
-import sys
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+from PIL import Image
 from shapely.geometry import Point
-
-# Add project root to path
-sys.path.append(".")
-sys.path.append("..")
 
 from tactics2d.dataset_parser.parse_argoverse2 import Argoverse2Parser
 from tactics2d.display.renderers import MatplotlibRenderer
@@ -22,9 +19,7 @@ from tactics2d.map.element import Map
 from tactics2d.participant.element import Obstacle, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State
 
-# ------------------------------------------------------------------------------
-# Shared Fixtures
-# ------------------------------------------------------------------------------
+pytestmark = pytest.mark.sensor
 
 
 @pytest.fixture(scope="session")
@@ -67,25 +62,35 @@ def _update_sensor(sensor, scene, mode="fixed"):
     return data
 
 
-def _render_sensor_output(map_, geometry_data, output_path):
+def _render_sensor_output(map_, geometry_data, output_path, expected_return=None):
     """Render a sensor frame and check that the image was written."""
     x_min, x_max, y_min, y_max = map_.boundary
     renderer = MatplotlibRenderer(
-        xlim=(x_min, x_max), ylim=(y_min, y_max), resolution=(1600, 1600), dpi=200, auto_scale=True
+        xlim=(x_min, x_max), ylim=(y_min, y_max), resolution=(320, 320), dpi=100, auto_scale=True
     )
     try:
         renderer.ax.set_facecolor("lightgray")
         renderer.update(geometry_data=geometry_data)
         renderer.save_single_frame(save_to=str(output_path))
-        assert output_path.stat().st_size > 0
+        with Image.open(output_path) as frame:
+            assert frame.format == "PNG"
+            if geometry_data["participant_data"].get("point_clouds"):
+                pixels = np.asarray(frame)
+                rows, cols = np.nonzero(pixels[:, :, 0] > pixels[:, :, 1])
+                assert len(rows), "Missing red LiDAR points"
+                if expected_return is not None:
+                    # Matplotlib measures y from the bottom. PNG rows start at the top.
+                    x, y = renderer.ax.transData.transform(expected_return)
+                    assert cols.mean() + 0.5 == pytest.approx(x, abs=1)
+                    assert frame.height - rows.mean() - 0.5 == pytest.approx(y, abs=1)
+            else:
+                assert any(low < high for low, high in frame.getextrema()[:3])
     finally:
         renderer.destroy()
 
 
-@pytest.mark.sensor
 @pytest.mark.integration
 @pytest.mark.render
-@pytest.mark.slow
 @pytest.mark.private_data
 class TestSensorBase:
     """Test the same scene with both sensors."""
@@ -133,7 +138,6 @@ class TestSensorBase:
 # ------------------------------------------------------------------------------
 
 
-@pytest.mark.sensor
 def test_camera_tracks_participants_across_missing_frames():
     """Remove and restore a vehicle and its arrow around a gap."""
     map_ = Map()
@@ -164,7 +168,6 @@ def test_camera_tracks_participants_across_missing_frames():
     assert [item["position"] for item in changes["participants"]] == [[3.0, 0.0], [3.0, 0.0]]
 
 
-@pytest.mark.sensor
 def test_camera_keeps_tokens_distinct_and_removes_inactive_geometry():
     map_ = Map()
     map_.set_boundary((-20, 20, -20, 20))
@@ -201,7 +204,6 @@ def test_camera_keeps_tokens_distinct_and_removes_inactive_geometry():
     assert all(pid == actor.id_ for pid, actor in actors.items())
 
 
-@pytest.mark.sensor
 def test_camera_uses_current_state_when_frame_is_none():
     """Keep current states visible and skip empty trajectories."""
     map_ = Map()
@@ -215,22 +217,14 @@ def test_camera_uses_current_state_when_frame_is_none():
     assert visible == {1}
 
 
-@pytest.mark.sensor
 @pytest.mark.integration
 @pytest.mark.render
-@pytest.mark.slow
 @pytest.mark.private_data
 class TestBEVCamera:
     """BEVCamera-specific tests."""
 
-    @pytest.mark.parametrize(
-        "mode, perception_range, filename",
-        [
-            ("fixed", None, "camera_fixed_position.png"),
-            ("bound", 30.0, "camera_bound_to_participant.png"),
-        ],
-    )
-    def test_camera_modes(self, runtime_dir, mode, perception_range, filename, sensor_test_data):
+    @pytest.mark.parametrize("mode, perception_range", [("fixed", None), ("bound", 30.0)])
+    def test_camera_modes(self, tmp_path, mode, perception_range, sensor_test_data):
         scene = sensor_test_data
         camera = BEVCamera(3, scene.map_, perception_range=perception_range)
         data = _update_sensor(camera, scene, mode)
@@ -244,21 +238,18 @@ class TestBEVCamera:
             item["id"] for item in changes["participants"]
         }
         assert changes["participant_id_to_remove"] == []
-        _render_sensor_output(scene.map_, data, runtime_dir / filename)
-
-    @pytest.mark.parametrize("range_val", [30.0, 50.0, 100.0])
-    def test_camera_perception_range(self, range_val, sensor_test_data):
-        camera = BEVCamera(5, sensor_test_data.map_, perception_range=range_val)
-        data = _update_sensor(camera, sensor_test_data)
-        assert data["metadata"]["perception_range"] == (range_val,) * 4
+        _render_sensor_output(scene.map_, data, tmp_path / "camera.png")
 
 
-# ------------------------------------------------------------------------------
-# SingleLineLidar Tests
-# ------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "distance, expected", [(30.0, (30.0,) * 4), ((5, 10, 15, 20), (5, 10, 15, 20))]
+)
+def test_camera_perception_range(distance, expected):
+    camera = BEVCamera(5, Map(), perception_range=distance)
+    data, _, _ = camera.update(frame=0, participants={}, participant_ids=[])
+    assert data["metadata"]["perception_range"] == expected
 
 
-@pytest.mark.sensor
 def test_lidar_skips_participants_without_a_state():
     """Scan only obstacles present at the requested timestamp."""
     map_ = Map()
@@ -276,30 +267,35 @@ def test_lidar_skips_participants_without_a_state():
     assert lidar.get_observation()[0] == pytest.approx(8.0)
 
 
-@pytest.mark.sensor
+@pytest.mark.smoke
+@pytest.mark.render
+def test_lidar_export_places_a_return_in_world_coordinates(tmp_path):
+    map_ = Map()
+    map_.set_boundary((990, 1010, 1990, 2010))
+    lidar = SingleLineLidar(0, map_, perception_range=10.0, freq_detect=80.0)
+    vehicle = Vehicle(1, length=4, width=2)
+    vehicle.add_state(State(0, x=1005, y=2000, heading=0))
+    data, _, _ = lidar.update(0, {1: vehicle}, [1], position=Point(1000, 2000), heading=0.0)
+
+    # The eastward ray hits the rear edge three metres from the sensor.
+    points = data["participant_data"]["point_clouds"][0]["points"]
+    np.testing.assert_allclose(points, [[1003, 2000]])
+    _render_sensor_output(map_, data, tmp_path / "lidar.png", expected_return=(1003, 2000))
+    np.testing.assert_allclose(points, [[1003, 2000]])
+
+
 @pytest.mark.integration
 @pytest.mark.render
-@pytest.mark.slow
 @pytest.mark.private_data
 class TestSingleLineLidar:
     """SingleLineLidar-specific tests."""
 
-    @pytest.mark.parametrize(
-        "mode, filename",
-        [("fixed", "lidar_fixed_position.png"), ("bound", "lidar_bound_to_participant.png")],
-    )
-    def test_lidar_modes(self, runtime_dir, mode, filename, sensor_test_data):
+    @pytest.mark.parametrize("mode", ["fixed", "bound"])
+    def test_lidar_modes(self, tmp_path, mode, sensor_test_data):
         scene = sensor_test_data
         lidar = SingleLineLidar(6, scene.map_, perception_range=50.0)
         data = _update_sensor(lidar, scene, mode)
-
         assert lidar.is_bound == (mode == "bound")
-        assert data["participant_data"]["point_clouds"]
-        _render_sensor_output(scene.map_, data, runtime_dir / filename)
-
-    def test_lidar_point_cloud_generation(self, sensor_test_data):
-        lidar = SingleLineLidar(8, sensor_test_data.map_, perception_range=50.0)
-        data = _update_sensor(lidar, sensor_test_data)
         points = data["participant_data"]["point_clouds"][0]["points"]
         position = data["metadata"]["sensor_position"]
 
@@ -307,19 +303,12 @@ class TestSingleLineLidar:
         for x, y in points:
             assert math.hypot(x - position.x, y - position.y) <= lidar.max_perception_distance
 
-    @pytest.mark.parametrize("freq_scan", [5.0, 10.0, 20.0])
-    def test_lidar_scan_frequency(self, freq_scan, sensor_test_data):
-        lidar = SingleLineLidar(
-            9, sensor_test_data.map_, perception_range=50.0, freq_scan=freq_scan
-        )
-        _update_sensor(lidar, sensor_test_data)
-        assert lidar.freq_scan == freq_scan
-        assert len(lidar.get_observation()) == int(lidar.freq_detect / freq_scan)
+        _render_sensor_output(scene.map_, data, tmp_path / "lidar.png")
 
 
-# ------------------------------------------------------------------------------
-# Main execution
-# ------------------------------------------------------------------------------
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v", "-m", "sensor"])
+@pytest.mark.parametrize("freq_scan, points", [(10.0, 8), (100.0, 1)])
+def test_lidar_scan_frequency(freq_scan, points):
+    lidar = SingleLineLidar(9, Map(), perception_range=50.0, freq_detect=85.0, freq_scan=freq_scan)
+    lidar.update(0, {}, [])
+    assert (lidar.freq_scan, lidar.freq_detect) == (freq_scan, 85.0)
+    assert len(lidar.get_observation()) == points

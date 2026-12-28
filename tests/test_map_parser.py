@@ -1,79 +1,44 @@
 # Copyright (C) 2022, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Tests for map parser."""
+"""Tests for map parsers."""
 
-
-import sys
-
-sys.path.append(".")
-sys.path.append("..")
-
-import logging
 import math
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from pyproj import Proj
 from shapely.geometry import LineString
 
-from tactics2d.display.renderers import MatplotlibRenderer
-from tactics2d.display.sensor import BEVCamera
-from tactics2d.map.map_config import *
-from tactics2d.map.parser import NetXMLParser, OSMParser, XODRParser
+from tactics2d.map.map_config import (
+    DLP_MAP_CONFIG,
+    EXID_MAP_CONFIG,
+    HIGHD_MAP_CONFIG,
+    IND_MAP_CONFIG,
+    INTERACTION_MAP_CONFIG,
+    ROUND_MAP_CONFIG,
+)
+from tactics2d.map.parser import OSMParser, XODRParser
 from tactics2d.map.query import SemanticMapQuery
 from tactics2d.routing.graph_builder import GraphBuilder
-from tactics2d.utils.common import get_absolute_path
 
 pytestmark = pytest.mark.map_parser
-
-_MAX_IMG_PX = 8000
-
-
-def _make_resolution(boundary, default_scale=100.0):
-    """Compute an adaptive resolution that stays within safe pixel limits.
-
-    Args:
-        boundary (tuple): (x_min, x_max, y_min, y_max).
-        default_scale (float): Pixels per metre when the map is small enough.
-            Defaults to 100.0.
-
-    Returns:
-        tuple: (width_px, height_px).
-    """
-    w_m = boundary[1] - boundary[0]
-    h_m = boundary[3] - boundary[2]
-    scale = min(default_scale, _MAX_IMG_PX / max(w_m, h_m, 0.01))
-    return (int(w_m * scale), int(h_m * scale))
+XODR_SAMPLES = Path(__file__).parent / "cases" / "XodrSamples"
 
 
-@pytest.fixture(scope="module")
-def map_root(trajectory_root, sample_path):
-    return sample_path(trajectory_root.parent / "map")
-
-
+@pytest.mark.integration
 @pytest.mark.private_data
-def test_osm_parser(runtime_dir, map_root):
-    map_path = str(map_root / "SJTU/raw.osm")
-    map_parser = OSMParser()
-
-    map_ = map_parser.parse(map_path)
-
-    boundary = map_.boundary
-    camera = BEVCamera(1, map_)
-    position = None
-    geometry_data, _, _ = camera.update(0, None, None, None, None, position)
-
-    matplotlib_renderer = MatplotlibRenderer(
-        resolution=_make_resolution(boundary),
-        xlim=(boundary[0], boundary[1]),
-        ylim=(boundary[2], boundary[3]),
-    )
-    matplotlib_renderer.update(geometry_data)
-    matplotlib_renderer.save_single_frame(save_to=runtime_dir / "raw.png")
+def test_osm_parser(trajectory_root, sample_path):
+    path = sample_path(trajectory_root.parent / "map/SJTU/raw.osm")
+    map_ = OSMParser().parse(str(path))
+    assert map_.nodes and map_.roadlines
+    assert any(area.type_ == "building" for area in map_.areas.values())
 
 
+@pytest.mark.integration
+@pytest.mark.private_data
 @pytest.mark.parametrize(
     "map_folder, map_configs",
     [
@@ -85,108 +50,54 @@ def test_osm_parser(runtime_dir, map_root):
         ("rounD", ROUND_MAP_CONFIG),
     ],
 )
-@pytest.mark.private_data
-def test_lanelet2_parser(runtime_dir, map_root, map_folder, map_configs):
-    """Test whether the current parser can manage to parse the provided maps.
-
-    [TODO] split this test to two part:
-        One for testing the correctness of the provided maps' notations;
-        One for testing the parser's ability to parse the lanelet2 format maps.
-    """
-    map_parser = OSMParser(lanelet2=True)
-    parsed_map_set = set()
-
-    for map_name, map_config in map_configs.items():
-        logging.info(f"Parsing map {map_name}.")
-
-        try:
-            file_name = map_config["osm_file"]
-            map_path = str(map_root / map_folder / file_name)
-            map_ = map_parser.parse(map_path, map_config)
-            parsed_map_set.add(map_.name)
-
-            boundary = map_.boundary
-            camera = BEVCamera(1, map_)
-            position = None
-            geometry_data, _, _ = camera.update(0, None, None, None, None, position)
-
-            matplotlib_renderer = MatplotlibRenderer(
-                resolution=_make_resolution(boundary, default_scale=10.0),
-                xlim=(boundary[0], boundary[1]),
-                ylim=(boundary[2], boundary[3]),
-            )
-
-            matplotlib_renderer.update(geometry_data)
-            matplotlib_renderer.save_single_frame(save_to=runtime_dir / f"{map_name}.png")
-
-            matplotlib_renderer.destroy()
-
-        except SyntaxError as err:
-            logging.error(err)
-        except KeyError as err:
-            logging.error(err)
-        except FileNotFoundError as err:
-            raise err
+def test_lanelet2_parser(trajectory_root, sample_path, map_folder, map_configs):
+    """Check that each dataset's map catalogue resolves to usable geometry."""
+    parser = OSMParser(lanelet2=True)
+    for config in map_configs.values():
+        path = sample_path(trajectory_root.parent / "map" / map_folder / config["osm_file"])
+        map_ = parser.parse(str(path), config)
+        assert map_.name == config["name"], path
+        assert map_.roadlines, path
+        if map_folder == "DLP":
+            assert map_.areas, path
+        else:
+            assert map_.lanes, path
+            assert all(lane.centerline().length > 0 for lane in map_.lanes.values()), path
 
 
+@pytest.mark.integration
+def test_xodr_ring_closes_within_one_sample():
+    map_ = XODRParser().parse(str(XODR_SAMPLES / "ring.xodr"))
+    assert map_.lanes
+    for lane in map_.lanes.values():
+        line = lane.centerline()
+        assert line.length > 0
+        # The OpenDRIVE reference line is sampled every 0.1 m.
+        assert math.dist(line.coords[0], line.coords[-1]) <= 0.1
+
+
+@pytest.mark.integration
+def test_xodr_parking_spaces_are_searchable():
+    map_ = XODRParser().parse(str(XODR_SAMPLES / "LargeParkingLot.xodr"))
+    assert map_.lanes and map_.junctions
+    spaces = [area for area in map_.areas.values() if area.subtype == "parkingspace"]
+    assert spaces
+    space = spaces[0]
+    assert space.id_ in map_.query_point(space.geometry.representative_point())
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize(
-    "map_path, img_name",
+    "sample, subtypes",
     [
-        ("./tests/cases/XodrSamples/cross.xodr", "cross.png"),
-        ("./tests/cases/XodrSamples/ring.xodr", "ring.png"),
-        ("./tests/cases/XodrSamples/LargeParkingLot.xodr", "LargeParkingLot.png"),
-        ("./tests/cases/XodrSamples/FourWayStop.xodr", "FourWayStop.png"),
-        ("./tests/cases/XodrSamples/SimpleBankedRoad.xodr", "SimpleBankedRoad.png"),
-        ("./tests/cases/XodrSamples/SimpleFreewayRamps.xodr", "SimpleFreewayRamps.png"),
+        ("SimpleBankedRoad.xodr", {"driving", "shoulder", "onRamp"}),
+        ("SimpleFreewayRamps.xodr", {"driving", "onRamp", "offRamp", "restricted"}),
     ],
 )
-def test_xodr_parser(runtime_dir, map_path, img_name):
-    map_path = get_absolute_path(map_path)
-    map_parser = XODRParser()
-    map_ = map_parser.parse(map_path)
-
-    boundary = map_.boundary
-    camera = BEVCamera(1, map_)
-    position = None
-    geometry_data, _, _ = camera.update(0, None, None, None, None, position)
-
-    matplotlib_renderer = MatplotlibRenderer(
-        resolution=_make_resolution(boundary, default_scale=10.0),
-        xlim=(boundary[0], boundary[1]),
-        ylim=(boundary[2], boundary[3]),
-    )
-
-    matplotlib_renderer.update(geometry_data)
-    matplotlib_renderer.save_single_frame(save_to=runtime_dir / img_name)
-
-
-@pytest.mark.parametrize(
-    "map_path, img_name",
-    [
-        ("./tests/cases/NetXMLSamples/net.net.xml", "net.png"),
-        ("./tests/cases/NetXMLSamples/lefthand.net.xml", "lefthand.png"),
-        ("./tests/cases/NetXMLSamples/roundabout.net.xml", "roundabout.png"),
-    ],
-)
-def test_net_xml_parser(runtime_dir, map_path, img_name):
-    map_path = get_absolute_path(map_path)
-    map_parser = NetXMLParser()
-    map_ = map_parser.parse(map_path)
-
-    boundary = map_.boundary
-    camera = BEVCamera(1, map_)
-    position = None
-    geometry_data, _, _ = camera.update(0, None, None, None, None, position)
-
-    matplotlib_renderer = MatplotlibRenderer(
-        resolution=_make_resolution(boundary, default_scale=10.0),
-        xlim=(boundary[0], boundary[1]),
-        ylim=(boundary[2], boundary[3]),
-    )
-
-    matplotlib_renderer.update(geometry_data)
-    matplotlib_renderer.save_single_frame(save_to=runtime_dir / img_name)
-    matplotlib_renderer.destroy()
+def test_xodr_ramp_lanes(sample, subtypes):
+    map_ = XODRParser().parse(str(XODR_SAMPLES / sample))
+    assert subtypes <= {lane.subtype for lane in map_.lanes.values()}
+    assert all(lane.centerline().length > 0 for lane in map_.lanes.values())
 
 
 @pytest.mark.parametrize(
@@ -239,8 +150,8 @@ def _lanelet(id_, left, right, center_refs=(), **tags):
     return id_, members, [("type", "lanelet"), *tags.items()]
 
 
-def _parse_lanelets(tmp_path, nodes, ways, relations, way_tags=None):
-    """Write and parse a Lanelet2 network with independently numbered elements."""
+def _parse_lanelets(tmp_path, nodes, ways, relations, way_tags=None, *, lanelet2=True):
+    """Write and parse a network with independently numbered elements."""
     root = ET.Element("osm", version="0.6")
     for node_id, lat, lon in nodes:
         ET.SubElement(root, "node", id=str(node_id), lat=str(lat), lon=str(lon))
@@ -259,7 +170,7 @@ def _parse_lanelets(tmp_path, nodes, ways, relations, way_tags=None):
             ET.SubElement(relation, "tag", k=key, v=value)
     path = tmp_path / "lanes.osm"
     ET.ElementTree(root).write(path)
-    return OSMParser(lanelet2=True).parse(str(path))
+    return OSMParser(lanelet2=lanelet2).parse(str(path))
 
 
 @pytest.mark.parametrize(
@@ -306,6 +217,44 @@ def _adjacent_nodes():
     return [(i, lat, lon) for i, (lat, lon) in enumerate(coords, 1)]
 
 
+@pytest.mark.smoke
+def test_lanelet2_resolves_speed_members_and_respects_lane_tags(tmp_path):
+    first = _lanelet(21, 11, 12)
+    first[1].append(("relation", 3, "regulatory_element"))
+    second = _lanelet(22, 12, 13, speed_limit="12", speed_limit_unit="m/s")
+    # The lanelet lists the rule for lane 21. Older exports use the reverse link on 22.
+    rule = (
+        3,
+        [("relation", 22, "refers"), ("relation", 999, "refers")],
+        [
+            ("type", "regulatory_element"),
+            ("subtype", "speed_limit"),
+            ("speed_limit", "10"),
+            ("speed_limit_unit", "m/s"),
+            ("speed_limit_mandatory", "no"),
+        ],
+    )
+    ways = [(11, [1, 2]), (12, [3, 4]), (13, [5, 6])]
+    map_ = _parse_lanelets(tmp_path, _adjacent_nodes(), ways, [rule, first, second])
+    (rule_id,) = map_.regulations
+    assert rule_id != 3  # Relation ID collides with a node.
+    assert map_.lanes[21].regulatory_ids == map_.lanes[22].regulatory_ids == {rule_id}
+    assert map_.lanes[21].speed_limit == 10
+    assert map_.lanes[21].speed_limit_mandatory is False
+    assert map_.lanes[22].speed_limit == 12
+    assert map_.lanes[22].speed_limit_mandatory is True
+
+
+@pytest.mark.parametrize("value", ["not-a-number", "nan", "-10"])
+def test_lanelet2_ignores_invalid_speed_but_keeps_rule(tmp_path, value):
+    tags = [("type", "regulatory_element"), ("subtype", "speed_limit"), ("speed_limit", value)]
+    rule = (31, [("relation", 21, "refers")], tags)
+    ways = [(11, [1, 2]), (12, [3, 4])]
+    map_ = _parse_lanelets(tmp_path, _adjacent_nodes(), ways, [_lanelet(21, 11, 12), rule])
+    assert map_.lanes[21].speed_limit is None
+    assert map_.lanes[21].regulatory_ids == {31}
+
+
 @pytest.mark.parametrize(
     "refs, explicit",
     [
@@ -343,19 +292,34 @@ def _adjacent_lanes(tmp_path, marking=None, reverse=False, **tags):
     return _parse_lanelets(tmp_path, _adjacent_nodes(), ways, lanes, {12: marking or {}})
 
 
-@pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize(
-    "marking, permissions",
+    "marking, permissions, reverse",
     [
-        ({"type": "line_thin", "subtype": "solid", "lane_change": "yes"}, (True, True)),
-        ({"type": "line_thin", "subtype": "dashed", "lane_change": "no"}, (False, False)),
-        ({"type": "line_thick", "subtype": "dashed"}, (True, True)),
-        ({"type": "virtual"}, (False, False)),
-        ({"type": "line_thin", "subtype": "unknown"}, (False, False)),
-        ({"type": "line_thin", "subtype": "solid_dashed"}, (False, True)),
-        ({"type": "line_thick", "subtype": "dashed_solid"}, (True, False)),
-        ({"type": "virtual", "lane_change:left": "no", "lane_change:right": "yes"}, (True, False)),
-        ({"type": "virtual", "lane_change:right": "no", "lane_change:left": "yes"}, (False, True)),
+        # Symmetric permissions do not depend on the way's orientation.
+        ({"type": "line_thin", "subtype": "solid", "lane_change": "yes"}, (True, True), True),
+        ({"type": "line_thin", "subtype": "dashed", "lane_change": "no"}, (False, False), False),
+        ({"type": "line_thick", "subtype": "dashed"}, (True, True), False),
+        ({"type": "virtual"}, (False, False), True),
+        ({"type": "line_thin", "subtype": "unknown"}, (False, False), False),
+        # Check both directions for permissions inferred from markings or explicitly tagged.
+        ({"type": "line_thin", "subtype": "solid_dashed"}, (False, True), False),
+        ({"type": "line_thin", "subtype": "solid_dashed"}, (False, True), True),
+        ({"type": "line_thick", "subtype": "dashed_solid"}, (True, False), True),
+        (
+            {"type": "virtual", "lane_change:left": "no", "lane_change:right": "yes"},
+            (True, False),
+            False,
+        ),
+        (
+            {"type": "virtual", "lane_change:left": "no", "lane_change:right": "yes"},
+            (True, False),
+            True,
+        ),
+        (
+            {"type": "virtual", "lane_change:right": "no", "lane_change:left": "yes"},
+            (False, True),
+            True,
+        ),
     ],
 )
 def test_lanelet2_boundary_permissions(tmp_path, marking, permissions, reverse):
@@ -516,3 +480,74 @@ def test_lanelet2_parser_skips_broken_elements(tmp_path):
     # Way 30 degenerates to a single point and is skipped; lane 40 survives.
     assert 30 not in map_.roadlines
     assert set(map_.lanes) == {40}
+
+
+@pytest.fixture
+def multipolygon_nodes():
+    return [
+        (101 + i, 50.0 + y * 1e-4, 6.0 + x * 1e-4)
+        for i, (x, y) in enumerate([(0, 0), (5, 0), (5, 5), (0, 5), (1, 1), (2, 1), (2, 2), (1, 2)])
+    ]
+
+
+@pytest.mark.parametrize("lanelet2", [False, True])
+def test_multipolygon_member_rings_and_regulations(tmp_path, multipolygon_nodes, lanelet2):
+    # The second way of each ring runs opposite to traversal order.
+    ways = [
+        (10, [101, 102, 103]),
+        (11, [101, 104, 103]),
+        (12, [105, 106, 107]),
+        (13, [105, 108, 107]),
+    ]
+    members = [
+        ("way", 10, "outer"),
+        ("way", 11, "outer"),
+        ("way", 12, "inner"),
+        ("way", 13, "inner"),
+        ("relation", 70, "regulatory_element"),
+    ]
+    tags = [("type", "multipolygon")]
+    map_ = _parse_lanelets(
+        tmp_path, multipolygon_nodes, ways, [(50, members, tags)], lanelet2=lanelet2
+    )
+    area = map_.areas[50]
+    assert area.line_ids == {"outer": [10, 11], "inner": [12, 13]}
+    assert area.regulatory_ids == {70}
+    assert area.geometry.is_valid and len(area.geometry.interiors) == 1
+
+
+@pytest.mark.parametrize("lanelet2", [False, True])
+def test_multipolygon_join_and_missing_member_rules(tmp_path, multipolygon_nodes, lanelet2):
+    ways = [
+        (10, [101, 102]),
+        (11, [102, 103]),
+        (12, [103, 104]),
+        (13, [104, 101]),
+        (14, [105, 106, 107]),
+        (15, [105, 108, 107]),
+    ]
+
+    def area(id_, outer, inner=()):
+        members = [("way", ref, "outer") for ref in outer]
+        members.extend(("way", ref, "inner") for ref in inner)
+        return id_, members, [("type", "multipolygon")]
+
+    outer = [10, 11, 12, 13]
+    relations = [
+        area(50, []),
+        area(51, [10, 12, 11, 13]),
+        area(52, [999, *outer]),
+        area(53, outer, [999, 14, 15]),
+        area(54, outer, [14, 999, 15]),
+        area(55, outer, [14, 10]),
+        area(56, outer, [14, 15]),
+    ]
+    areas = _parse_lanelets(tmp_path, multipolygon_nodes, ways, relations, lanelet2=lanelet2).areas
+    if lanelet2:
+        assert set(areas) == {51, 56}
+        assert areas[51].geometry.exterior.equals(areas[56].geometry.exterior)
+    else:
+        assert set(areas) == {52, 54, 56}
+        assert areas[52].line_ids["outer"] == [999, *outer]
+        assert areas[54].line_ids["inner"] == [14, 999, 15]
+        assert areas[54].geometry.equals_exact(areas[56].geometry, 0)

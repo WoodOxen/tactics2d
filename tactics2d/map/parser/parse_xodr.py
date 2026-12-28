@@ -615,7 +615,7 @@ class XODRParser:
         line_ids = {}
         access = _access_rules(node)
         if access or len(left.markings) > 1 or len(right.markings) > 1:
-            distances = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(centers, axis=0), axis=1))]
+            distances = polyline.arc_lengths(centers)
             if not forward:
                 distances = distances[-1] - distances
             if access:

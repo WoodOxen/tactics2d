@@ -21,6 +21,7 @@ from matplotlib.collections import PathCollection
 from matplotlib.lines import Line2D
 from matplotlib.patches import Circle, Polygon
 from matplotlib.path import Path
+from matplotlib.transforms import IdentityTransform
 from numpy.typing import ArrayLike
 from shapely.geometry import Point
 
@@ -109,26 +110,6 @@ class MatplotlibRenderer:
         self.ax.set_xlim(*xlim)
         self.ax.set_ylim(*ylim)
         self.ax.set_axis_off()
-
-    def _extract_coordinates(self, point_data):
-        """Extract x, y coordinates from various data types.
-
-        Supports: list, tuple, numpy array, or any indexable object with at least 2 elements.
-
-        Args:
-            point_data: Coordinate data in any supported format.
-
-        Returns:
-            Tuple of (x, y) coordinates or None if invalid.
-        """
-        try:
-            if hasattr(point_data, "__len__") and len(point_data) >= 2:
-                x = float(point_data[0])
-                y = float(point_data[1])
-                return x, y
-        except (TypeError, IndexError, ValueError):
-            pass  # unsupported point_data type; caller handles None
-        return None
 
     @staticmethod
     def _extract_bounds_from_geometry(
@@ -550,7 +531,10 @@ class MatplotlibRenderer:
             edgecolors="none",  # No border for better performance
             zorder=z_order,
             pickradius=0,  # Disable picking for better performance
-            offsets=points,  # Set point positions
+            # Keep marker sizes in points and project their centres from map coordinates.
+            transform=IdentityTransform(),
+            offsets=points,
+            offset_transform=self.ax.transData,
         )
 
         return collection

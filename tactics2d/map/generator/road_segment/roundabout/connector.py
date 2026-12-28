@@ -18,7 +18,8 @@ from tactics2d.map.generator.rules.lane_marking_rules import (
     roundabout_marking_token,
 )
 
-from ..elements import build_lane_from_boundaries, build_roadline_from_points, link_lanes
+from ..elements import build_lane_with_markings, link_lanes
+from ..lane_geometry import pinned_lane_boundaries
 
 _MIN_CONNECTION_ANGLE = np.deg2rad(20.0)
 _MAX_CONNECTION_ANGLE = np.deg2rad(60.0)
@@ -113,35 +114,6 @@ def expand_roundabout_routes(result):
     result.lanes = retained_by_id
     result.next_id = next_id
     return result
-
-
-def _virtual_connection_roadline(id_: int, points: np.ndarray, role: str, side: str) -> RoadLine:
-    """Create a non-rendered connector boundary RoadLine for a roundabout arm.
-
-    Virtual roadlines are required by ``Lane.line_ids`` but must not be
-    drawn as visible lane markings inside the roundabout ring.  The
-    ``type_``/``subtype`` kwargs override the token-derived defaults so the
-    roadline is suppressed by renderers that filter on ``type_="virtual"``.
-
-    Args:
-        id_: RoadLine id.
-        points: Boundary polyline points.
-        role: Semantic role tag (e.g. ``"entry_connection_boundary"``).
-        side: ``"left"`` or ``"right"``.
-
-    Returns:
-        A :class:`RoadLine` with ``type_="virtual"``.
-    """
-    return build_roadline_from_points(
-        id_=id_,
-        points=points,
-        marking_kwargs=get_roadline_render_kwargs(
-            roundabout_marking_token("connection"),
-            {"module": "roundabout", "role": role, "side": side},
-        ),
-        type_="virtual",
-        subtype="virtual",
-    )
 
 
 def build_connector_centerline(
@@ -293,44 +265,36 @@ def build_connector_lane(
         arm_idx: Arm index for tagging.
         lane_i: Lane index within the arm for tagging.
         id_counter: Current element id counter.
+        centerline: Travel-oriented XY samples in metres.
+        start_boundary_points: Optional left and right start coordinates in metres.
+        end_boundary_points: Optional left and right end coordinates in metres.
 
     Returns:
         Tuple ``(lane, [left_roadline, right_roadline], updated_id_counter)``.
     """
     centerline = np.asarray(centerline, dtype=float)
-    left_pts = polyline.offset(centerline, arm_lane_width / 2.0)
-    right_pts = polyline.offset(centerline, -arm_lane_width / 2.0)
-    start_normal = spatial.left_normal(h_start)
-    end_normal = spatial.left_normal(h_end)
-    left_pts[0], right_pts[0] = (
-        p_start + arm_lane_width / 2.0 * start_normal,
-        p_start - arm_lane_width / 2.0 * start_normal,
-    )
-    left_pts[-1], right_pts[-1] = (
-        p_end + arm_lane_width / 2.0 * end_normal,
-        p_end - arm_lane_width / 2.0 * end_normal,
+    left_pts, right_pts = pinned_lane_boundaries(
+        centerline,
+        p_start,
+        p_end,
+        arm_lane_width / 2.0,
+        (spatial.left_normal(h_start), spatial.left_normal(h_end)),
     )
     if start_boundary_points is not None:
         left_pts[0], right_pts[0] = start_boundary_points
     if end_boundary_points is not None:
         left_pts[-1], right_pts[-1] = end_boundary_points
 
-    left_rl = _virtual_connection_roadline(
-        id_=id_counter, points=left_pts, role=f"{kind}_connection_boundary", side="left"
-    )
-    id_counter += 1
-
-    right_rl = _virtual_connection_roadline(
-        id_=id_counter, points=right_pts, role=f"{kind}_connection_boundary", side="right"
-    )
-    id_counter += 1
-
-    lane = build_lane_from_boundaries(
-        id_=id_counter,
-        left_points=left_pts,
-        right_points=right_pts,
-        left_roadline_ids=left_rl.id_,
-        right_roadline_ids=right_rl.id_,
+    # Keep the marking standard's export metadata while hiding these lines in renderers.
+    marking = get_roadline_render_kwargs(roundabout_marking_token("connection"))
+    marking.update(type_="virtual", subtype="virtual")
+    tags = {"module": "roundabout", "role": f"{kind}_connection_boundary"}
+    return build_lane_with_markings(
+        id_counter,
+        left_pts,
+        right_pts,
+        markings=(marking, marking),
+        boundary_tags=(dict(tags, side="left"), dict(tags, side="right")),
         speed_limit=min(speed_limit, arm_speed),
         centerline=centerline,
         custom_tags={
@@ -340,6 +304,3 @@ def build_connector_lane(
             f"{'incoming' if kind == 'entry' else 'outgoing'}_lane_index": lane_i,
         },
     )
-    id_counter += 1
-
-    return lane, [left_rl, right_rl], id_counter

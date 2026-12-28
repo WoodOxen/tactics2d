@@ -14,6 +14,7 @@ from tactics2d.interpolator import Bezier
 from .lane_geometry import (
     INTERFACE_PINS_TAG,
     build_lane_surface,
+    lane_polygons,
     pin_centerline_endpoints,
     set_lane_geometry,
     unit_tangent,
@@ -208,7 +209,7 @@ def _select_straight_geometry(lane) -> bool:
         (np.vstack([left[0], right[-1]]), np.vstack([right[0], left[-1]])),
     ]
     for new_left, new_right in candidates:
-        polygon = Polygon(np.vstack([new_left, new_right[::-1]]))
+        polygon = lane_polygons(new_left, new_right)
         if (
             polygon.is_valid
             and polygon.is_simple

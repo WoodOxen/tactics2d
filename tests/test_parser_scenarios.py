@@ -22,12 +22,13 @@ from tactics2d.dataset_parser import (
     NGSIMParser,
     TrajectoryParseResult,
 )
-from tactics2d.participant.element import Obstacle
+from tactics2d.participant.element import Cyclist, Obstacle, Other, Pedestrian, Vehicle
 from tactics2d.scenario import ParticipantFilter, Scenario, ScenarioBuilder
 
 pytestmark = pytest.mark.dataset_parser
 
 
+@pytest.mark.smoke
 def test_dlp_tokens_grid_and_static_obstacles(tmp_path):
     frames, instances = {}, {}
     # 32.12 s is represented just below 32120 ms after multiplication.
@@ -70,8 +71,13 @@ def test_dlp_tokens_grid_and_static_obstacles(tmp_path):
     assert parser.frame_ids == [32080, 32120, 32160]
     assert set(participants) == {"001", "1"}
     assert all(pid == p.id_ == p.trajectory.id_ for pid, p in participants.items())
-    assert participants["001"].trajectory.frames == [32080, 32120, 32160]
+    car = participants["001"]
+    assert isinstance(car, Vehicle)
+    assert (car.type_, car.length, car.width) == ("car", 4.5, 2.0)
+    assert car.trajectory.frames == [32080, 32120, 32160]
     obstacle = participants["1"]
+    assert isinstance(obstacle, Obstacle)
+    assert (obstacle.type_, obstacle.length, obstacle.width) == ("other", 2.0, 1.0)
     assert obstacle.static_time_range == times
     assert obstacle.is_active(32120) and not obstacle.is_active(32161)
 
@@ -88,6 +94,22 @@ def test_dlp_tokens_grid_and_static_obstacles(tmp_path):
     assert obstacle.trajectory.frames == [32080]
     assert parser.parse_trajectory("1", tmp_path, (32161, 32199)) == ({}, (inf, -inf))
     assert parser.frame_ids == []
+
+    # A new window must use fresh states and the recording's original coordinates.
+    car.get_state(32120).x = 0
+    replay, interval = parser.parse_trajectory("DJI_0001_frames.json", tmp_path, (32040, 32120))
+    assert replay["001"].trajectory.frames == [32040, 32080, 32120]
+    assert replay["001"].get_state(32120).x == 9
+    assert replay["1"].static_time_range == interval == (32040, 32120)
+
+    # A replaced instance file invalidates the index. Only selected tokens are required.
+    instances["instance1"]["coords"][0] = "8"
+    del instances["instance0"]
+    (tmp_path / "DJI_0001_instances.json").write_text(json.dumps(instances))
+    replay, _ = parser.parse_trajectory(1, tmp_path, (32120, 32120))
+    assert replay["001"].get_state(32120).x == 8
+    with pytest.raises(KeyError, match="instance0"):
+        parser.parse_trajectory(1, tmp_path, (32160, 32160))
 
 
 @pytest.mark.parametrize("first_frame", [1, 2**53, 2**60])
@@ -157,20 +179,31 @@ def test_av2_string_track_ids_and_vehicle_types(tmp_path, track_id, kind):
     path = tmp_path / "tracks.parquet"
     pd.DataFrame(
         {
-            "track_id": ["001", "1"],
-            "object_type": ["bus", "motorcyclist"],
-            "timestep": [1, 1],
-            "position_x": [1.0, 2.0],
-            "position_y": [0.0, 2.0],
-            "heading": [0.0, 0.0],
-            "velocity_x": [1.0, 2.0],
-            "velocity_y": [0.0, 0.0],
+            "track_id": ["001", "1", "object"],
+            "object_type": ["bus", "motorcyclist", "new_category"],
+            "timestep": [1, 1, 1],
+            "position_x": [1.0, 2.0, 3.0],
+            "position_y": [0.0, 2.0, 3.0],
+            "heading": [0.0, 0.0, 0.0],
+            "velocity_x": [1.0, 2.0, 0.0],
+            "velocity_y": [0.0, 0.0, 0.0],
         }
     ).to_parquet(path, engine="fastparquet")
     result = Argoverse2Parser().parse_trajectory(path.name, tmp_path)
     assert isinstance(result, TrajectoryParseResult)
     actors, times = result
-    assert {pid: p.type_ for pid, p in actors.items()} == {"001": "bus", "1": "motorcycle"}
+    assert {pid: p.type_ for pid, p in actors.items()} == {
+        "001": "bus",
+        "1": "motorcycle",
+        "object": "new_category",
+    }
+    assert isinstance(actors["001"], Vehicle)
+    assert (actors["001"].length, actors["001"].width) == (4.0, 2.0)
+    assert isinstance(actors["1"], Cyclist)
+    assert (actors["1"].length, actors["1"].width) == (2.0, 0.7)
+    unknown = actors["object"]
+    assert isinstance(unknown, Other)
+    assert (unknown.length, unknown.width) == (None, None)
     scene = ScenarioBuilder(actors, time_range=times).build(
         start_time_ms=100,
         duration_s=0.1,
@@ -181,26 +214,47 @@ def test_av2_string_track_ids_and_vehicle_types(tmp_path, track_id, kind):
     restored = Scenario.load(tmp_path / "av2.tactics")
     assert list(restored.participants) == [track_id]
     assert restored.participants[track_id].type_ == kind
+    assert restored.participants[track_id].geometry.equals(actors[track_id].geometry)
+
+
+def test_levelx_zero_and_missing_dimensions_use_per_axis_defaults(tmp_path):
+    (tmp_path / "00_tracksMeta.csv").write_text(
+        "trackId,initialFrame,finalFrame,class,length,width\n"
+        "1,1,1,pedestrian,0,NaN\n2,1,1,bicycle,2.1,0\n"
+    )
+    (tmp_path / "00_tracks.csv").write_text(
+        "trackId,frame,xCenter,yCenter,heading,xVelocity,yVelocity,xAcceleration,yAcceleration\n"
+        "1,1,1,0,0,1,0,0,0\n2,1,2,0,0,1,0,0,0\n"
+    )
+    actors = LevelXParser("inD").parse_trajectory(0, tmp_path).participants
+    assert (actors[1].length, actors[1].geometry) == (0.24, 0.2)
+    assert (actors[2].length, actors[2].width) == (2.1, 0.65)
+    assert actors[2].geometry.is_valid
 
 
 def test_levelx_windows_keep_only_observed_participants(tmp_path):
     (tmp_path / "00_recordingMeta.csv").write_text("locationId\n0\n")
     (tmp_path / "00_tracksMeta.csv").write_text(
         "trackId,initialFrame,finalFrame,class,length,width\n"
-        "1,1,3,car,4.5,2.0\n2,1,3,car,4.5,2.0\n"
+        "1,1,3,unlisted,4.5,2.0\n2,1,3,car,4.5,2.0\n"
     )
     (tmp_path / "00_tracks.csv").write_text(
         "trackId,frame,xCenter,yCenter,heading,xVelocity,yVelocity,xAcceleration,yAcceleration\n"
-        "1,1,1,0,0,1,0,0,0\n1,3,3,0,0,1,0,0,0\n2,2,2,0,0,1,0,0,0\n"
+        "1.0,1,1,0,0,1,0,0,0\n1.0,3,3,0,0,1,0,0,0\n2.0,2,2,0,0,1,0,0,0\n"
     )
     parser = LevelXParser("inD")
     result = parser.parse_trajectory(0, tmp_path, (41, 90))
     assert isinstance(result, TrajectoryParseResult)
     actors, times = result
     assert list(actors) == [2]
+    # The metadata and observation files can infer different numeric ID types.
+    assert isinstance(actors[2].id_, int)
+    assert isinstance(actors[2].trajectory.id_, float)
     assert times == (80, 80)
     assert parser.parse_trajectory(0, tmp_path, (41, 79)) == ({}, (inf, -inf))
     assert parser.parse_trajectory(0, tmp_path, ids=[]) == ({}, (inf, -inf))
+    with pytest.raises(KeyError, match="unlisted"):
+        parser.parse_trajectory(0, tmp_path)
 
 
 def test_levelx_preserves_source_order_motion_columns_and_gaps(tmp_path):
@@ -212,17 +266,27 @@ def test_levelx_preserves_source_order_motion_columns_and_gaps(tmp_path):
     header = (
         "trackId,frame,xCenter,yCenter,heading,xVelocity,yVelocity,xAcceleration,yAcceleration\n"
     )
-    rows = ["2,1,0,0,90,3,4,5,6\n", "3,1,2,3,0,0,0,0,0\n", "2,3,1,1,90,3,4,5,6\n"]
+    rows = [
+        "2,1,0.0,0.0,90,3.0,4.0,5.0,6.0\n",
+        "3,1,2.0,3.0,0,0.0,0.0,0.0,0.0\n",
+        "2,3,1.0,1.0,90,3.0,4.0,,6.0\n",
+    ]
     path.write_text(header + "".join(rows))
     parser = LevelXParser("exiD")
     people, times = parser.parse_trajectory(1, tmp_path)
     assert list(people) == [3, 2]
+    assert isinstance(people[2], Cyclist) and people[2].type_ == "bicycle"
+    assert (people[3].length, people[3].width) == (4.5, 2.0)
     assert times == (40, 120)
     track = people[2].trajectory
     assert track.frames == [40, 120] and not track.stable_freq
     assert track.initial_state.heading == pytest.approx(pi / 2)
     assert track.initial_state.velocity == (3, 4)
     assert track.initial_state.acceleration == (5, 6)
+    assert track.last_state.acceleration is None
+    assert track.initial_state.speed == pytest.approx(5)
+    track.initial_state.set_velocity(0, 0)
+    assert track.initial_state.speed == 0 and track.last_state.speed == pytest.approx(5)
     path.write_text(header + "".join(reversed(rows)))
     with pytest.raises(KeyError, match="early time stamp"):
         parser.parse_trajectory(1, tmp_path)
@@ -253,6 +317,54 @@ def test_citysim_filters_before_measuring_first_box(tmp_path):
     assert state.speed == pytest.approx(8.9408)  # 20 mph in m/s
     assert parser.get_time_range(path.name, tmp_path) == (0, 66)
     assert parser.parse_trajectory(path.name, tmp_path, (34, 65)) == ({}, (inf, -inf))
+
+
+@pytest.mark.parametrize(
+    "entity, cls, expected",
+    [
+        ('<Vehicle vehicleCategory="unlisted"/>', Vehicle, ("car", 4.5, 2.0)),
+        ('<Vehicle vehicleCategory="BUS"/>', Vehicle, ("bus", 12.0, 2.5)),
+        (
+            '<Vehicle vehicleCategory="bicycle"><Dimensions width="NaN" length="2.1"/></Vehicle>',
+            Cyclist,
+            ("bicycle", 2.1, 0.6),
+        ),
+        ("<Pedestrian/>", Pedestrian, ("pedestrian", 0.5, 0.5)),
+        (
+            '<Vehicle vehicleCategory="truck"><Dimensions width="2.3"/></Vehicle>',
+            Vehicle,
+            ("truck", 8.0, 2.3),
+        ),
+        ("<MiscObject/>", Other, ("other", 2.0, 1.0)),
+    ],
+)
+def test_driveinsightd_entity_dimensions(tmp_path, entity, cls, expected):
+    (tmp_path / "1_scenario.xosc").write_text(
+        f'<OpenSCENARIO><ScenarioObject name="ego">{entity}</ScenarioObject>'
+        '<ManeuverGroup><EntityRef entityRef="ego"/><Vertex time="0"><WorldPosition/></Vertex>'
+        "</ManeuverGroup></OpenSCENARIO>"
+    )
+    ego = DriveInsightDParser().parse_trajectory(1, tmp_path).participants["ego"]
+    assert isinstance(ego, cls)
+    assert (ego.type_, ego.length, ego.width) == expected
+
+
+def test_driveinsightd_pedestrian_measured_box(tmp_path):
+    (tmp_path / "1_scenario.xosc").write_text(
+        '<OpenSCENARIO><ScenarioObject name="person"><Pedestrian><BoundingBox>'
+        '<Dimensions height="1.91" width="0.62"/></BoundingBox></Pedestrian></ScenarioObject>'
+        '<ManeuverGroup><EntityRef entityRef="person"/><Vertex time="0"><WorldPosition/></Vertex>'
+        "</ManeuverGroup></OpenSCENARIO>"
+    )
+    person = DriveInsightDParser().parse_trajectory(1, tmp_path).participants["person"]
+    assert (person.length, person.width, person.height) == (0.5, 0.62, 1.91)
+    assert person.geometry == 0.31
+    scene = ScenarioBuilder({"person": person}, time_range=(0, 0)).build(
+        start_time_ms=0, duration_s=0.1, fps=10
+    )
+    scene.save(tmp_path / "pedestrian.tactics")
+    restored = Scenario.load(tmp_path / "pedestrian.tactics").participants["person"]
+    assert restored.get_pose(0) == person.get_pose(0)
 
 
 def test_driveinsightd_time_range_counts_only_world_positions(tmp_path):
@@ -312,19 +424,25 @@ def test_interaction_merges_filtered_ranges_and_overwrites_duplicate_frames(tmp_
 @pytest.mark.integration
 @pytest.mark.private_data
 @pytest.mark.parametrize(
-    "dataset,file,parser",
+    "dataset,file",
     [
-        ("DLP", "DJI_0012_frames.json", DLPParser),
-        ("NGSIM", "trajectories-0750am-0805am.csv", NGSIMParser),
+        pytest.param("DLP", "DJI_0012_frames.json", marks=pytest.mark.slow),
+        ("NGSIM", "trajectories-0750am-0805am.csv"),
     ],
 )
-def test_recording_windows(tmp_path, dataset, file, parser, trajectory_root, request):
-    folder = (
-        request.getfixturevalue("dlp_folder") if dataset == "DLP" else trajectory_root / dataset
-    )
+def test_recording_windows(tmp_path, dataset, file, trajectory_root, request):
+    if dataset == "DLP":
+        request.getfixturevalue("bulk_recording")
+        parser, folder = request.getfixturevalue("dlp_recording")
+    else:
+        folder = trajectory_root / dataset
+        parser = NGSIMParser()
     if not (folder / file).is_file():
         pytest.skip(f"Missing local {dataset} sample {folder / file}")
-    actors, times = parser().parse_trajectory(file, folder, time_range=(0, 10000))
+    actors, times = parser.parse_trajectory(file, folder, time_range=(0, 10000))
+    assert 0 <= times[0] < times[1] <= 10000
+    if dataset == "DLP":
+        assert len(actors) == 252
     assert all(pid == actor.id_ == actor.trajectory.id_ for pid, actor in actors.items())
     recording_id = f"{dataset}/{Path(file).stem}"
     builder = ScenarioBuilder(actors, time_range=times, recording_id=recording_id)

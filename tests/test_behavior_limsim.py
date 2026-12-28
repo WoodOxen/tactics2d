@@ -7,7 +7,7 @@ import random
 
 import numpy as np
 import pytest
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
 
 from tactics2d.behavior import LimSimBehaviorModel, LimSimConfig
 from tactics2d.behavior.limsim.action import LimSimAction
@@ -20,7 +20,7 @@ from tactics2d.behavior.trajectory_rollout import (
     TrajectoryReplayRunner,
     resample_replayed_trajectory,
 )
-from tactics2d.map.element import Lane, Map, RoadLine
+from tactics2d.map.element import Lane, Map, Regulatory, RoadLine
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
@@ -232,6 +232,7 @@ def test_replay_rejects_incomplete_interval_before_any_commit():
     assert participants[1].trajectory.last_frame == 1400
 
 
+@pytest.mark.smoke
 def test_replay_does_not_extrapolate_beyond_submitted_samples():
     """Test that resampling never extends a stopped prediction."""
     original = State(frame=1000, x=0, y=0, heading=0)
@@ -378,6 +379,87 @@ def test_limsim_holds_blocked_vehicle_without_taking_over_off_map_vehicle():
     assert predicted[1].last_state.location == pytest.approx((1, 10))
     assert predicted[1].last_state.speed == pytest.approx(0.0)
     assert model.predict(participants, None, 0)[1].last_state.y > 10
+
+
+def test_frenet_brakes_to_the_red_light_buffer_and_passes_on_green():
+    map_ = _parallel_map()
+    states = [{"time_ms": 0, "state": "red"}, {"time_ms": 5000, "state": "green"}]
+    map_.add_regulatory(
+        Regulatory(
+            "light",
+            subtype="traffic_light",
+            position=(1, 12),
+            custom_tags={"lane_id": "A", "states": states},
+        )
+    )
+    agent = AgentDecisionState(1, 1, 1, np.pi / 2, 4, lane_id="A")
+    config = LimSimConfig(dt=0.2, horizon_steps=20, frenet_stop_distance_buffer=3)
+    planner = FrenetTrajectoryPlanner(config)
+    red = planner.plan(agent, LimSimAction.KS, map_, time_ms=0)
+    green = planner.plan(agent, LimSimAction.KS, map_, time_ms=5000)
+
+    # Stopping from 4 m/s in 8 m requires 1 m/s² of deceleration over 4 s.
+    assert (red[9].y, red[9].speed) == pytest.approx((7, 2))
+    assert (red[-1].y, red[-1].speed) == pytest.approx((9, 0))
+    assert (green[-1].y, green[-1].speed) == pytest.approx((17, 4))
+
+
+def test_frenet_stops_at_the_nearest_sign_ahead():
+    map_ = _parallel_map()
+    for sign, position in (("far", Point(1, 20)), ("behind", (1, 3)), ("near", (1, 16))):
+        map_.add_regulatory(
+            Regulatory(sign, subtype="stop_sign", position=position, custom_tags={"lane_id": "A"})
+        )
+    agent = AgentDecisionState(1, 1, 5, np.pi / 2, 4, lane_id="A")
+    config = LimSimConfig(dt=0.2, horizon_steps=20, frenet_stop_distance_buffer=3)
+    states = FrenetTrajectoryPlanner(config).plan(agent, LimSimAction.KS, map_)
+
+    # The sign at 3 m is behind the vehicle. Stop 3 m short of the one at 16 m.
+    assert (states[-1].y, states[-1].speed) == pytest.approx((13, 0))
+
+
+def test_frenet_keeps_a_stopped_obstacle_after_its_prediction_ends():
+    map_ = _parallel_map()
+    agent = AgentDecisionState(1, 1, 1, np.pi / 2, 4, lane_id="A")
+    stopped = AgentDecisionState(2, 1, 10, np.pi / 2, 0, lane_id="A")
+    config = LimSimConfig(dt=0.2, horizon_steps=15)
+    planner = FrenetTrajectoryPlanner(config)
+    clear = planner.plan(agent, LimSimAction.KS, map_)
+    blocked = planner.plan(agent, LimSimAction.KS, map_, [[stopped]])
+
+    assert clear[0].footprint.disjoint(stopped.footprint)
+    assert any(state.footprint.intersects(stopped.footprint) for state in clear[1:])
+    assert len(blocked) == config.horizon_steps
+    assert all(state.footprint.disjoint(stopped.footprint) for state in blocked)
+    assert blocked[-1].speed == pytest.approx(0)
+
+
+def test_frenet_yields_to_cross_traffic_inside_the_conflict_window():
+    map_ = _parallel_map()
+    map_.add_lane(Lane("C", centerline=LineString([(-30, 18), (30, 18)])))
+    agent = AgentDecisionState(1, 1, 0, np.pi / 2, 6, lane_id="A")
+    config = LimSimConfig(
+        dt=0.2,
+        horizon_steps=20,
+        frenet_target_speed_offsets=(-3, 0),
+        frenet_junction_conflict_time_window=1.5,
+    )
+    planner = FrenetTrajectoryPlanner(config)
+
+    def crossing(arrival_s):
+        return [
+            AgentDecisionState(2, 1 + 6 * (step * config.dt - arrival_s), 18, 0, 6, lane_id="C")
+            for step in range(1, config.horizon_steps + 1)
+        ]
+
+    # At 6 m/s the ego reaches the intersection at 3 s. Both vehicles clear it
+    # without contact, but only the second crossing is within the 1.5 s window.
+    clear = planner.plan(agent, LimSimAction.KS, map_, [crossing(1.0)])
+    near = crossing(1.8)
+    yielding = planner.plan(agent, LimSimAction.KS, map_, [near])
+    assert clear[-1].speed == pytest.approx(6)
+    assert all(not a.footprint.intersects(b.footprint) for a, b in zip(clear, near))
+    assert yielding[-1].speed == pytest.approx(3)
 
 
 @pytest.fixture(params=["follower", "frenet"])

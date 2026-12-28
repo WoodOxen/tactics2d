@@ -698,21 +698,17 @@ class PreviewControls {
   applyStatus(status) {
     const progress = Number(status.progress || 0);
     this.progress.style.width = `${Math.max(0, Math.min(1, progress)) * 100}%`;
-    const hasReplayProgress = status.source === "dataset" && Number(status.total_frames || 0) > 0;
+    const isPlayback = status.source === "dataset" || status.source === "replay";
+    const hasReplayProgress = isPlayback && Number(status.total_frames || 0) > 0;
     this.progressTrack.classList.toggle("is-hidden", !hasReplayProgress);
     this.setStreamMode(status, hasReplayProgress);
     this.isPaused = status.status === "paused" || status.paused === true;
     this.pauseButton.textContent = this.isPaused ? "继续" : "暂停";
 
-    if (status.status === "running" && status.source === "dataset") {
-      const position =
-        status.total_frames && status.frame_index
-          ? `${status.frame_index}/${status.total_frames}`
-          : status.frame || "";
-      this.setStatus(
-        `${status.sensor_id || "数据集"} ${position} 发送 ${status.sent_frames || 0}`,
-        "running"
-      );
+    if (status.status === "running" && hasReplayProgress) {
+      const label = status.source === "replay" ? status.recording : status.sensor_id;
+      const position = `${status.frame_index || 0}/${status.total_frames}`;
+      this.setStatus(`${label || "回放"} ${position} 发送 ${status.sent_frames || 0}`, "running");
       return;
     }
     if (status.status === "paused") {
@@ -731,7 +727,7 @@ class PreviewControls {
     }
     if (status.status === "complete") {
       const frames = status.sent_frames ? ` 发送 ${status.sent_frames}` : "";
-      this.setStatus(`${status.sensor_id || "完成"}${frames}`, "idle");
+      this.setStatus(`${status.sensor_id || status.recording || "完成"}${frames}`, "idle");
       return;
     }
     if (status.status === "error") {

@@ -3,21 +3,34 @@
 
 """Tests for the lane-route extractor."""
 
+from typing import get_type_hints
+
 import numpy as np
 import pytest
 from shapely.geometry import LinearRing, LineString
 
-from tactics2d.dataset_parser.route_extractor import (
+from tactics2d.map.element import Lane, Map
+from tactics2d.participant.element import Vehicle
+from tactics2d.participant.trajectory import State, Trajectory
+from tactics2d.routing import (
     extract_all_lane_sequences,
     extract_lane_sequence,
     match_lane_for_state,
 )
-from tactics2d.map.element import Lane, Map
-from tactics2d.participant.element import Vehicle
-from tactics2d.participant.trajectory import State, Trajectory
 
 HALF_WIDTH = 1.75
 UP = np.pi / 2
+
+
+@pytest.mark.dataset_parser
+def test_route_extraction_keeps_dataset_parser_imports():
+    from tactics2d import dataset_parser
+    from tactics2d.dataset_parser import route_extractor
+
+    assert get_type_hints(extract_lane_sequence)["participant"] is Vehicle
+    for function in (match_lane_for_state, extract_lane_sequence, extract_all_lane_sequences):
+        assert getattr(dataset_parser, function.__name__) is function
+        assert getattr(route_extractor, function.__name__) is function
 
 
 def _lane(lane_id, x, y_start, y_end):
@@ -74,6 +87,27 @@ def _vehicle(agent_id, frames, x=0.0, y=0.0, heading=UP, speed=20.0):
 def _corridor_vehicle(agent_id=0):
     """A vehicle crossing from lane A into lane B over 51 frames."""
     return _vehicle(agent_id, range(0, 5100, 100))
+
+
+def _visiting_vehicle(positions):
+    """Build a track of visits to lanes A and B at 10 Hz."""
+    trajectory = Trajectory(id_=0, fps=10)
+    for i, y in enumerate(positions):
+        trajectory.add_state(State(frame=100 * i, x=0.0, y=y, heading=UP))
+    return Vehicle(0, trajectory=trajectory)
+
+
+@pytest.mark.smoke
+@pytest.mark.map_element
+def test_match_lane_breaks_exact_ties_by_map_order():
+    map_ = Map()
+    for lane_id in (7, 0, "last"):
+        map_.add_lane(_lane(lane_id, 0.0, 0.0, 50.0))
+
+    pose = (0.0, 10.0, UP)
+    assert map_.match_lane(*pose) == 7
+    assert map_.match_lane(*pose, candidate_lane_ids=["last", 0]) == 0
+    assert map_.match_lane(*pose, preferred_lane_ids=[0], off_route_penalty=0.01) == 0
 
 
 @pytest.mark.dataset_parser
@@ -211,6 +245,35 @@ def test_extract_all_lane_sequences_trims_to_the_reference_frame():
     assert extract_all_lane_sequences(participants, map_, 0) == {0: ("A", "B")}
     assert extract_all_lane_sequences(participants, map_, 4000) == {0: ("B",)}
     assert extract_all_lane_sequences(participants, map_, 4000, agent_ids=[]) == {}
+
+
+@pytest.mark.smoke
+@pytest.mark.dataset_parser
+def test_reference_frame_selects_the_current_visit_to_a_repeated_lane():
+    map_ = _corridor_map()
+    vehicle = _visiting_vehicle([10.0] * 5 + [70.0] * 5 + [10.0] * 5)
+    assert extract_lane_sequence(vehicle, map_) == ["A", "B", "A"]
+    # Keep the entire dwell count even at the last observation on a lane.
+    assert extract_all_lane_sequences({0: vehicle}, map_, 900) == {0: ("B", "A")}
+    assert extract_all_lane_sequences({0: vehicle}, map_, 1000) == {0: ("A",)}
+    assert extract_all_lane_sequences({0: vehicle}, map_, 1400) == {0: ("A",)}
+
+
+@pytest.mark.dataset_parser
+def test_reference_frame_keeps_dwell_filter_and_unmatched_fallback():
+    map_ = _corridor_map()
+    vehicle = _visiting_vehicle([10.0, 10.0, 70.0, 150.0, 70.0, 10.0, 10.0, 70.0])
+
+    def route(reference, **kwargs):
+        return extract_all_lane_sequences(
+            {0: vehicle}, map_, reference, min_dwell_frames=2, **kwargs
+        )
+
+    assert route(300) == {0: ("A", "B", "A")}
+    assert route(400) == {0: ("B", "A")}
+    assert route(500) == {0: ("A",)}
+    assert route(500, start_frame=200, end_frame=500) == {0: ("B",)}
+    assert route(700) == {0: ("A", "B", "A")}
 
 
 @pytest.mark.dataset_parser

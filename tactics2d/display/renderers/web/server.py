@@ -15,7 +15,8 @@ import shutil
 import subprocess
 import tempfile
 import time
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -466,94 +467,101 @@ def _load_recording(path: Path) -> list[dict]:
     return frames
 
 
+def _set_playback_paused(status: dict, paused: bool) -> None:
+    if paused:
+        status.update(status="paused", paused=True, message="paused")
+    else:
+        message = "replaying" if status.get("source") == "replay" else "streaming"
+        status.update(status="running", paused=False, message=message)
+
+
+@contextmanager
+def _playback_status(status: dict, label: str):
+    """Report the outcome of both loading and playing a preview."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        status.update(status="stopped", paused=False, message="stopped")
+    except Exception as exc:
+        LOGGER.exception("%s failed.", label)
+        status.update(status="error", paused=False, message=str(exc))
+    else:
+        status.update(status="complete", paused=False, message="complete", progress=1)
+
+
+async def _play_frames(
+    manager: ConnectionManager,
+    status: dict,
+    payload: dict,
+    pause_event: asyncio.Event,
+    frames: Sequence,
+    prepare_frame: Callable[[Any], Awaitable[tuple[Any, dict]]],
+) -> None:
+    """Pace a finite sequence, preparing one (frame ID, payload) pair at a time."""
+    interval = 1.0 / max(1, min(int(payload.get("max_fps", 30)), 100))
+    loop = bool(payload.get("loop", False))
+    total = len(frames)
+    status.update(
+        total_frames=total,
+        frame_index=0,
+        progress=0,
+        loop=loop,
+        loop_count=0,
+        sent_frames=0,
+        dropped_frames=0,
+    )
+    _set_playback_paused(status, False)
+    clock = asyncio.get_running_loop().time
+
+    async def wait_for_resume():
+        while not pause_event.is_set():
+            _set_playback_paused(status, True)
+            await pause_event.wait()
+        _set_playback_paused(status, False)
+
+    loop_count = 0
+    while total:
+        for index, frame in enumerate(frames, start=1):
+            if not pause_event.is_set():
+                await wait_for_resume()
+            started = clock()
+            frame_id, data = await prepare_frame(frame)
+            # Sensor generation can yield to a pause request. Keep the prepared frame.
+            if not pause_event.is_set():
+                await wait_for_resume()
+                started = clock()
+            result = await manager.publish_frame(
+                data, frame_id=frame_id, wait_ack=True, ack_timeout=interval, drop_if_busy=True
+            )
+            if result.get("status") != "dropped":
+                status["sent_frames"] += 1
+            status.update(
+                frame=frame_id,
+                frame_index=index,
+                progress=index / total,
+                loop_count=loop_count,
+                dropped_frames=int(result.get("dropped_frames", status["dropped_frames"])),
+            )
+            # Include preparation and acknowledgement time. Yield even if already late.
+            await asyncio.sleep(max(0.0, interval - (clock() - started)))
+        if not loop:
+            break
+        loop_count += 1
+
+
 async def _run_recording_replay(
     manager: ConnectionManager, status: dict, payload: dict, pause_event: asyncio.Event
 ):
-    max_fps = max(1, min(int(payload.get("max_fps", 30)), 100))
-    interval = 1.0 / max_fps
-    loop = bool(payload.get("loop", False))
-    sent_frames = 0
-    dropped_frames = 0
-    loop_count = 0
+    async def prepare_frame(record):
+        return record.get("frame_id"), record.get("payload", {})
 
-    try:
+    with _playback_status(status, "Recording replay"):
         name = str(payload["name"])
         frames = await _to_thread(_load_recording, _recordings_dir() / f"{name}.jsonl")
-        total_frames = len(frames)
-        if not total_frames:
+        if not frames:
             raise ValueError(f"Recording {name} is empty.")
-
-        status.update(
-            {
-                "status": "running",
-                "source": "replay",
-                "recording": name,
-                "total_frames": total_frames,
-                "frame_index": 0,
-                "progress": 0,
-                "paused": False,
-                "loop": loop,
-                "loop_count": loop_count,
-                "sent_frames": 0,
-                "dropped_frames": 0,
-                "message": "replaying",
-            }
-        )
-
-        while True:
-            for frame_index, record in enumerate(frames, start=1):
-                if not pause_event.is_set():
-                    status.update({"status": "paused", "paused": True, "message": "paused"})
-                await pause_event.wait()
-                status.update({"status": "running", "paused": False, "message": "replaying"})
-
-                started = asyncio.get_running_loop().time()
-                result = await manager.publish_frame(
-                    record.get("payload", {}),
-                    frame_id=record.get("frame_id"),
-                    wait_ack=True,
-                    ack_timeout=interval,
-                    drop_if_busy=True,
-                )
-                dropped_frames = int(result.get("dropped_frames", dropped_frames))
-                if result.get("status") != "dropped":
-                    sent_frames += 1
-
-                status.update(
-                    {
-                        "frame": record.get("frame_id"),
-                        "frame_index": frame_index,
-                        "total_frames": total_frames,
-                        "progress": frame_index / total_frames if total_frames else 0,
-                        "sent_frames": sent_frames,
-                        "dropped_frames": dropped_frames,
-                        "loop_count": loop_count,
-                    }
-                )
-                elapsed = asyncio.get_running_loop().time() - started
-                if elapsed < interval:
-                    await asyncio.sleep(interval - elapsed)
-
-            if not loop:
-                break
-
-            loop_count += 1
-
-        status.update(
-            {
-                "status": "complete",
-                "message": "complete",
-                "paused": False,
-                "progress": 1,
-                "sent_frames": sent_frames,
-                "dropped_frames": dropped_frames,
-            }
-        )
-    except asyncio.CancelledError:
-        status.update({"status": "stopped", "message": "stopped"})
-    except Exception as exc:
-        LOGGER.exception("Recording replay failed.")
-        status.update({"status": "error", "message": str(exc)})
+        status.update(source="replay", recording=name)
+        await _play_frames(manager, status, payload, pause_event, frames, prepare_frame)
 
 
 def _map_config_from_name(name: str | None) -> dict | None:
@@ -608,96 +616,25 @@ async def _load_preview_scene(payload: dict):
 async def _run_dataset_preview(
     manager: ConnectionManager, status: dict, payload: dict, pause_event: asyncio.Event
 ):
-    max_fps = max(1, min(int(payload.get("max_fps", 30)), 100))
-    interval = 1.0 / max_fps
-    loop = bool(payload.get("loop", False))
-    sent_frames = 0
-    dropped_frames = 0
-    loop_count = 0
-
-    try:
-        status.update({"status": "loading", "message": "loading dataset"})
+    with _playback_status(status, "Dataset preview"):
+        status.update(status="loading", message="loading dataset")
         scene = await _load_preview_scene(payload)
-        frame_ids = list(scene.iter_frames())
-        total_frames = len(frame_ids)
         status.update(
-            {
-                "status": "running",
-                "source": "dataset",
-                "sensor_id": scene.sensor_id,
-                "actual_time_range": scene.actual_time_range,
-                "total_frames": total_frames,
-                "frame_index": 0,
-                "progress": 0,
-                "paused": False,
-                "loop": loop,
-                "loop_count": loop_count,
-                "sent_frames": 0,
-                "dropped_frames": 0,
-                "message": "streaming",
-            }
+            source="dataset", sensor_id=scene.sensor_id, actual_time_range=scene.actual_time_range
         )
 
-        while True:
-            for frame_index, frame in enumerate(frame_ids, start=1):
-                if not pause_event.is_set():
-                    status.update({"status": "paused", "paused": True, "message": "paused"})
-                await pause_event.wait()
-                status.update({"status": "running", "paused": False, "message": "streaming"})
-
-                started = asyncio.get_running_loop().time()
-                sensor = await _to_thread(scene.sensor_for_frame, frame)
-                result = await manager.publish_frame(
-                    {
-                        "frame": frame,
-                        "layout": "grid",
-                        "sensors": [sensor],
-                        "remove_missing_sensors": True,
-                    },
-                    frame_id=frame,
-                    wait_ack=True,
-                    ack_timeout=interval,
-                    drop_if_busy=True,
-                )
-                dropped_frames = int(result.get("dropped_frames", dropped_frames))
-                if result.get("status") != "dropped":
-                    sent_frames += 1
-
-                status.update(
-                    {
-                        "frame": frame,
-                        "frame_index": frame_index,
-                        "total_frames": total_frames,
-                        "progress": frame_index / total_frames if total_frames else 0,
-                        "sent_frames": sent_frames,
-                        "dropped_frames": dropped_frames,
-                        "loop_count": loop_count,
-                    }
-                )
-                elapsed = asyncio.get_running_loop().time() - started
-                if elapsed < interval:
-                    await asyncio.sleep(interval - elapsed)
-
-            if not loop:
-                break
-
-            loop_count += 1
-
-        status.update(
-            {
-                "status": "complete",
-                "message": "complete",
-                "paused": False,
-                "progress": 1,
-                "sent_frames": sent_frames,
-                "dropped_frames": dropped_frames,
+        async def prepare_frame(frame):
+            sensor = await _to_thread(scene.sensor_for_frame, frame)
+            return frame, {
+                "frame": frame,
+                "layout": "grid",
+                "sensors": [sensor],
+                "remove_missing_sensors": True,
             }
+
+        await _play_frames(
+            manager, status, payload, pause_event, scene.iter_frames(), prepare_frame
         )
-    except asyncio.CancelledError:
-        status.update({"status": "stopped", "message": "stopped"})
-    except Exception as exc:
-        LOGGER.exception("Dataset preview failed.")
-        status.update({"status": "error", "message": str(exc)})
 
 
 def _demo_map_data() -> dict:
@@ -921,15 +858,13 @@ def create_app(demo: bool = False, max_fps: int = 30):
     @app.post("/api/preview/pause")
     async def pause_preview():
         app.state.preview_pause_event.clear()
-        app.state.preview_status.update({"status": "paused", "paused": True, "message": "paused"})
+        _set_playback_paused(app.state.preview_status, True)
         return app.state.preview_status
 
     @app.post("/api/preview/resume")
     async def resume_preview():
         app.state.preview_pause_event.set()
-        app.state.preview_status.update(
-            {"status": "running", "paused": False, "message": "streaming"}
-        )
+        _set_playback_paused(app.state.preview_status, False)
         return app.state.preview_status
 
     @app.post("/api/preview/demo")
@@ -1007,23 +942,20 @@ def create_app(demo: bool = False, max_fps: int = 30):
         }
         return app.state.preview_status
 
-    @app.post("/api/preview/dataset")
-    async def preview_dataset(request: Request):
-        payload = await request.json()
+    async def start_playback(payload, source, message, run):
         await _stop_preview_tasks(app)
-        app.state.preview_status = {
-            "status": "loading",
-            "source": "dataset",
-            "message": "loading dataset",
-        }
+        app.state.preview_status = {"status": "loading", "source": source, "message": message}
         app.state.preview_pause_event = asyncio.Event()
         app.state.preview_pause_event.set()
         app.state.preview_task = asyncio.create_task(
-            _run_dataset_preview(
-                manager, app.state.preview_status, payload, app.state.preview_pause_event
-            )
+            run(manager, app.state.preview_status, payload, app.state.preview_pause_event)
         )
         return app.state.preview_status
+
+    @app.post("/api/preview/dataset")
+    async def preview_dataset(request: Request):
+        payload = await request.json()
+        return await start_playback(payload, "dataset", "loading dataset", _run_dataset_preview)
 
     async def _request_json(request: Request) -> dict:
         try:
@@ -1097,20 +1029,7 @@ def create_app(demo: bool = False, max_fps: int = 30):
             return JSONResponse(
                 status_code=400, content={"status": "error", "message": "name is required"}
             )
-        await _stop_preview_tasks(app)
-        app.state.preview_status = {
-            "status": "loading",
-            "source": "replay",
-            "message": "loading recording",
-        }
-        app.state.preview_pause_event = asyncio.Event()
-        app.state.preview_pause_event.set()
-        app.state.preview_task = asyncio.create_task(
-            _run_recording_replay(
-                manager, app.state.preview_status, payload, app.state.preview_pause_event
-            )
-        )
-        return app.state.preview_status
+        return await start_playback(payload, "replay", "loading recording", _run_recording_replay)
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket):

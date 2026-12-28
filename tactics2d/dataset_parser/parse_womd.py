@@ -21,6 +21,7 @@ from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
 from .boundary_references import resolve_boundary_ids
+from .participant_spec import ParticipantSpec, is_measured_dimension
 from .trajectory_parse_result import TrajectoryParseResult
 from .womd_proto import scenario_pb
 
@@ -223,9 +224,13 @@ class WOMDParser:
         # Unknown IDs fall back to the first record.
         return self._scenario_at(file_path, index, 0)
 
-    _TYPE_MAPPING = {0: "unknown", 1: "vehicle", 2: "pedestrian", 3: "cyclist", 4: "other"}
-
-    _CLASS_MAPPING = {0: Other, 1: Vehicle, 2: Pedestrian, 3: Cyclist, 4: Other}
+    _PARTICIPANT_SPECS = {
+        0: ParticipantSpec(Other, "unknown"),
+        1: ParticipantSpec(Vehicle, "vehicle"),
+        2: ParticipantSpec(Pedestrian, "pedestrian"),
+        3: ParticipantSpec(Cyclist, "cyclist"),
+        4: ParticipantSpec(Other, "other"),
+    }
 
     _ROADLINE_TYPE_MAPPING = {
         0: ["virtual", None, None],
@@ -403,10 +408,10 @@ class WOMDParser:
         }
         for track in scenario.tracks:
             parsed_states = []
-            width = 0
-            length = 0
-            height = 0
-            cnt = 0
+            spec = self._PARTICIPANT_SPECS[track.object_type]
+            skip_missing = spec.uses_size_template
+            length = width = height = 0.0
+            n_length = n_width = n_height = 0
             for i, state_ in enumerate(track.states):
                 if not state_.valid:
                     continue
@@ -421,12 +426,18 @@ class WOMDParser:
                     )
                 )
 
-                width += state_.width
-                length += state_.length
-                height += state_.height
-                cnt += 1
+                # Each axis can be missing independently on an otherwise valid observation.
+                if not skip_missing or is_measured_dimension(state_.length):
+                    length += state_.length
+                    n_length += 1
+                if not skip_missing or is_measured_dimension(state_.width):
+                    width += state_.width
+                    n_width += 1
+                if not skip_missing or is_measured_dimension(state_.height):
+                    height += state_.height
+                    n_height += 1
 
-            if cnt == 0:
+            if not parsed_states:
                 continue
 
             if fill_invalid_gaps:
@@ -440,13 +451,11 @@ class WOMDParser:
                 time_stamps.add(state.frame)
                 trajectory.add_state(state)
 
-            participant = self._CLASS_MAPPING[track.object_type](
-                id_=track.id,
-                type_=self._TYPE_MAPPING[track.object_type],
-                trajectory=trajectory,
-                length=length / cnt,
-                width=width / cnt,
-                height=height / cnt,
+            participant = spec.build(
+                trajectory,
+                length=length / n_length if n_length else None,
+                width=width / n_width if n_width else None,
+                height=height / n_height if n_height else None,
             )
             participant.object_of_interest = track.id in object_of_interest
             participant.tracks_to_predict = track.id in tracks_to_predict

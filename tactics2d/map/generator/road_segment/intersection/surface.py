@@ -7,9 +7,9 @@ from collections import defaultdict
 from itertools import product
 
 import numpy as np
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString
 
-from tactics2d.geometry import spatial
+from tactics2d.geometry import polyline, spatial
 from tactics2d.interpolator import Bezier
 from tactics2d.map import DraftMap
 from tactics2d.map.element import Area, Junction
@@ -22,6 +22,8 @@ from ..elements import (
 )
 from ..interface import build_region_interfaces
 from ..junction_layout import reverse_arm_section
+from ..lane_geometry import lane_polygons
+from .connector_validation import MAX_OUTSIDE_AREA_M2, MIN_CURVATURE_SPACING_M, curvature_limit
 from .construction_cache import construction_cache
 
 
@@ -77,21 +79,19 @@ def guided_movement_geometries(incoming, outgoing, groups, *, pavement, model, r
                 for side in range(3)
             )
             line = LineString(center)
-            polygon = Polygon(np.vstack((left, right[::-1])))
+            polygon = lane_polygons(left, right)
             if (
                 not line.is_simple
                 or not polygon.is_valid
                 or not polygon.buffer(1e-6).covers(line)
-                or polygon.difference(movement_pavement(pavement)).area > 0.01
+                or polygon.difference(movement_pavement(pavement)).area > MAX_OUTSIDE_AREA_M2
             ):
                 raise ValueError("guided connector violates lane geometry")
-            steps = np.diff(center, axis=0)
-            lengths = np.linalg.norm(steps, axis=1)
-            headings = np.unwrap(np.arctan2(steps[:, 1], steps[:, 0]))
-            curvature = np.abs(np.diff(headings)) / np.maximum(
-                0.5 * (lengths[:-1] + lengths[1:]), 1e-6
+            lengths, turns = polyline.segment_lengths_and_turns(center)
+            curvature = np.abs(turns) / np.maximum(
+                0.5 * (lengths[:-1] + lengths[1:]), MIN_CURVATURE_SPACING_M
             )
-            if np.any(lengths <= 1e-9) or np.max(curvature, initial=0) > 1.05 / radius + 1e-3:
+            if np.any(lengths <= 1e-9) or np.max(curvature, initial=0) > curvature_limit(radius):
                 raise ValueError("guided connector exceeds curvature limit at a join")
             result[slot[0], slot[-1]] = center, left, right
     return result
