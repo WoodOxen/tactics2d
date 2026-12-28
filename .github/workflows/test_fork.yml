@@ -1,0 +1,103 @@
+name: Test reviewed fork
+# The read-only pull_request check matches this label event, including its original head.
+run-name: 'Fork #${{ github.event.number }} ${{ github.event.pull_request.head.sha }} ${{ github.event.pull_request.updated_at }} ${{ github.event.label.name }}'
+
+on:
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  test-reviewed-fork:
+    if: >-
+      github.event.label.name == 'safe to test' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    concurrency:
+      group: reviewed-fork-${{ github.event.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Require a fresh maintainer label on the current fork commit
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with: &review
+          script: |
+            const { label, sender, pull_request: pr } = context.payload;
+            if (label?.name !== 'safe to test' || process.env.GITHUB_RUN_ATTEMPT !== '1') {
+              return core.setFailed('Apply the safe to test label again after review.');
+            }
+            if (!pr?.head?.repo?.fork || !pr.head.sha) {
+              return core.setFailed('A fork and a reviewed commit are required.');
+            }
+            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+              ...context.repo, username: sender.login,
+            });
+            if (!['admin', 'maintain', 'write'].includes(data.permission)) {
+              return core.setFailed('The labeler must have write access.');
+            }
+            const { data: current } = await github.rest.pulls.get({
+              ...context.repo, pull_number: pr.number,
+            });
+            if (current.state !== 'open' || current.head.repo?.id !== pr.head.repo.id ||
+                current.head.sha !== pr.head.sha ||
+                !current.labels.some(item => item.name === label.name)) {
+              return core.setFailed('The reviewed fork, commit or label is no longer current.');
+            }
+
+      # Only the trusted default branch supplies build instructions and dependencies.
+      - name: Check out the test harness
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            requirements.txt
+            pyproject.toml
+          sparse-checkout-cone-mode: false
+
+      - name: Prepare the CPU test environment before fetching private data
+        run: docker build -f .github/scripts/fork_tests.Dockerfile -t fork-tests .
+
+      - name: Download the reviewed source as an opaque archive
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://codeload.github.com/$HEAD_REPO/tar.gz/$HEAD_SHA" \
+            --output "$RUNNER_TEMP/source.tar.gz"
+
+      - name: Check that the review still applies before fetching samples
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with: *review
+
+      - name: Fetch private samples
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: WoodOxen/trajectory_data_analysis
+          token: ${{ secrets.TRAJ_DATA_SCP }}
+          persist-credentials: false
+          path: private-samples
+          sparse-checkout: |
+            map
+            trajectory_sample
+
+      - name: Package only the test fixtures
+        run: |
+          git -C private-samples archive -o "$RUNNER_TEMP/samples.tar" HEAD -- map trajectory_sample
+          chmod 0444 "$RUNNER_TEMP/source.tar.gz" "$RUNNER_TEMP/samples.tar"
+
+      - name: Recheck authorization after downloading the samples
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with: *review
+
+      - name: Run the suite offline without exporting logs, artifacts or coverage
+        run: |
+          docker run --rm --network none --log-driver none --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 512 --memory 8g --user 1000:1000 \
+            --mount "type=bind,src=$RUNNER_TEMP/source.tar.gz,dst=/source.tar.gz,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/samples.tar,dst=/samples.tar,readonly" \
+            fork-tests >/dev/null 2>&1 || exit 1

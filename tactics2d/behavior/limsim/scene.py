@@ -9,8 +9,10 @@ import numpy as np
 
 from tactics2d.geometry import spatial
 from tactics2d.map.element import Map
+from tactics2d.map.query import SemanticMapQuery
 from tactics2d.participant.trajectory import State
 
+from ..lane_access import initial_lane_candidates, routing_participant
 from .config import LimSimConfig
 from .decision_state import AgentDecisionState
 
@@ -45,6 +47,10 @@ class SceneBuilder:
 
         selected_ids = list(participants.keys()) if agent_ids is None else list(agent_ids)
         states = {}
+        query = (
+            SemanticMapQuery(map_) if self.config.respect_lane_access and map_ is not None else None
+        )
+        allowed = {}
         for agent_id in selected_ids:
             participant = participants.get(agent_id)
             if participant is None or not participant.trajectory.has_state(frame):
@@ -52,14 +58,26 @@ class SceneBuilder:
 
             raw_state = participant.get_state(frame)
             preferred = route_map.get(agent_id, ()) if route_map else ()
-            lane_id = self._match_lane(map_, raw_state, preferred)
+            user = routing_participant(participant) if query is not None else None
+            candidates = None
+            if user is not None:
+                if user not in allowed:
+                    allowed[user] = query.passable_lane_ids(user)
+                candidates = initial_lane_candidates(map_, raw_state.location, allowed[user])
+            lane_id = self._match_lane(map_, raw_state, preferred, candidates)
+            if user is not None and lane_id is None:
+                # A blocked vehicle must hold its position. Leave off-map vehicles
+                # unmatched so that the existing replay policy still applies.
+                if self._match_lane(map_, raw_state, preferred) is None:
+                    user = None
             route_progress, lateral_offset = self._project_on_lane(
                 map_, lane_id, raw_state.location
             )
-            if route_map and agent_id in route_map:
-                route_lane_ids = route_map[agent_id]
-            else:
-                route_lane_ids = tuple([lane_id]) if lane_id is not None else tuple()
+            route_lane_ids = preferred or ((lane_id,) if lane_id is not None else ())
+            if user is not None:
+                if lane_id in route_lane_ids:
+                    route_lane_ids = route_lane_ids[route_lane_ids.index(lane_id) :]
+                route_lane_ids = tuple(query.get_passable_route(lane_id, route_lane_ids, user))
             states[agent_id] = AgentDecisionState(
                 agent_id=agent_id,
                 x=raw_state.x,
@@ -72,11 +90,16 @@ class SceneBuilder:
                 route_progress=route_progress,
                 length=participant.length or self.config.default_vehicle_length,
                 width=participant.width or self.config.default_vehicle_width,
+                routing_participant=user,
             )
         return states
 
     def _match_lane(
-        self, map_: Optional[Map], state: State, route_lane_ids: Iterable[str] = ()
+        self,
+        map_: Optional[Map],
+        state: State,
+        route_lane_ids: Iterable[str] = (),
+        candidate_lane_ids=None,
     ) -> Optional[str]:
         if map_ is None:
             return None
@@ -88,6 +111,7 @@ class SceneBuilder:
             heading_weight=self.config.lane_heading_match_weight,
             preferred_lane_ids=route_lane_ids,
             off_route_penalty=_OFF_ROUTE_PENALTY,
+            candidate_lane_ids=candidate_lane_ids,
         )
 
     def _project_on_lane(

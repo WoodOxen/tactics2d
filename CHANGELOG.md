@@ -14,8 +14,12 @@
 - Include coverage and sample sizes in scenario manifests and benchmark bounded exports.
 - Inspect standalone scenarios offline with frame playback, per-actor timelines and
   separate measures of original observations, interpolation and gaps.
+- Compute left normals for equally sampled polylines with `polyline.left_normals_batch()`.
 - Build standalone traffic scenarios with typed participant IDs, disjoint time windows,
   local maps and annotations. Export to `.tactics` or `.pt` and audit manifests across batches.
+- Extract local maps with `Map.extract()` and sample a single trajectory with `Trajectory.resample()`.
+- Use a saved scenario for behavior prediction, closed-loop rollout, recorded traffic replay
+  or ego vehicle tracking in `ScenarioEnv`.
 
 - Infer missing Lanelet2 connections and neighbors from geometry with `Map.build_lane_topology()`.
 - Parse directed SUMO and OpenDRIVE lane links, turns, markings and access rules.
@@ -24,8 +28,59 @@
   Existing centerline tags are still read at construction and when loading older maps.
 - Set an optional sample count in `ParamPoly3.get_curve()` to match OpenDRIVE road stations.
 - Report the rollout time window, completed simulation steps and termination reason across behavior models.
+- Let InterSim and LimSim respect vehicle lane access during matching, path selection, and prediction with `respect_lane_access=True`.
+- Add `DraftMap.copy()` to edit elements and named interfaces in isolation.
+
+- Expose `pin_lane_centerline` for adjusting lane ends while preserving shared boundaries.
+
+- Expose construction of a lane and its two virtual boundary roadlines with consecutive IDs.
+
+- Expose direct and reversed polyline endpoint pairing distances for orientation and validation.
+
+- Expose signed interior-vertex curvatures with segment lengths for road offsets and clearance constraints.
+
+- Expose `road_cross_section` for measuring road interfaces against a shared pavement.
+
+- Expose `fit_road_approach` to fit a named interface directly to its road-side endpoint.
+
+- Add `iter_approach_segments` to sample several clipped tails at one projected interface.
+
+- Expose `remove_repeated_vertices` for the metre-scale point filtering used on road and connector curves.
+
+- Expose `build_region_interfaces` for region junctions with directional arm sections.
+
+- Expose selected pre-smoothing controls for whole-road boundary repairs and travel-oriented lane geometry for direct or guided intersection movements.
+
+- Add `Intersection.classified_movements` and synchronized reference station trials with reuse of failed layouts.
+- Expose `road_station` for cached approach cuts and `iter_connector_templates` for circular fillet and Bezier candidates.
+- Plan checked lane pieces with `plan_region_movements`, fit routes through intermediate sections with
+  `guided_movement_geometries` and transfer the pieces to a shared draft with `assemble_lane_paths`.
+
+- Map connection inspection can check directed centerline gaps before measuring boundaries.
+
+- Add `SurfaceIndex` for local buffered polygon coverage and `project_route_progress` for bounded arc-length projection without jumping across route loops.
+
+- Allow a positive `half_window_m` in `sample_interface_frame`, preserving the default 0.125 m tangent window.
+
+- Add bounded road-transition phase search and lane attachment to named interfaces.
+- Add `DraftMap` for composing generated roads through named lane interfaces before committing them to a `Map`.
+- Add map-level lane geometry and connection inspection reports.
+- Add vectorized single and batch Bezier evaluation with matching native and NumPy implementations.
+- Add physical lane-slot, boundary, approach-fitting, and lane-trimming operations for `DraftMap` interfaces.
+- Add shared polyline normals and pointwise offsets for road-boundary generation.
 
 ### Changed
+
+- Migrate the eight spatial planners to `SearchResult` and a single `SearchEvent` callback.
+  Read `result.path`, `result.total_cost` and `result.structure` in place of planner-specific
+  return tuples. Preserve planner-specific physical inputs and the Router and MCTS interfaces.
+- Return unpackable `TrajectoryParseResult(participants, time_range)` objects from all nine
+  trajectory parsers. Use `time_range` in place of DriveInsightD's `stamp_range`. Empty selections
+  have bounds `(inf, -inf)`. Batch trajectory assembly in AV2, CitySim, INTERACTION and LevelX.
+- Share graph traversal and tree expansion, vectorize grid and routing graph construction,
+  index lane endpoints with a KD-tree and batch geometry within each intersection trial.
+- Use DLP source tokens for participant and trajectory IDs and retain static obstacle lifetimes.
+  NGSIM time filters and returned intervals now use milliseconds, matching state timestamps.
 
 - Batch spatial updates with `Map.batch_load()` and reuse geometry during OSM, OpenDRIVE,
   SUMO, GIS and Argoverse 2 imports.
@@ -38,14 +93,54 @@
 - Batch BITS raster line sampling and prepare inputs one inference micro-batch at a time.
 - Unified the BITS, InterSim, LimSim, and SMART rollout APIs, streamlined their model-specific data preparation, and updated the behavior tutorials to share common helpers.
 - Improved behavior-model fidelity and rollout efficiency while keeping CPU smoke coverage for checkpoint-backed integrations.
+- Use physical left-to-right intersection slots for both ends of a turn.
+  Explicit lane-use indices keep their physical meaning under left-hand traffic.
+- Release through slots on approaches with at least three lanes when the
+  corresponding turn is absent.
+- Preserve interior bends when pinning retained-road repair endpoints, instead of overwriting simplified bend vertices; keep existing curvature and displacement limits.
+- Check retained-road repair curvature over the complete local candidate, independent of the discarded prefix length.
+- Reuse approach strips and end sections across related shared-surface layouts. Reuse a failed single-connector search when its inputs match and pavement changes are disjoint from all its previous surface queries.
+- Retain all polygonal area when corner surfaces contain zero-area boolean remnants, and clamp retained-road endpoint roundoff within 1e-8 m while rejecting true overflow.
+- Reject connector pavement overflow early only when an exact disjoint-area witness exceeds the existing tolerance; retain full overlay for ambiguous cases and optimization scores.
+- Reuse connector geometry within junction layout searches, prioritize failed movements without changing lane IDs, and warm-start continuous connector searches with full surface revalidation.
+- Use SciPy for B-spline and cubic spline interpolation; remove their unused native implementations.
+- Standardize curve evaluators on a keyword-only total sample count with included endpoints.
+- Standardize vehicle-path planners on `get_all_paths()` and path `sample()` methods; remove the former singular and curve-line method names.
+- Pass contiguous NumPy arrays through the native Bezier binding and batch connector simplicity checks with Shapely.
+
+- Make road, transition, fork/merge, ramp, intersection, and roundabout generators return `DraftMap` from explicit point-and-heading inputs.
+- Consolidate `LaneAdapter` and `JunctionApproach` into the `RoadTransition` generator for endpoint and reference-guided transitions; remove the unused `build_between()` forwarding API.
+- Configure transition direction only on `RoadTransition`; remove unused per-build direction and centerline-marking overrides.
+- Replace the duplicate one-way and two-way generators with one `Road` API; a zero backward-lane count selects one-way construction.
+- Organize intersection, roundabout, ramp, and branch generation by construction stage; share arm placement and station search across junction generators, and keep sampled-polyline operations in `geometry` and curve evaluation in `interpolator`.
+- Replace the former road-port result model with named `DraftMap` interfaces throughout the generators.
+- Align generator operation names around `build`, `plan`, `search`, `sample`, `classify`, and `validate`; update callers without retaining the former aliases.
+- Infer roundabout lane count from its arms and let `DraftMap.include()` own ID namespacing; remove overwritten lane-count, radius, and ID-offset arguments from generator APIs.
+- Separate lane construction from local candidate selection and final map validation; generate taper, hourglass, and centerline alternatives before returning a `DraftMap`.
 
 ### Fixed
 
-- Keep valid lane changes between clipped SUMO curves and retain traffic rules
-  that reference locally selected road markings.
 - Reject stale target annotations, frame rates and quality filters on scenario reads and ZIP
   exports. Cancel queued work after a batch failure.
-
+- Report unsuccessful RRT and RRT* searches with an empty main path and retain their explored
+  branch in `partial_path`. Preserve fractional XY coordinates when converting grid paths.
+- Use the planned arc lengths for road transition headings to avoid invalid projections on
+  repeated reference vertices.
+- Keep static obstacles visible throughout their declared lifetime in DLP previews and scenario
+  replay. Preserve requested agent IDs across batch predictions.
+- Refresh spatial queries after editing a centerline-only lane. Avoid attaching incomplete
+  Lanelet2 rules to unrelated roads during clipping.
+- Preserve exact NGSIM time and ID filters. Reject fractional vehicle IDs instead of truncating them.
+- Preserve lane access, stop positions, OSM restrictions, centerlines and local topology during
+  extraction. Report unresolved OpenDRIVE connections and missing source boundary references.
+- Keep sparse trajectory timing, fixed role iterators and fractional sampling periods consistent
+  across windows. Read large manifests and render polygon holes in previews.
+- Treat missing nuPlan speed limits as unknown and reject unsupported floating-point values
+  consistently in both sample formats.
+- Keep INTERACTION pedestrian IDs reproducible for repeated reads and handle empty LevelX
+  selections. Render string and integer participant IDs together in the bird's-eye camera.
+- Preserve participant type labels passed to constructors and keep the generic
+  `other` camera marker when no specific label is available.
 - Preserve scenario map bounds on reload and remove SUMO turns when a local map
   loses any required internal lane or directed connection.
 - Restore cyclist footprints and pedestrian radii from saved scenario dimensions.
@@ -71,7 +166,29 @@
 - Preserve predicted headings and caller trajectories during BITS and LimSim replay. Report missing controlled predictions instead of extrapolating them.
 - Include recorded background vehicles in LimSim planning without interpolating across long gaps. Ignore conflicts between background vehicles when scoring candidate plans.
 - Render the executed InterSim ego path in the behavior tutorial, including when no other vehicle is relevant.
-- Rejected degenerate B-spline knot domains before interpolation.
+- Preserve the declared participant type during initialization so buses and emergency vehicles keep their access class.
+- Report buried corner interfaces as recoverable exposure failures with geometry replay inputs.
+
+- Preserve travel direction and lane slots across intermediate intersection guides; use guided recovery after a direct connector fails.
+
+- Require one slot per guide section plus both endpoints. Check each predecessor and successor
+  for centerline gaps over 1 mm on either axis before applying ID prefixes or connecting lanes.
+
+- Apply the final lane-containment tolerance during interface clipping so centerlines are reconstructed before an invalid approach can reach map validation.
+
+- Apply intersection arm lane-use declarations when planning movement lane pairs.
+- Preserve physical interface cross-sections for lane slots without connector movements and reselect centerlines after interface clipping changes lane boundaries.
+- Allow BEV camera rendering of documented string map-element IDs without integer coercion.
+- Construct forward hairpin intersection movements with bundle-width-aware reference radii while retaining pavement, curvature, and lane-surface validation.
+- Scale close-endpoint hairpin search envelopes by turn radius instead of rejecting them with a chord-only compactness bound.
+- Split hairpin direction changes from outgoing splits and incoming merges so offset bundle lanes retain the required radius.
+- Refit junction approaches whose full-width inside boundary would fold around a sub-width reference radius.
+
+- Allow intersection geometry to consume an explicit movement plan, preserving authorized turns and lane pairs when socket headings change without weakening connector validation.
+
+- Add a tangent-fillet candidate for otherwise infeasible polynomial junction connectors, retaining curvature, pavement containment, and lane-validity checks.
+- Validate transition lane boundaries before returning them; refit the reference when an inside offset folds while preserving endpoint cross-sections.
+- Preserve explicit curved-road port positions during acute-angle intersection planning; an unchanged socket radius must not move a fixed interface onto a different radial ray.
 
 ## [0.1.9] - 2026-09-24
 

@@ -58,7 +58,6 @@ class ParticipantBase(ABC):
             verify (bool): Whether to verify the trajectory to bind or the state to add. Defaults to False.
         """
         setattr(self, "id_", id_)
-        setattr(self, "type_", type_)
 
         if "color" not in kwargs or kwargs["color"] is None:
             self.color = self._default_color
@@ -68,6 +67,7 @@ class ParticipantBase(ABC):
         for key in self.__annotations__.keys():
             setattr(self, key, kwargs.get(key, None))
 
+        self.type_ = type_
         self.verify = False if self.verify is None else self.verify
         self.physics_model = None
 

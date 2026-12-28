@@ -10,9 +10,10 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
+from tactics2d.participant.trajectory.sampling import integer as _integer
+
 from .builder import validate_manifests
 from .catalog import ScenarioCatalog
-from .sampling import _integer
 from .scenario import Scenario
 
 

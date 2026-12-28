@@ -32,6 +32,15 @@ class AgentDecisionState:
     width: float = 1.9
     action: LimSimAction = LimSimAction.KS
     is_background: bool = False
+    routing_participant: str | None = None
+
+    def with_lane_access(self, enabled: bool) -> "AgentDecisionState":
+        """Apply the planner setting, treating untyped vehicle states as cars."""
+
+        participant = (self.routing_participant or "car") if enabled else None
+        if participant == self.routing_participant:
+            return self
+        return replace(self, routing_participant=participant)
 
     @property
     def location(self) -> Tuple[float, float]:

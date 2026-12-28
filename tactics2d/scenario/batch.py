@@ -7,7 +7,7 @@ from collections import deque
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import contextmanager
 
-from .sampling import _integer
+from tactics2d.participant.trajectory.sampling import integer as _integer
 
 _worker_function = None
 

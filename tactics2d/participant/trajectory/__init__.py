@@ -4,7 +4,8 @@
 """Trajectory module."""
 
 
+from .sampling import frame_grid
 from .state import State
 from .trajectory import Trajectory
 
-__all__ = ["State", "Trajectory"]
+__all__ = ["State", "Trajectory", "frame_grid"]

@@ -1,8 +1,9 @@
 # Copyright (C) 2025, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Reeds shepp implementation."""
+"""Reeds-Shepp implementation."""
 
+from __future__ import annotations
 
 import numpy as np
 
@@ -18,7 +19,12 @@ class ReedsSheppPath:
     """
 
     def __init__(
-        self, segments: tuple, matrix: np.array, actions: str, curve_type: str, radius: float
+        self,
+        segments: tuple[float, float, float],
+        matrix: np.ndarray,
+        actions: str,
+        curve_type: str,
+        radius: float,
     ):
         """Initialize the Reeds-Shepp path.
 
@@ -42,24 +48,18 @@ class ReedsSheppPath:
 
         self.signs = np.sign(np.sum(matrix, axis=0))
 
-        self.length = np.abs(self.segments).sum() * radius
+        self.radius = float(radius)
+        self.length = np.abs(self.segments).sum() * self.radius
 
-    def get_curve_line(
-        self, start_point: np.ndarray, start_heading: float, radius: float, step_size: float = 0.01
-    ):
-        """This function returns the curve and yaw of the Reeds-Shepp path.
+    def sample(
+        self, start_point: np.ndarray, start_heading: float, *, step_size: float = 0.1
+    ) -> None:
+        """Sample this path in place and populate ``curve`` and ``yaw``.
 
         Args:
             start_point (np.ndarray): The start point of the curve. The shape is (2,).
-            start_heading (float): The start heading of the curve.
-            radius (float): The radius of the vehicle.
-            step_size (float, optional): The step size of the curve. Defaults to 0.01.
-
-        Returns:
-            arc_curve (np.ndarray): The curve of the Reeds-Shepp path. The shape is (n, 2).
-            yaw (np.ndarray): The yaw of the Reeds-Shepp path. The shape is (n,).
-            end_point (np.ndarray): The end point of the curve. The shape is (2,).
-            end_heading (float): The end heading of the curve.
+            start_heading (float): The start heading of the curve in radians.
+            step_size (float, optional): The maximum sampling step in meters. Defaults to 0.1.
         """
 
         def get_arc(point, heading, radius, radian, forward, action):
@@ -126,11 +126,16 @@ class ReedsSheppPath:
         for i, action in enumerate(self.actions):
             if action == "S":
                 curve, yaw, next_point, next_heading = get_straight_line(
-                    next_point, next_heading, radius, self.segments[i], self.signs[i]
+                    next_point, next_heading, self.radius, self.segments[i], self.signs[i]
                 )
             else:
                 curve, yaw, next_point, next_heading = get_arc(
-                    next_point, next_heading, radius, abs(self.segments[i]), self.signs[i], action
+                    next_point,
+                    next_heading,
+                    self.radius,
+                    abs(self.segments[i]),
+                    self.signs[i],
+                    action,
                 )
 
             curves.append(curve)
@@ -198,7 +203,7 @@ class ReedsShepp:
         y_ = x * np.sin(phi) - y * np.cos(phi)
         return (x_, y_, phi)
 
-    def _set_path(self, segments, matrix, actions, curve_type) -> ReedsSheppPath:
+    def _set_path(self, segments, matrix, actions, curve_type) -> ReedsSheppPath | None:
         if segments is None:
             return None
 
@@ -493,23 +498,23 @@ class ReedsShepp:
 
         return paths
 
-    def get_all_path(
+    def get_all_paths(
         self,
         start_point: np.ndarray,
         start_heading: float,
         end_point: np.ndarray,
         end_heading: float,
-    ) -> list:
-        """Get all the Reeds-Shepp paths connecting two points.
+    ) -> list[ReedsSheppPath | None]:
+        """Return all candidate Reeds-Shepp paths connecting two poses.
 
         Args:
             start_point (np.ndarray): The start point of the curve. The shape is (2,).
-            start_heading (float): The start heading of the curve.
+            start_heading (float): The start heading of the curve in radians.
             end_point (np.ndarray): The end point of the curve. The shape is (2,).
-            end_heading (float): The end heading of the curve.
+            end_heading (float): The end heading of the curve in radians.
 
         Returns:
-            paths (list): A list of Reeds-Shepp paths.
+            paths (list): Candidate paths, with ``None`` for infeasible curve types.
         """
         dx = (end_point[0] - start_point[0]) / self.radius
         dy = (end_point[1] - start_point[1]) / self.radius
@@ -533,19 +538,19 @@ class ReedsShepp:
         start_heading: float,
         end_point: np.ndarray,
         end_heading: float,
-    ) -> ReedsSheppPath:
-        """Get the shortest Reeds-Shepp path connecting two points.
+    ) -> ReedsSheppPath | None:
+        """Return the shortest unsampled Reeds-Shepp path connecting two poses.
 
         Args:
             start_point (np.ndarray): The start point of the curve. The shape is (2,).
-            start_heading (float): The start heading of the curve.
+            start_heading (float): The start heading of the curve in radians.
             end_point (np.ndarray): The end point of the curve. The shape is (2,).
-            end_heading (float): The end heading of the curve.
+            end_heading (float): The end heading of the curve in radians.
 
         Returns:
-            shortest_path (ReedsSheppPath): The shortest Reeds-Shepp path connecting two points.
+            shortest_path (ReedsSheppPath | None): The shortest path, or ``None`` if no path exists.
         """
-        candidate_paths = self.get_all_path(start_point, start_heading, end_point, end_heading)
+        candidate_paths = self.get_all_paths(start_point, start_heading, end_point, end_heading)
 
         shortest_path = None
         shortest_length = np.inf
@@ -564,22 +569,23 @@ class ReedsShepp:
         start_heading: float,
         end_point: np.ndarray,
         end_heading: float,
-        step_size: float = 0.01,
-    ) -> ReedsSheppPath:
-        """Get the shortest Reeds-Shepp curve connecting two points.
+        *,
+        step_size: float = 0.1,
+    ) -> ReedsSheppPath | None:
+        """Return the shortest Reeds-Shepp path after sampling it in place.
 
         Args:
             start_point (np.ndarray): The start point of the curve. The shape is (2,).
-            start_heading (float): The start heading of the curve.
+            start_heading (float): The start heading of the curve in radians.
             end_point (np.ndarray): The end point of the curve. The shape is (2,).
-            end_heading (float): The end heading of the curve.
-            step_size (float, optional): Sampling step in metres. Defaults to 0.01.
+            end_heading (float): The end heading of the curve in radians.
+            step_size (float, optional): The maximum sampling step in meters. Defaults to 0.1.
 
         Returns:
-            shortest_path (ReedsSheppPath): The shortest Reeds-Shepp curve connecting two points.
+            shortest_path (ReedsSheppPath | None): The sampled shortest path, or ``None`` if no path exists.
         """
         shortest_path = self.get_path(start_point, start_heading, end_point, end_heading)
         if shortest_path is not None:
-            shortest_path.get_curve_line(start_point, start_heading, self.radius, step_size)
+            shortest_path.sample(start_point, start_heading, step_size=step_size)
 
         return shortest_path

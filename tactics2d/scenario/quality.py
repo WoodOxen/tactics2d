@@ -5,7 +5,7 @@
 
 from dataclasses import dataclass
 
-from .map_extraction import _shape
+from tactics2d.map.extraction.clipping import lane_shape as _shape
 
 
 @dataclass(frozen=True)

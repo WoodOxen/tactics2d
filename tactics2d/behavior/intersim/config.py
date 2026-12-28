@@ -43,6 +43,8 @@ class InterSimConfig:
     scenario_steps: int = 91
     # "directed" brakes the later reactor only; "yield_all" brakes both sides.
     relation_mode: str = "directed"
+    # Match and follow lanes open to each vehicle, stopping before a blocked exit.
+    respect_lane_access: bool = False
 
     @property
     def step_ms(self) -> int:

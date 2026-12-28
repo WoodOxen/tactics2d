@@ -5,6 +5,7 @@
 
 
 from .scenario_manager import ScenarioManager
+from .scenario_replay import ScenarioReplay
 from .status import ScenarioStatus, TrafficStatus
 
-__all__ = ["ScenarioManager", "ScenarioStatus", "TrafficStatus"]
+__all__ = ["ScenarioManager", "ScenarioReplay", "ScenarioStatus", "TrafficStatus"]

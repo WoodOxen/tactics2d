@@ -165,13 +165,24 @@ class SemanticMapQuery:
         if lane.subtype is None:
             return True
         if lane.subtype == "lane_connector":
-            # Untagged connectors inherit access from their mapped approach and exit.
-            return all(
-                self.can_pass(other, participant)
-                for other in lane.predecessors | lane.successors
-                if other in self.map.lanes and self.map.lanes[other].subtype != "lane_connector"
-            )
+            return self._inherits_access(lane, participant)
         return lane.subtype.lower() in _LANE_ACCESS[participant]
+
+    def _inherits_access(self, lane, participant):
+        return all(
+            self.can_pass(other, participant)
+            for other in lane.predecessors | lane.successors
+            if other in self.map.lanes and self.map.lanes[other].subtype != "lane_connector"
+        )
+
+    def inherited_participants(self, lane_id: str | int) -> list[str]:
+        """Return the routing classes allowed by a connector's approaches and exits.
+
+        This is the fallback access policy. Explicit rules on the connector itself
+        still take precedence when checking a participant with `can_pass`.
+        """
+        lane = self.map.lanes[lane_id]
+        return [name for name in _LANE_ACCESS if self._inherits_access(lane, name)]
 
     def passable_lane_ids(self, participant: str | None = None) -> set[str | int]:
         """Return lane IDs eligible for matching or routing on the current map."""

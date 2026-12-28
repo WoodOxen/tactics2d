@@ -56,7 +56,7 @@ def get_marking_spec(token: str | None):
     return MARKING_SPECS.get(token, MARKING_SPECS["solid"])
 
 
-def roadline_render_kwargs(
+def get_roadline_render_kwargs(
     token: str | None, custom_tags: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """Return RoadLine constructor kwargs for a semantic marking token.
@@ -101,7 +101,7 @@ def roadline_render_kwargs(
     return {"type_": type_, "subtype": subtype, "color": color, "custom_tags": tags}
 
 
-def roadline_lane_change(token: str | None) -> tuple[bool, bool]:
+def get_lane_change_permissions(token: str | None) -> tuple[bool, bool]:
     """Return the lane-change permission tuple for a marking token.
 
     Args:
@@ -123,7 +123,7 @@ def is_crossable(token: str | None) -> bool:
     Returns:
         ``True`` if lane changes are permitted in both directions.
     """
-    return roadline_lane_change(token) == (True, True)
+    return get_lane_change_permissions(token) == (True, True)
 
 
 def is_solid(token: str | None) -> bool:
@@ -151,15 +151,15 @@ def is_dashed(token: str | None) -> bool:
     return "dashed" in pattern or pattern == "dotted"
 
 
-def two_way_centerline(
-    forward_lane_num: int,
-    backward_lane_num: int,
+def two_way_centerline_token(
+    forward_lane_count: int,
+    backward_lane_count: int,
     *,
     no_passing: bool | None = None,
     standard: str | None = None,
 ) -> str:
-    """Return the marking token for the centre line of a two-way road."""
-    total = forward_lane_num + backward_lane_num
+    """Return the centerline marking token for a two-way road."""
+    total = forward_lane_count + backward_lane_count
     t = _table(standard)
 
     if total >= 4:
@@ -172,7 +172,7 @@ def two_way_centerline(
     return t[key]
 
 
-def two_way_forward(
+def two_way_forward_token(
     lane_index: int,
     total_forward: int,
     side: Literal["left", "right"],
@@ -188,7 +188,7 @@ def two_way_forward(
     return t["tw_forward_interior"]
 
 
-def two_way_backward(
+def two_way_backward_token(
     lane_index: int,
     total_backward: int,
     side: Literal["left", "right"],
@@ -204,7 +204,7 @@ def two_way_backward(
     return t["tw_backward_interior"]
 
 
-def ramp_mark(
+def ramp_marking_token(
     role: Literal[
         "aux_left",
         "aux_right",
@@ -223,14 +223,14 @@ def ramp_mark(
     return _table(standard)[f"ramp_{role}"]
 
 
-def intersection_mark(
+def intersection_marking_token(
     role: Literal["connection"] = "connection", *, standard: str | None = None
 ) -> str:
     """Return the marking token for an intersection connection lane boundary."""
     return _table(standard)[f"int_{role}"]
 
 
-def roundabout_mark(
+def roundabout_marking_token(
     role: Literal["ring_outer", "ring_inner", "ring_interior", "connection"],
     *,
     standard: str | None = None,
@@ -246,7 +246,7 @@ def one_way_boundary_token(boundary_index: int, boundary_num: int) -> str:
 
     Args:
         boundary_index: 0 = leftmost edge, ``boundary_num - 1`` = rightmost edge.
-        boundary_num: Total number of boundaries (``lane_num + 1``).
+        boundary_num: Total number of boundaries (``lane_count + 1``).
 
     Returns:
         Marking token string.

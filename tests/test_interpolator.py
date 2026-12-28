@@ -9,8 +9,6 @@ import time
 
 import numpy as np
 import pytest
-from scipy.interpolate import BSpline as SciBSpline
-from scipy.interpolate import CubicSpline as SciCubic
 from scipy.spatial.distance import directed_hausdorff
 from scipy.special import comb
 
@@ -22,8 +20,10 @@ from tactics2d.interpolator import (
     BSpline,
     CubicSpline,
     Dubins,
+    DubinsPath,
     ParamPoly3,
     ReedsShepp,
+    ReedsSheppPath,
     Spiral,
 )
 
@@ -31,7 +31,7 @@ from tactics2d.interpolator import (
 @pytest.mark.math
 def test_param_poly3_sampling_keeps_the_default_and_endpoints():
     args = (1.0, (2.0, 3.0), 0.0, 0, 1, 0, 0, 0, 0, 0, 0)
-    assert ParamPoly3.get_curve(*args).shape == (10, 2)
+    assert ParamPoly3.get_curve(*args).shape == (100, 2)
     samples = ParamPoly3.get_curve(*args, n_interpolation=3)
     np.testing.assert_allclose(samples, [[2, 3], [2.5, 3], [3, 3]])
     with pytest.raises(ValueError, match="at least 2"):
@@ -64,126 +64,119 @@ def compare_similarity(curve1: np.ndarray, curve2: np.ndarray, diff: float = 0.0
     return ratio_len_diff < diff and ratio_shape_diff < diff
 
 
-@pytest.mark.math
+@pytest.mark.parametrize("count", [2, 3, 17])
+def test_b_spline_sampling(count):
+    controls = np.array([[0.0, 1.0], [2.0, 5.0]])
+    original = controls.copy()
+    curve = BSpline.get_curve(controls, np.array([0.0, 0.0, 1.0, 1.0]), 1, n_interpolation=count)
+    t = np.linspace(0.0, 1.0, count)
+    np.testing.assert_allclose(curve, np.column_stack((2 * t, 1 + 4 * t)))
+    np.testing.assert_array_equal(controls, original)
+
+
+def test_b_spline_defaults():
+    controls = np.array([[0.0, 1.0], [2.0, 5.0]])
+    curve = BSpline.get_curve(controls)
+    assert curve.shape == (100, 2)
+    np.testing.assert_array_equal(curve[:50], np.tile(controls[0], (50, 1)))
+    np.testing.assert_array_equal(curve[50:], np.tile(controls[1], (50, 1)))
+
+
+def test_bezier_batch_matches_scalar_curves():
+    controls = np.array(
+        [[[0.0, 0.0], [1.0, 2.0], [3.0, 0.0]], [[1.0, -1.0], [2.0, 3.0], [4.0, 2.0]]]
+    )
+
+    batch = Bezier.get_curves(controls, n_interpolation=17)
+    scalar = np.stack([Bezier.get_curve(control, n_interpolation=17) for control in controls])
+
+    assert batch.shape == (2, 17, 2)
+    np.testing.assert_allclose(batch, scalar)
+
+
+def test_curve_evaluator_keyword_interfaces():
+    controls = np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]])
+
+    bezier = Bezier.get_curve(control_points=controls, n_interpolation=5, order=2)
+    b_spline = BSpline.get_curve(
+        control_points=controls,
+        knot_vectors=np.array([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        degree=2,
+        n_interpolation=5,
+    )
+    cubic = CubicSpline.get_curve(
+        control_points=controls,
+        first_derivatives=(0.0, 0.0),
+        n_interpolation=5,
+        boundary_type=CubicSpline.BoundaryType.Natural,
+    )
+    spiral = Spiral.get_curve(
+        length=2.0,
+        start_point=np.array([0.0, 0.0]),
+        heading=0.0,
+        start_curvature=0.0,
+        gamma=0.0,
+        n_interpolation=5,
+    )
+    param_poly3 = ParamPoly3.get_curve(
+        length=1.0,
+        start_point=(0.0, 0.0),
+        heading=0.0,
+        aU=0.0,
+        bU=1.0,
+        cU=0.0,
+        dU=0.0,
+        aV=0.0,
+        bV=0.0,
+        cV=0.0,
+        dV=0.0,
+        n_interpolation=5,
+    )
+
+    assert bezier.shape == (5, 2)
+    assert b_spline.shape == (5, 2)
+    assert cubic.shape == (5, 2)
+    assert spiral.shape == (5, 2)
+    assert param_poly3.shape == (5, 2)
+    np.testing.assert_array_equal(bezier[[0, -1]], controls[[0, -1]])
+    np.testing.assert_array_equal(b_spline[[0, -1]], controls[[0, -1]])
+    np.testing.assert_array_equal(cubic[[0, -1]], controls[[0, -1]])
+    np.testing.assert_array_equal(spiral[[0, -1]], np.array([[0.0, 0.0], [2.0, 0.0]]))
+    np.testing.assert_array_equal(param_poly3[[0, -1]], np.array([[0.0, 0.0], [1.0, 0.0]]))
+
+
+def test_curve_evaluators_require_two_samples():
+    controls = np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]])
+    calls = [
+        lambda: Bezier.get_curve(controls, order=2, n_interpolation=1),
+        lambda: BSpline.get_curve(
+            controls, np.array([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]), 2, n_interpolation=1
+        ),
+        lambda: CubicSpline.get_curve(controls, n_interpolation=1),
+        lambda: Spiral.get_curve(1.0, np.array([0.0, 0.0]), 0.0, 0.0, 0.0, n_interpolation=1),
+        lambda: ParamPoly3.get_curve(
+            1.0, (0.0, 0.0), 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, n_interpolation=1
+        ),
+    ]
+
+    for call in calls:
+        with pytest.raises(ValueError, match="n_interpolation must be at least 2"):
+            call()
+
+
 @pytest.mark.parametrize(
-    "degree, control_points, knots, n_interpolation",
+    "kwargs, message",
     [
-        (0, None, None, 100),
-        (1, None, None, 1000),
-        (
-            2,
-            np.array([[-1, 0], [-0.5, 0.5], [0.5, -0.5], [1, 0]]),
-            np.array([0, 0, 0, 1, 2, 2, 2]),
-            100,
-        ),
-        (
-            2,
-            np.array(
-                [[-1, 0], [-0.5, 0.5], [0.5, -0.5], [1, 0], [-1, 0], [-0.5, 0.5], [0.5, -0.5]]
-            ),
-            np.array(np.arange(0, 10)),
-            100,
-        ),
-        (2, np.random.uniform(-10, 10, (3, 3)), None, 100),
-        (2, np.random.uniform(-10, 10, (3, 2)), np.array(np.arange(0, 4)), 100),
-        (2, np.random.uniform(-10, 10, (3, 2)), np.array(np.arange(0, 10)), 100),
-        (3, None, None, 1000),
-        (4, None, None, 1000),
-        # Edge case test: single control point (minimal length)
-        (1, np.array([[0, 0]]), np.array([0, 0, 1, 1]), 10),
-        # Edge case test: all control points identical (zero-length curve)
-        (2, np.array([[0, 0], [0, 0], [0, 0], [0, 0]]), None, 50),
-        # Edge case test: degenerate knot domain
-        (2, np.array([[0, 0], [1, 1], [2, 0], [3, 1]]), np.zeros(7), 100),
-        # Edge case test: extreme curvature control points
-        (2, np.array([[0, 0], [0.1, 100], [0.2, -100], [0.3, 0]]), None, 100),
-        # Edge case test: minimal interpolation points
-        (2, np.array([[0, 0], [1, 0], [2, 1], [3, 0]]), None, 2),
-        # Edge case test: non-monotonic knot vector (should raise error)
-        (2, np.array([[0, 0], [1, 0], [2, 1]]), np.array([0, 2, 1, 3, 4, 5]), 100),
-        # Edge case test: invalid degree (should raise error)
-        (-1, np.array([[0, 0], [1, 0], [2, 1]]), None, 100),
+        ({"degree": -1}, "Degree must be non-negative"),
+        ({"n_interpolation": 1}, "n_interpolation must be at least 2"),
+        ({"knot_vectors": np.zeros(4)}, "Need at least two internal knots"),
+        ({"knot_vectors": np.array([0.0, 2.0, 1.0, 3.0])}, "non-decreasing"),
+        ({"knot_vectors": np.arange(5.0)}, "Expected 4 knots"),
     ],
 )
-def test_b_spline(degree, control_points, knots, n_interpolation):
-    """Test B-spline interpolation against SciPy implementation.
-
-    This test validates B-spline curve generation for various degrees,
-    control points, and knot vectors. It compares the custom implementation
-    with SciPy's BSpline as reference and includes edge case tests.
-
-    Args:
-        degree: Degree of the B-spline.
-        control_points: Control points as numpy array of shape (n, 2).
-        knots: Knot vector as numpy array, or None for uniform knots.
-        n_interpolation: Number of interpolation points.
-    """
-    if control_points is None:
-        n_control_point = np.random.randint(5, 100)
-        control_points = np.zeros((n_control_point, 2))
-        for i in range(1, n_control_point):
-            control_points[i, 0] = control_points[i - 1, 0] + np.random.uniform(0.1, 1)
-            control_points[i, 1] = np.random.uniform(-1, 1)
-
-    if knots is None and np.random.rand() < 0.3:
-        knots = np.zeros((len(control_points) + degree + 1,))
-        for i in range(1, len(knots) - 1):
-            knots[i] = knots[i - 1] + np.random.randint(0, 3)
-
-    # Construct B-spline instance
-
-    # Call our BSpline implementation
-    try:
-        t1 = time.time()
-        my_curve = BSpline.get_curve(control_points, knots, degree, n_interpolation)
-        t2 = time.time()
-    except ValueError as err:
-        if degree < 0:
-            assert (
-                err.args[0] == "Degree must be non-negative."
-            ), "Incorrect error message for invalid degree"
-
-        elif control_points.shape[-1] != 2:
-            assert (
-                err.args[0] == "Control points should have shape (n, 2)."
-            ), "Unexpected error message for invalid control points shape"
-
-        elif knots is not None and len(knots) != len(control_points) + degree + 1:
-            expected = len(control_points) + degree + 1
-            assert (
-                err.args[0] == f"Expected {expected} knots, got {len(knots)}."
-            ), "Unexpected error message for invalid knot count"
-
-        elif knots is not None and np.any(np.diff(knots) < 0):
-            assert (
-                err.args[0] == "Knot vector must be non-decreasing."
-            ), "Unexpected error for non-monotonic knots"
-
-        elif knots is not None and len(np.unique(knots[degree : len(control_points) + 1])) < 2:
-            assert err.args[0] == "Need at least two internal knots."
-
-        else:
-            raise
-        return
-
-    # Create scipy BSpline for ground truth
-    if knots is None:
-        knots = np.linspace(0, 1, len(control_points) + degree + 1)
-
-    t3 = time.time()
-    scipy_bspline = SciBSpline(knots, control_points, degree)
-    us = np.linspace(knots[degree], knots[-degree - 1], n_interpolation, endpoint=False)
-    scipy_curve = np.array([scipy_bspline(u) for u in us])
-    t4 = time.time()
-
-    assert compare_similarity(
-        my_curve, scipy_curve
-    ), "The curve output differs from SciPy's BSpline"
-
-    t_custom = t2 - t1
-    t_scipy = t4 - t3
-    if t_custom > t_scipy:
-        logging.warning(f"Our B-spline is ~{t_custom / (t_scipy + 1e-8):.2f}x slower than SciPy's")
+def test_b_spline_invalid_inputs(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        BSpline.get_curve(np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]), **kwargs)
 
 
 @pytest.mark.math
@@ -236,7 +229,7 @@ def test_bezier(order: int, control_points: np.ndarray, n_interpolation: int):
     # Test curve generation
     try:
         t1 = time.time()
-        my_curve = Bezier.get_curve(control_points, n_interpolation, order)
+        my_curve = Bezier.get_curve(control_points, order=order, n_interpolation=n_interpolation)
         t2 = time.time()
 
     except ValueError as err:
@@ -312,115 +305,49 @@ def test_bezier(order: int, control_points: np.ndarray, n_interpolation: int):
         )
 
 
-@pytest.mark.math
+@pytest.mark.parametrize("boundary", [1, 2, 3, *CubicSpline.BoundaryType])
+@pytest.mark.parametrize("count", [2, 7])
+def test_cubic_spline_sampling(boundary, count):
+    x = np.array([-2.0, 0.0, 1.0, 4.0])
+    controls = np.column_stack((x, 2 * x + 1))
+    original = controls.copy()
+    curve = CubicSpline.get_curve(controls, (2, 2), boundary, n_interpolation=count)
+    assert curve.shape == (count, 2)
+    np.testing.assert_allclose(curve[:, 1], 2 * curve[:, 0] + 1, atol=1e-12)
+    np.testing.assert_array_equal(curve[[0, -1]], controls[[0, -1]])
+    np.testing.assert_array_equal(controls, original)
+
+
+@pytest.mark.parametrize("boundary", [2, 3])
+def test_cubic_spline_polynomial(boundary):
+    x = np.array([-2.0, 0.0, 1.0, 3.0])
+    curve = CubicSpline.get_curve(np.column_stack((x, x**3)), (12, 27), boundary, n_interpolation=9)
+    np.testing.assert_allclose(curve[:, 1], curve[:, 0] ** 3, atol=1e-12)
+
+
+def test_cubic_spline_three_point_default():
+    curve = CubicSpline.get_curve(np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]))
+    assert curve.shape == (100, 2)
+    np.testing.assert_allclose(curve[:, 1], 1 - abs(curve[:, 0] - 1), atol=1e-12)
+
+
 @pytest.mark.parametrize(
-    "boundary_type, n, control_points, n_interpolation",
+    "controls, kwargs, message",
     [
-        ("hello-world", 2, None, 100),
-        ("natural", 2, None, 100),
-        ("clamped", None, np.random.uniform(-10, 10, (3, 3)), 100),
-        ("not-a-knot", None, np.random.uniform(-10, 10, (3, 1)), 100),
-        ("natural", None, None, 10),
-        ("natural", None, None, 100),
-        ("clamped", None, None, 10),
-        ("clamped", None, None, 100),
-        ("not-a-knot", None, None, 10),
-        ("not-a-knot", None, None, 100),
-        # Edge case test: minimal number of control points (exactly 3)
-        ("natural", 3, np.array([[0, 0], [1, 1], [2, 0]]), 50),
-        # Edge case test: all control points have same y-value (straight line)
-        ("clamped", None, np.array([[0, 0], [1, 0], [2, 0], [3, 0]]), 100),
-        # Edge case test: extreme curvature control points
-        ("natural", None, np.array([[0, 0], [1, 100], [2, -100], [3, 0]]), 100),
-        # Edge case test: minimal interpolation points
-        ("not-a-knot", None, np.array([[0, 0], [1, 1], [2, 0], [3, 1]]), 2),
-        # Edge case test: non-increasing x-values (should raise error)
-        ("natural", None, np.array([[0, 0], [2, 1], [1, 2], [3, 0]]), 100),
-        # Edge case test: insufficient control points (less than 3)
-        ("natural", 2, np.array([[0, 0], [1, 1]]), 100),
-        # Edge case test: duplicate x-values with different y-values (should raise error)
-        ("clamped", None, np.array([[0, 0], [1, 1], [1, 2], [2, 0]]), 100),
-        # Edge case test: minimal x-interval
-        ("natural", None, np.array([[0, 0], [1e-10, 1], [2, 0]]), 100),
+        (np.zeros((3, 3)), {}, "Control points should have shape"),
+        (np.zeros((2, 2)), {}, "Need at least 3 control points"),
+        (np.array([[0.0, 0.0], [0.0, 1.0], [2.0, 0.0]]), {}, "strictly increasing"),
+        (
+            np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]),
+            {"boundary_type": 4},
+            "Invalid boundary type",
+        ),
+        (np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]), {"n_interpolation": 1}, "at least 2"),
     ],
 )
-def test_cubic_spline(boundary_type: str, n: int, control_points: np.ndarray, n_interpolation: int):
-    """Test cubic spline interpolation against SciPy implementation.
-
-    This test validates cubic spline curve generation for various boundary conditions
-    (natural, clamped, not-a-knot) and control points. It compares the custom
-    implementation with SciPy's CubicSpline as reference and includes edge case tests.
-
-    Args:
-        boundary_type: Boundary condition type as string ("natural", "clamped", "not-a-knot").
-        n: Optional number of control points for random generation.
-        control_points: Control points as numpy array of shape (n, 2).
-        n_interpolation: Number of interpolation points between each control point pair.
-    """
-    if boundary_type == "natural":
-        my_cubic_spline = CubicSpline.BoundaryType.Natural
-    elif boundary_type == "clamped":
-        my_cubic_spline = CubicSpline.BoundaryType.Clamped
-    elif boundary_type == "not-a-knot":
-        my_cubic_spline = CubicSpline.BoundaryType.NotAKnot
-    else:
-        my_cubic_spline = boundary_type
-
-    if control_points is None:
-        n = np.random.randint(3, 1000) if n is None else n
-        control_points = np.zeros((n, 2))
-        for i in range(1, n):
-            control_points[i, 0] = control_points[i - 1, 0] + np.random.uniform(0, 1)
-            control_points[i, 1] = np.random.uniform(-1, 1)
-
-    try:
-        t1 = time.time()
-        curve = CubicSpline.get_curve(
-            control_points, n_interpolation=n_interpolation, boundary_type=my_cubic_spline
-        )
-        t2 = time.time()
-
-    except ValueError as err:
-        if boundary_type not in ["natural", "clamped", "not-a-knot"]:
-            assert (
-                err.args[0]
-                == f"Invalid boundary type: {boundary_type}. Available options are: {', '.join(CubicSpline.BoundaryType.__members__.keys())} or an integer value from 1 to {len(CubicSpline.BoundaryType.__members__)}."
-            )
-
-        elif len(control_points.shape) != 2 or control_points.shape[1] != 2:
-            assert (
-                err.args[0] == "Control points should have shape (n, 2)."
-            ), "Test failed: error handling for invalid shape of control points."
-
-        elif len(control_points) < 3:
-            assert (
-                err.args[0] == "Need at least 3 control points."
-            ), "Test failed: error handling for insufficient number of control points."
-
-        elif np.any(np.diff(control_points[:, 0]) <= 0):
-            assert (
-                err.args[0] == "x-values must be strictly increasing."
-            ), "Test failed: error handling for non-increasing x-values."
-
-        else:
-            raise err
-        return
-
-    sci_cubic = SciCubic(control_points[:, 0], control_points[:, 1], bc_type=boundary_type)
-    t3 = time.time()
-    xs = np.linspace(control_points[:-1, 0], control_points[1:, 0], n_interpolation)
-    xs = np.concatenate(xs.T, axis=None)
-    ys = sci_cubic(xs)
-    t4 = time.time()
-
-    assert compare_similarity(
-        curve, np.array([xs, ys]).T
-    ), "The curve output of the Cubic Spline interpolator is incorrect."
-
-    t_custom = t2 - t1
-    t_scipy = t4 - t3
-    if t_custom > t_scipy:
-        logging.warning(f"Our Cubic is ~{t_custom / (t_scipy + 1e-8):.2f}x slower than SciPy's")
+def test_cubic_spline_invalid_inputs(controls, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        CubicSpline.get_curve(controls, **kwargs)
 
 
 @pytest.mark.math
@@ -481,7 +408,7 @@ def test_dubins(radius, start_point, start_heading, end_point, end_heading, step
             raise err
         return
 
-    path = dubins.get_curve(start_point, start_heading, end_point, end_heading, step_size)
+    path = dubins.get_curve(start_point, start_heading, end_point, end_heading, step_size=step_size)
     curve = path.curve
 
     curve_length = np.linalg.norm(curve[1:] - curve[:-1], axis=1).sum()
@@ -539,7 +466,7 @@ def test_reeds_shepp(radius, start_point, start_heading, end_point, end_heading,
             raise err
         return
 
-    path = rs.get_curve(start_point, start_heading, end_point, end_heading, step_size)
+    path = rs.get_curve(start_point, start_heading, end_point, end_heading, step_size=step_size)
     curve = path.curve
 
     curve_length = np.linalg.norm(curve[1:] - curve[:-1], axis=1).sum()
@@ -547,6 +474,41 @@ def test_reeds_shepp(radius, start_point, start_heading, end_point, end_heading,
         assert abs(path.length - curve_length) < 1e-10
     else:
         assert abs(path.length - curve_length) / min(path.length, curve_length) < 0.01
+
+
+@pytest.mark.parametrize("planner_type", [Dubins, ReedsShepp])
+def test_path_planner_interface(planner_type):
+    planner = planner_type(5.0)
+    args = (np.array([0.0, 0.0]), 0.0, np.array([10.0, 2.0]), 0.25)
+
+    paths = planner.get_all_paths(*args)
+    assert paths
+
+    unsampled = planner.get_path(*args)
+    sampled = planner.get_curve(
+        start_point=args[0],
+        start_heading=args[1],
+        end_point=args[2],
+        end_heading=args[3],
+        step_size=0.2,
+    )
+    assert unsampled is not None
+    assert sampled is not None
+    assert sampled.curve.ndim == 2 and sampled.curve.shape[1] == 2
+    assert sampled.yaw.shape == (len(sampled.curve),)
+
+
+def test_path_types_are_public():
+    assert isinstance(Dubins(5.0).get_path(np.zeros(2), 0.0, np.ones(2), 0.0), DubinsPath)
+    assert isinstance(ReedsShepp(5.0).get_path(np.zeros(2), 0.0, np.ones(2), 0.0), ReedsSheppPath)
+
+
+@pytest.mark.parametrize("planner_type", [Dubins, ReedsShepp])
+def test_path_planner_get_curve_allows_no_path(planner_type, monkeypatch):
+    planner = planner_type(5.0)
+    monkeypatch.setattr(planner, "get_path", lambda *args, **kwargs: None)
+
+    assert planner.get_curve(np.array([0.0, 0.0]), 0.0, np.array([1.0, 0.0]), 0.0) is None
 
 
 @pytest.mark.math
@@ -587,22 +549,36 @@ def test_spiral(length, n_interpolation, gamma, start_curvature):
     # Handle negative length (should raise ValueError)
     if length < 0:
         with pytest.raises(ValueError, match="Length must be non-negative."):
-            spiral.get_curve(length, start_point, heading, start_curvature, gamma, n_interpolation)
+            spiral.get_curve(
+                length,
+                start_point,
+                heading,
+                start_curvature,
+                gamma,
+                n_interpolation=n_interpolation,
+            )
+        return
+
+    if n_interpolation < 2:
+        with pytest.raises(ValueError, match="n_interpolation must be at least 2"):
+            spiral.get_curve(
+                length,
+                start_point,
+                heading,
+                start_curvature,
+                gamma,
+                n_interpolation=n_interpolation,
+            )
         return
 
     t1 = time.time()
-    curve = spiral.get_curve(length, start_point, heading, start_curvature, gamma, n_interpolation)
+    curve = spiral.get_curve(
+        length, start_point, heading, start_curvature, gamma, n_interpolation=n_interpolation
+    )
     t2 = time.time()
 
     # Ensure correct number of points
     assert len(curve) == n_interpolation, f"Expected {n_interpolation}, got {len(curve)}"
-
-    # Skip further checks for empty curve
-    if n_interpolation == 0:
-        logging.info(
-            f"Spiral test (len={length}, gamma={gamma}) passed with zero interpolation points"
-        )
-        return
 
     # Check that the start point matches
     np.testing.assert_allclose(curve[0], start_point, atol=1e-6, err_msg="Start point mismatch")

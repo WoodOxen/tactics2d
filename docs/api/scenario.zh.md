@@ -4,70 +4,63 @@
 
 用原有数据集解析器读一次录制，离线生成互不重叠的样本。每个文件包含选定的参与者、轨迹、角色和可选地图。读取单个样本无需打开原始录制、索引或外部地图。
 
-## 从解析器导出
+## 构建和读取一个窗口
 
-下面的 `people, times` 来自 `parse_trajectory()`，`map_` 来自 `parse_map()`，没有地图时传 `None`。每份原始录制使用唯一且稳定的字符串 `recording_id`，同一录制分批处理时沿用同一个 ID 和时间原点。
+将[解析器](dataset_parser.zh.md)返回的参与者字典和时间区间作为 `people, times`。没有地图时传 `map_=None`。
+下面使用主车 ID 为 `"AV"` 的 Argoverse 2 录制。
 
 ```python
-from tactics2d.scenario import (
-    MapFilter, ParticipantFilter, Region, Scenario, ScenarioBuilder, validate_manifests,
-)
+from tactics2d.scenario import Scenario, ScenarioBuilder, validate_manifests
 
 builder = ScenarioBuilder(people, map_, times, recording_id="av2/recording-01")
-manifest = builder.export(
-    "samples", duration_s=4, fps=10, format="tactics", workers=2,
-    ego_id="AV",
-    region=lambda actors: Region.from_trajectory(actors["AV"].trajectory, buffer_m=15),
-    participant_filter=ParticipantFilter(buffer_m=5),
-    map_filter=MapFilter(buffer_m=10, topology_depth=1),
-)
-print(validate_manifests(manifest))
+scene = builder.build(start_time_ms=times[0], duration_s=4, fps=10, ego_id="AV")
+scene.save("example.tactics")
+sample = Scenario.load("example.tactics")
 ```
 
-[可运行的 Argoverse 2 转换脚本](../tutorial/export_scenario.py) 接受一个包含单个 Parquet 和地图 JSON 的场景目录。安装项目后，在仓库根目录执行以下命令。导出目标必须为空目录或新目录。
+[场景导出教程](../tutorial/scenario_export.zh.md)介绍批量转换、`export_config`、标注与回放。
 
-```bash
-python docs/tutorial/export_scenario.py "$AV2_SCENE" samples --workers 2
-```
+## 时间与批次
 
-可选参数 `--format pt` 需要 PyTorch。`--config` 支持 TacticsNet 的 YAML 转换配置（需要 PyYAML）和研究用 JSON 配置。也可直接将配置字典传给 `builder.export_config(output_dir, config)`。
+两处 `time_range` 均使用绝对毫秒。以 10 Hz 采样的 4 秒窗口为例。
 
-- YAML 读取 `data_processing.target_FPS`（Hz）、`scenario_time_length`（毫秒）、可选的 `target_frame_length` 和 `stride_ms`（毫秒）。帧周期须与帧率一致。
-- JSON 使用 `sample_rate_hz` 和 `history_steps + future_steps` 计算总时长。10 Hz 下 10 + 30 步生成 4 秒，30 + 50 步生成 8 秒。忽略原配置中的数据路径、输出目录和模型参数。具体的历史、未来、训练集与测试集划分由使用者决定。
+- `ScenarioBuilder(..., time_range=(0, 3900))` 的输入包含首尾观测。
+- `scene.time_range` 为 `(0, 4000)`，不含右端点。最后一帧为 3900 毫秒，下一窗从 4000 毫秒开始。
 
-## 时间边界与核查
+用 `scene.participants` 重新构建时，可省略 `time_range`，由轨迹推断实际观测范围。
+若首尾缺帧但仍需保留原网格范围，请传入 `time_range=(scene.frames[0], scene.frames[-1])`。
+直接传入 `scene.time_range` 会让构建器把下一窗的起点也算作可采样时刻。
 
-- 输入的 `times` 为首末观测的绝对毫秒时间戳（含末帧）。输出的 `time_range` 左闭右开。4 秒、10 Hz 的窗口 `[0, 4000)` 采样 0 至 3900 毫秒，下一窗从 4000 毫秒开始。非整数毫秒周期按相对起点的累计偏移向下取整。总时长需包含整数个采样周期。
-- `windows()` 和 `export()` 默认步长等于时长，拒绝更小的 `stride_s`。当剩余时间无法容纳最后一个网格点时停止。参与者允许中途进出，`scene.frames` 是时间网格，单车实际观测见 `actor.trajectory.frames`。
-- 插值仅取同一窗口内的两个观测点，默认间隔至多为一个源采样周期向上取整的毫秒数。未知源频率时只取精确匹配点。`max_gap_ms=0` 关闭插值。原始观测附带的逐帧长、宽、高（米）和置信度会随样本保存，插值帧不推断这些附加字段。无外推，插值时刻见 `interpolated_frames`。动态交通灯同时受窗口和原始录制截止时间约束。读取速度不会将派生值变成原始测量值。没有单独记录标量速度时，先对速度分量（m/s）插值，再计算速率。
-- 单次 `build(start_time_ms=..., duration_s=..., fps=...)` 无状态。合并多批导出前调用 `validate_manifests(path_a, path_b)`，按录制 ID 检查区间，重叠时报告冲突行。它无法识别换名重复的录制、原始解析前的跨窗处理或用户自定义的任务划分。示例的 ROI 依据当前整窗轨迹，若有观测截止时间，可给 `Region.from_trajectory` 指定 `time_range`，同时限制参与者筛选依据。
-- 空窗口、缺失必选 ID 或不安全的裁剪会中止导出。失败时可能留有部分样本，只有成功结束才发布 `manifest.csv`。清单按时间排序，包含录制、区间、帧数、人数、JSON 编码的角色和检查警告。
+- 时长须包含整数个周期，各采样偏移独立向下取整。
+- `windows` 和 `export` 默认步长等于时长，拒绝更短步长。当最后一个网格点会超出输入范围时停止。`scene.frames` 是完整网格，单车可用帧见 `actor.trajectory.frames`。
+- [轨迹重采样](participant.zh.md)只在窗内插值，默认最大间隔为源周期向上取整的毫秒数。源频率未知时默认只取精确观测。`max_gap_ms=0` 关闭插值。逐帧尺寸和置信度仅保留在原始观测上。未记录速率时，由插值后的速度分量计算。插值时刻见 `interpolated_frames`。
+- 每份录制使用唯一且稳定的 `recording_id` 和时间原点。单次 `build` 无状态。用 `validate_manifests(path_a, path_b)` 按录制检查跨批次时间重叠。导出目录应为空或尚未创建。空窗口、缺失必选对象和不支持的裁剪均会中止导出。可能留下部分文件，只有全部成功后才生成按时间排序的 `manifest.csv`。
 
-## 读取、标注与地图
+## 参与者与地图
+
+- 整数 `0`、字符串 `"0"` 和 `"001"` 是不同 ID。主车、目标、分组成员和 `include_ids` 在各窗都必须存在且不能排除。固定目标和分组可用一次性迭代器，在批次开始时读取一次。逐窗选择可用 `target_selector(actors)`，它接收筛选前的窗内副本。
+- `ParticipantFilter.types` 匹配解析器给出的类型标签或小写类名。空间筛选按参与者中心点匹配任一可用帧、全部可用帧或指定的绝对时刻 `reference_time_ms`，入选后保留整窗可用轨迹。`min_duration_s` 按可用状态数（含插值状态）除以 `fps` 计算。
+
+将筛选器传给 `ScenarioBuilder` 可获得独立的窗口副本。对已采样的窗口，也可以直接调用 `ParticipantFilter.select` 筛选参与者。
 
 ```python
-import csv
+from tactics2d.scenario import ParticipantFilter
 
-with manifest.open(encoding="utf-8", newline="") as f:
-    first = next(csv.DictReader(f))
-scene = Scenario.load(manifest.parent / first["file"])
-scene.set_ego("AV")
-scene.set_targets(["AV"])
-scene.add_group("focus", ["AV"])
-print(scene.ego.get_state(scene.ego.trajectory.first_frame).location)
-print(scene.validate())
-scene.visualize(labels=True)
-scene.save("annotated.pt")  # 可改用 annotated.tactics
+policy = ParticipantFilter(types=("vehicle",))
+selected = policy.select(scene.participants, region=None, required=set(), fps=scene.fps)
 ```
 
-- `Scenario.participants` 保留原生参与者、`Trajectory` 和 `State`。位置单位为米，航向为弧度。整数 `1`、字符串 `"1"`、`"001"` 和 `"AV"` 分别保留，整数 `0` 也可作主车 ID。标注引用现有参与者，允许分组交叉。
-- 制样时传入 `ego_id`、`target_ids`、`groups` 可保护必选对象。也可用 `target_selector(actors)` 返回目标 ID。参与者按中心点筛选，可选任一观测、全部已有观测或指定绝对毫秒时刻。保留入选者在该窗口内的完整可用轨迹。自定义回调应只读取输入，并发时须线程安全。
-- 核心区支持矩形、多边形、圆形或轨迹缓冲区。默认 `select` 保留相交的完整地图要素，可按前驱、后继、左右邻接扩展。局部地图保持原始坐标，移除的车道关系记在 `external_links`。路口连接和交通规则随所选要素过滤。
-- `MapFilter(mode="clip")` 仅支持可可靠恢复的单段几何，要求拓扑扩展深度为零。裁剪后，横向相邻车道必须仍有一段公共边界。同一 SUMO 道路上原本相邻的车道，若两侧边界独立生成，允许纵向重叠段内存在不超过 0.05 米的偏差。仅在端点接触或已分离的邻接关系移入 `external_links`。断裂、边界缺失、分段通行规则或无法匹配的轮廓会报错。存在有效显式中心线的原始自交车道可原样保留并报告警告，禁止精裁。使用 `validate()` 查看缺帧、越界和地图警告。
-- 同一批次的局部地图提取复用空间索引和关联表。迭代期间请勿修改输入。按路口轮廓、交通灯位置和要素引用选取信号灯与路口。独立选中的标志或停止线也会带入通过 `ways` 引用它们的交通规则。`select` 保留规则引用的完整标线，`clip` 仅保留对已选标线的引用，并排除仅接触区域边缘的独立标线。OpenDRIVE 按实际行驶方向和分段车道连接判断通行关系。SUMO 局部地图仅保留沿后继关系通过指定途经车道及后续内部车道、最终到达出口的转向连接。路径中断时移除该连接。保留的路口可能没有完整转向连接。
-- 元数据中的 NumPy 数组会保留空轴和完整形状。支持布尔、整数、浮点和 Unicode 数组，写入前会拒绝对象数组。
-- 两种格式均通过可选字段 `map_boundary` 保存样本地图的实际边界，顺序为 `(min_x, max_x, min_y, max_y)`，单位为米。读取缺少该字段的旧样本时，仍依据地图几何计算边界。
-- `.tactics` 使用 gzip 压缩的 JSON，几何用 WKB 表示。可选 `.pt` 使用相同的版本化数据记录，以 `weights_only=True` 在 CPU 读取。两者都使用 `tactics2d.scenario/1`，不直接加载旧版任意 Python 对象。自定义参与者、地图扩展和模型运行状态需要另行适配。
+`region` 接受多边形或多重多边形，传 `None` 跳过空间筛选。`required` 是必选 ID 集合，无必选对象时传 `set()`。
+`fps` 是窗口采样频率（Hz），须大于零。返回的新字典和 `custom_filter` 回调都引用传入的参与者，请只读使用。
+位置使用米，航向使用弧度。并行导出时回调应线程安全。
+
+`MapFilter` 沿用[局部地图提取](map.zh.md)规则。默认 `select` 保留完整要素，`clip` 仅裁剪可恢复的连续几何。各窗口共用源地图索引。信号状态同时受场景窗口和录制结束时刻限制。被移除的车道关系见 `external_links`。用 `validate()` 查看缺帧、越界和地图诊断。
+
+## 文件格式
+
+两种格式共用 `tactics2d.scenario/1`。可选字段 `map_boundary` 按 `(min_x, max_x, min_y, max_y)` 保存米制边界，旧文件缺少时由几何推算。`.tactics` 使用 gzip JSON 和 WKB 几何。`.pt` 以 `weights_only=True` 在 CPU 读取。任意 Python 对象、自定义地图扩展和模型运行状态需要另行适配。
+
+元数据支持布尔、整数、Unicode 和 16、32、64 位浮点 NumPy 数组，保留空轴及完整形状。两种格式均拒绝对象数组、超出支持精度的浮点数和非有限数值，并报告字段名。
 
 ## 离线检查
 

@@ -8,7 +8,8 @@ from math import hypot, isfinite
 
 import shapely
 
-from .map_extraction import _shape
+from tactics2d.map.extraction.clipping import lane_shape as _shape
+
 from .selection import ParticipantID
 
 

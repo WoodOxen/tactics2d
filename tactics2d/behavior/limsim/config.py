@@ -78,6 +78,8 @@ class LimSimConfig:
             LimSimAction.LCR,
         )
     )
+    # Restrict matching, route continuation and lane changes to the vehicle's permissions.
+    respect_lane_access: bool = False
 
     @property
     def step_ms(self) -> int:

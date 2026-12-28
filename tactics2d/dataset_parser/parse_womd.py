@@ -3,24 +3,26 @@
 
 """Waymo Open Motion Dataset parser implementation."""
 
-
 import os
 import pickle
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import List, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 import numpy as np
 import shapely
 from shapely.geometry import LineString, Point, Polygon
 
-from tactics2d.dataset_parser.womd_proto import scenario_pb
 from tactics2d.geometry import polyline
 from tactics2d.map.element import Area, Lane, LaneRelationship, Map, Regulatory, RoadLine
 from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
+
+from .boundary_references import resolve_boundary_ids
+from .trajectory_parse_result import TrajectoryParseResult
+from .womd_proto import scenario_pb
 
 # Workers share framing offsets, but decode scenarios independently.
 _OFFSET_CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "tactics2d", "waymo_offsets")
@@ -32,7 +34,7 @@ class _ShardIndex:
 
     size: int
     cache_key: str
-    offsets: list[int] | None = None
+    offsets: Optional[list[int]] = None
     by_id: dict[str, int] = field(default_factory=dict)
     next_offset: int = 0
 
@@ -42,10 +44,10 @@ class _BoundaryIndex:
 
     def __init__(self, roadlines: dict[str, RoadLine]):
         self._roadlines = roadlines
-        self._trees: dict[str, shapely.STRtree | None] = {}
+        self._trees: dict[str, Optional[shapely.STRtree]] = {}
 
     @staticmethod
-    def _build_tree(line: LineString) -> shapely.STRtree | None:
+    def _build_tree(line: LineString) -> Optional[shapely.STRtree]:
         # On short boundaries a direct scan costs less than building and querying a tree.
         if shapely.get_num_points(line) < 128:
             return None
@@ -60,7 +62,7 @@ class _BoundaryIndex:
         blocks = shapely.linestrings(xy[starts[:, None] + np.arange(block_size + 1)])
         return shapely.STRtree(blocks, node_capacity=2)
 
-    def distances(self, id_: str, points: np.ndarray) -> np.ndarray | None:
+    def distances(self, id_: str, points: np.ndarray) -> Optional[np.ndarray]:
         roadline = self._roadlines.get(id_)
         if roadline is None or roadline.geometry is None:
             return None
@@ -202,7 +204,7 @@ class WOMDParser:
         offset = offsets[scenario_id % len(offsets)]
         return self._scenario_at(file_path, self._shards[file_path], offset)
 
-    def _scenario_by_id(self, file_path: str, scenario_id: str | None):
+    def _scenario_by_id(self, file_path: str, scenario_id: Optional[str]):
         """Decode only unseen records up to the first matching ID."""
         index = self._index_for(file_path)
         if not index.size:
@@ -362,7 +364,7 @@ class WOMDParser:
 
     def parse_trajectory(
         self, scenario_id: Union[str, int] = None, **kwargs
-    ) -> Tuple[dict, Tuple[int, int]]:
+    ) -> TrajectoryParseResult:
         """This function parses trajectories from a single WOMD file. Because the duration of the scenario has been well articulated, the parser will not provide an option to select time range within a single scenario. The states were collected at 10Hz.
 
         Args:
@@ -372,10 +374,12 @@ class WOMDParser:
             dataset (tfrecord.tfrecord_iterator, optional): The dataset to parse.
             file (str, optional): The name of the trajectory file. The file is expected to be a tfrecord file (.tfrecord).
             folder (str, optional): The path to the folder containing the tfrecord file.
+            fill_invalid_gaps (bool): Interpolate gaps between valid states. Defaults to False.
+            max_gap_frames (int): Maximum number of consecutive frames to fill. Defaults to 1.
 
         Returns:
             participants (dict): A dictionary of participants, empty for an empty dataset.
-            actual_time_range (Tuple[int, int]): The actual time range of the trajectory data. The first element is the start time. The second element is the end time. The unit of time stamp is millisecond.
+            time_range: Inclusive bounds in milliseconds or (inf, -inf) for no observations.
 
         Raises:
             KeyError: Either dataset or file and folder should be given as keyword arguments.
@@ -388,7 +392,7 @@ class WOMDParser:
         max_gap_frames = kwargs.get("max_gap_frames", 1)
 
         if scenario is None:
-            return participants, (np.inf, -np.inf)
+            return TrajectoryParseResult(participants)
 
         timestamps = scenario.timestamps_seconds
         self.last_scenario_id = scenario.scenario_id
@@ -453,12 +457,12 @@ class WOMDParser:
         else:
             actual_time_range = (np.inf, -np.inf)
 
-        return participants, actual_time_range
+        return TrajectoryParseResult(participants, actual_time_range)
 
     @staticmethod
     def _estimate_side_offsets(
         boundaries, points: np.ndarray, cumulative_s: np.ndarray, index: _BoundaryIndex
-    ) -> tuple[np.ndarray | None, list[str], list[dict]]:
+    ) -> tuple[Optional[np.ndarray], list[str], list[dict]]:
         """Measure one side over inclusive WOMD sample ranges, keeping unresolved references."""
         n_points = len(points)
         offsets = np.full(n_points, np.nan)
@@ -544,6 +548,11 @@ class WOMDParser:
                 lane_feature, lane_subtype, centerline, index
             )
 
+            tags = {
+                "interpolating": lane_feature.interpolating,
+                "boundary_segments": boundary_segments,
+            }
+            resolve_boundary_ids(line_ids, map_.roadlines, tags)
             lane = Lane(
                 id_="%05d" % map_feature.id,
                 left_side=left_side,
@@ -553,10 +562,7 @@ class WOMDParser:
                 subtype=lane_subtype,
                 speed_limit=lane_feature.speed_limit_mph,
                 speed_limit_unit="mi/h",
-                custom_tags={
-                    "interpolating": lane_feature.interpolating,
-                    "boundary_segments": boundary_segments,
-                },
+                custom_tags=tags,
             )
 
             for entry_lane in lane_feature.entry_lanes:
@@ -660,6 +666,8 @@ class WOMDParser:
         overlap, the closest boundary on that side determines the offset. Missing
         samples are interpolated by index. A lane with only one measured side
         mirrors its offsets, and a lane with neither uses its subtype's default width.
+        Only resolved roadlines appear in ``lane.line_ids``. Missing IDs are retained
+        in ``lane.custom_tags["missing_line_ids"]`` and in the original boundary segments.
 
         Args:
             scenario_id (str or int, optional): Scenario ID or record index.

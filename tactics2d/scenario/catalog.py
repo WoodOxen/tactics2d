@@ -11,9 +11,10 @@ from itertools import islice
 from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile
 
+from tactics2d.participant.trajectory.sampling import integer as _integer
+
 from .batch import ordered_map
 from .builder import _manifest_row, validate_manifests
-from .sampling import _integer
 from .scenario import Scenario
 from .selection import check_id
 

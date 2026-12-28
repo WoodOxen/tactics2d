@@ -3,8 +3,7 @@
 
 """Dubins implementation."""
 
-
-from typing import Tuple
+from __future__ import annotations
 
 import numpy as np
 
@@ -14,27 +13,27 @@ from tactics2d.geometry import circle
 class DubinsPath:
     """This class implements a Dubins path."""
 
-    def __init__(self, segments: Tuple[float], curve_type: str, radius: float):
+    def __init__(self, segments: tuple[float, float, float], curve_type: str, radius: float):
         """Initialize the Dubins path.
         Args:
-            segments (Tuple[float]): The segment lengths of the Dubins path.
+            segments (tuple[float, float, float]): The normalized segment lengths.
             curve_type (str): The curve type of the Dubins path, which should be a string made up of "S", "L", and "R".
-            radius (float): The minimum turning radius.
+            radius (float): The minimum turning radius in meters.
         """
         self.segments = segments
         self.curve_type = curve_type
-        self.length = np.abs(segments).sum() * radius
+        self.radius = float(radius)
+        self.length = np.abs(segments).sum() * self.radius
 
-    def get_curve_line(
-        self, start_point: np.ndarray, start_heading: float, radius: float, step_size: float = 0.1
-    ):
-        """This function generates the curve line and the yaw of the Dubins path.
+    def sample(
+        self, start_point: np.ndarray, start_heading: float, *, step_size: float = 0.1
+    ) -> None:
+        """Sample this path in place and populate ``curve`` and ``yaw``.
 
         Args:
             start_point (np.ndarray): The start point of the curve. The shape is (2,).
-            start_heading (float): The heading of the start point. The unit is radian.
-            radius (float): The minimum turning radius.
-            step_size (float, optional): The interpolation step size. Defaults to 0.1.
+            start_heading (float): The heading of the start point in radians.
+            step_size (float, optional): The maximum sampling step in meters. Defaults to 0.1.
         """
 
         def get_arc(point, heading, radius, radian, action):
@@ -91,11 +90,11 @@ class DubinsPath:
         for i, action in enumerate(self.curve_type):
             if action == "S":
                 curve, yaw, next_point, next_heading = get_straight_line(
-                    next_point, next_heading, radius, abs(self.segments[i])
+                    next_point, next_heading, self.radius, abs(self.segments[i])
                 )
             else:
                 curve, yaw, next_point, next_heading = get_arc(
-                    next_point, next_heading, radius, abs(self.segments[i]), action
+                    next_point, next_heading, self.radius, abs(self.segments[i]), action
                 )
             curves.append(curve)
             yaws.append(yaw)
@@ -237,23 +236,23 @@ class Dubins:
         path = DubinsPath(segments, curve_type, self.radius)
         return path
 
-    def get_all_path(
+    def get_all_paths(
         self,
         start_point: np.ndarray,
         start_heading: float,
         end_point: np.ndarray,
         end_heading: float,
-    ) -> list:
-        """This function returns all the Dubins paths connecting two points.
+    ) -> list[DubinsPath | None]:
+        """Return all candidate Dubins paths connecting two poses.
 
         Args:
             start_point (np.ndarray): The start point of the curve. The shape is (2,).
-            start_heading (float): The heading of the start point. The unit is radian.
+            start_heading (float): The heading of the start point in radians.
             end_point (np.ndarray): The end point of the curve. The shape is (2,).
-            end_heading (float): The heading of the end point. The unit is radian.
+            end_heading (float): The heading of the end point in radians.
 
         Returns:
-            paths (list): A list of Dubins paths.
+            paths (list): Candidate paths, with ``None`` for infeasible curve types.
         """
         # create a new coordinate system with the start point as the origin
         theta = np.arctan2(end_point[1] - start_point[1], end_point[0] - start_point[0])
@@ -278,19 +277,19 @@ class Dubins:
         start_heading: float,
         end_point: np.ndarray,
         end_heading: float,
-    ) -> DubinsPath:
-        """This function returns the shortest Dubins path connecting two points.
+    ) -> DubinsPath | None:
+        """Return the shortest unsampled Dubins path connecting two poses.
 
         Args:
             start_point (np.ndarray): The start point of the curve. The shape is (2,).
-            start_heading (float): The heading of the start point. The unit is radian.
+            start_heading (float): The heading of the start point in radians.
             end_point (np.ndarray): The end point of the curve. The shape is (2,).
-            end_heading (float): The heading of the end point. The unit is radian.
+            end_heading (float): The heading of the end point in radians.
 
         Returns:
-            shortest_path (DubinsPath): The shortest Dubins path.
+            shortest_path (DubinsPath | None): The shortest path, or ``None`` if no path exists.
         """
-        candidate_paths = self.get_all_path(start_point, start_heading, end_point, end_heading)
+        candidate_paths = self.get_all_paths(start_point, start_heading, end_point, end_heading)
 
         shortest_path = None
         shortest_length = np.inf
@@ -309,23 +308,24 @@ class Dubins:
         start_heading: float,
         end_point: np.ndarray,
         end_heading: float,
+        *,
         step_size: float = 0.1,
-    ) -> DubinsPath:
-        """Get the shortest Dubins curve connecting two points.
+    ) -> DubinsPath | None:
+        """Return the shortest Dubins path after sampling it in place.
 
         Args:
             start_point (np.ndarray): The start point of the curve. The shape is (2,).
-            start_heading (float): The heading of the start point. The unit is radian.
+            start_heading (float): The heading of the start point in radians.
             end_point (np.ndarray): The end point of the curve. The shape is (2,).
-            end_heading (float): The heading of the end point. The unit is radian.
-            step_size (float, optional): The step size of the curve. Defaults to 0.1.
+            end_heading (float): The heading of the end point in radians.
+            step_size (float, optional): The maximum sampling step in meters. Defaults to 0.1.
 
         Returns:
-            shortest_path (DubinsPath): The shortest Dubins path connecting two points.
+            shortest_path (DubinsPath | None): The sampled shortest path, or ``None`` if no path exists.
         """
 
         shortest_path = self.get_path(start_point, start_heading, end_point, end_heading)
         if shortest_path is not None:
-            shortest_path.get_curve_line(start_point, start_heading, self.radius, step_size)
+            shortest_path.sample(start_point, start_heading, step_size=step_size)
 
         return shortest_path

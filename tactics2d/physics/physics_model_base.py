@@ -62,15 +62,12 @@ class PhysicsModelBase(ABC):
         Returns:
             True if the trajectory is valid, False otherwise.
         """
-        if trajectory.stable_freq is True:
-            interval = 1000 / trajectory.fps
-
-        last_state = trajectory.history_states[trajectory.frames[0]]
-        for frame in trajectory.frames[1:]:
-            state = trajectory.history_states[frame]
-            interval = interval if trajectory.stable_freq else state.frame - last_state.frame
-            if self.verify_state(state, last_state, interval) is False:
+        observations = iter(trajectory.history_states.values())
+        last_state = next(observations, None)
+        for state in observations:
+            if not self.verify_state(state, last_state, state.frame - last_state.frame):
                 return False
+            last_state = state
 
         return True
 

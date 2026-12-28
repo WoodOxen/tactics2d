@@ -18,9 +18,9 @@ class AlgorithmAdapter:
     def dijkstra(
         graph: RoutingGraph, start_idx: int, goal_idx: int
     ) -> Tuple[List[int], float, Dict[Tuple[int, int], str]]:
-        path, total_cost = Dijkstra.plan_graph(start_idx, goal_idx, graph.csr_graph)
-        edge_relations = AlgorithmAdapter._collect_edge_relations(graph, path)
-        return path, total_cost, edge_relations
+        result = Dijkstra.plan_graph(start_idx, goal_idx, graph.csr_graph)
+        path = result.path.tolist()
+        return path, result.total_cost, AlgorithmAdapter._collect_edge_relations(graph, path)
 
     @staticmethod
     def a_star(
@@ -29,14 +29,14 @@ class AlgorithmAdapter:
         goal_idx: int,
         heuristic_fn: Callable[[int, int], float],
     ) -> Tuple[List[int], float, Dict[Tuple[int, int], str]]:
-        path, total_cost = AStar.plan_graph(
+        result = AStar.plan_graph(
             start_idx=start_idx,
             target_idx=goal_idx,
             graph=graph.csr_graph,
             heuristic_fn=heuristic_fn,
         )
-        edge_relations = AlgorithmAdapter._collect_edge_relations(graph, path)
-        return path, total_cost, edge_relations
+        path = result.path.tolist()
+        return path, result.total_cost, AlgorithmAdapter._collect_edge_relations(graph, path)
 
     @staticmethod
     def _collect_edge_relations(graph: RoutingGraph, path: List[int]) -> Dict[Tuple[int, int], str]:

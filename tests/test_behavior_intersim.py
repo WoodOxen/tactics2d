@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from shapely.geometry import LineString
 
 torch = pytest.importorskip("torch", reason="InterSim tests require torch.")
 
@@ -16,13 +17,29 @@ from tactics2d.behavior.intersim.relation_decider import sample_road_features
 from tactics2d.behavior.intersim.relation_model import RelationVectorNet
 from tactics2d.behavior.intersim.scene import current_state
 from tactics2d.map.element import Lane, Map
-from tactics2d.participant.element import Vehicle
+from tactics2d.participant.element import Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
 RELATION_CHECKPOINT = (
     Path(__file__).resolve().parent.parent
     / "tactics2d/data/checkpoints/intersim/relation_predictor_waymo.pt"
 )
+
+
+def _lane(lane_id, start, end, width=1.9):
+    """Build a straight lane from ``start`` to ``end`` along an axis."""
+    (x0, y0), (x1, y1) = start, end
+    if x0 == x1:
+        left = LineString([(x0 - width, y0), (x0 - width, y1)])
+        right = LineString([(x0 + width, y0), (x0 + width, y1)])
+    else:
+        left = LineString([(x0, y0 - width), (x1, y1 - width)])
+        right = LineString([(x0, y0 + width), (x1, y1 + width)])
+    samples = np.linspace(0.0, 1.0, 41)
+    centerline = np.asarray(start) + np.outer(samples, np.asarray(end) - np.asarray(start))
+    return Lane(
+        id_=lane_id, left_side=left, right_side=right, custom_tags={"centerline": centerline}
+    )
 
 
 def _moving_participant(agent_id, x0, y0, heading, speed, steps):
@@ -44,6 +61,7 @@ def _moving_participant(agent_id, x0, y0, heading, speed, steps):
 
 @pytest.mark.integration
 @pytest.mark.slow
+@pytest.mark.private_data
 def test_intersim_rollout_runs(womd_behavior_scene):
     """The checkpoint-backed integrated closed loop runs on WOMD data."""
     if not RELATION_CHECKPOINT.exists():
@@ -217,3 +235,122 @@ def test_current_state_uses_latest_frame_not_after_request():
     assert current_state(participant, 0).frame == 0
     assert current_state(participant, 250).frame == 200
     assert current_state(participant, 999).frame == 400
+
+
+@pytest.mark.parametrize(
+    "vehicle_type, expected_y", [("vehicle", 3.0), ("bus", 0.0), ("emergency", 0.0)]
+)
+def test_intersim_matches_the_nearest_permitted_lane(vehicle_type, expected_y):
+    map_ = Map()
+    bus_lane = _lane("bus", (0, 0), (100, 0))
+    bus_lane.subtype = "bus_lane"
+    map_.add_lane(bus_lane)
+    map_.add_lane(_lane("road", (0, 3), (100, 3)))
+    vehicle = _moving_participant("ego", 1, 1.4, 0, 5, 1)
+    vehicle.type_ = vehicle_type
+    model = InterSimBehaviorModel(InterSimConfig(respect_lane_access=True, horizon_steps=10))
+
+    trajectory = model.predict({"ego": vehicle}, map_, 0)["ego"]
+
+    assert trajectory.last_state.y == pytest.approx(expected_y)
+    assert trajectory.last_state.x > 1
+
+
+def test_intersim_distinguishes_prohibited_matches_from_no_map_coverage():
+    map_ = Map()
+    path = _lane("walkway", (0, 0), (100, 0))
+    path.subtype = "walkway"
+    map_.add_lane(path)
+    map_.add_lane(_lane("parallel", (0, 4), (100, 4)))
+    vehicle = _moving_participant("ego", 1, 0, 0, 5, 1)
+    pedestrian = Pedestrian("walker", "pedestrian", trajectory=vehicle.trajectory)
+    model = InterSimBehaviorModel(InterSimConfig(respect_lane_access=True, horizon_steps=10))
+
+    blocked = model.plan({"ego": vehicle, "walker": pedestrian}, map_, 0)
+
+    assert "walker" in blocked.scene_agent_ids
+    assert set(blocked.trajectories) == {"ego"}
+    for state in blocked.trajectories["ego"].history_states.values():
+        assert (state.x, state.y, state.speed) == (1, 0, 0)
+    for uncovered in (None, Map()):
+        trajectory = model.predict({"ego": vehicle}, uncovered, 0)["ego"]
+        assert trajectory.last_state.x > 1
+
+
+@pytest.mark.parametrize(
+    "hints, expected_direction", [([(30, 0, 0), (70, 0, 0)], 1), ([(30, -10, -np.arctan(0.5))], -1)]
+)
+def test_intersim_only_follows_connected_and_permitted_hints(hints, expected_direction):
+    map_ = Map()
+    entry = _lane("entry", (0, 0), (10, 0))
+    shortcut = _lane("a", (10, 0), (50, 0))
+    shortcut.subtype = "bicycle_lane"
+    entry.successors.update(["a", "b", "c"])
+    map_.add_lane(entry)
+    map_.add_lane(shortcut)
+    map_.add_lane(_lane("b", (10, 0), (80, 35)))
+    map_.add_lane(_lane("c", (10, 0), (80, -35)))
+    map_.add_lane(_lane("disconnected", (50, 0), (100, 0)))
+    vehicle = _moving_participant("ego", 1, 0, 0, 8, 1)
+    vehicle.route_poses = hints
+    config = InterSimConfig(respect_lane_access=True, horizon_steps=30)
+
+    restricted = InterSimBehaviorModel(config).predict({"ego": vehicle}, map_, 0)["ego"]
+
+    assert restricted.last_state.y * expected_direction > 5
+
+
+@pytest.mark.parametrize("start, speed", [(1, 6), (13, 20)])
+def test_intersim_brakes_before_a_prohibited_successor(start, speed):
+    map_ = Map()
+    road = _lane("road", (0, 0), (20, 0))
+    road.successors.add("restricted")
+    restricted = _lane("restricted", (20, 0), (100, 0))
+    restricted.inferred_participants = ["bus"]
+    map_.add_lane(road)
+    map_.add_lane(restricted)
+    vehicle = _moving_participant("ego", start, 0, 0, speed, 1)
+    config = InterSimConfig(respect_lane_access=True, horizon_steps=60)
+
+    trajectory = InterSimBehaviorModel(config).predict({"ego": vehicle}, map_, 0)["ego"]
+    default = InterSimBehaviorModel().predict({"ego": vehicle}, map_, 0)["ego"]
+
+    limit = 20 - vehicle.length / 2 - config.stop_margin
+    assert default.last_state.x > 20
+    assert trajectory.last_state.x == pytest.approx(limit)
+    assert trajectory.last_state.speed == pytest.approx(0.0)
+    assert all(state.x <= limit + 1e-8 for state in trajectory.history_states.values())
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_intersim_gap_links_are_local_and_preserve_explicit_restrictions(blocked):
+    map_ = Map()
+    entry = _lane("entry", (0, 0), (15, 0))
+    map_.add_lane(entry)
+    map_.add_lane(_lane("gap", (15.5, 0), (100, 0)))
+    if blocked:
+        restricted = _lane("restricted", (15, 0), (100, 0))
+        restricted.subtype = "emergency_lane"
+        map_.add_lane(restricted)
+        entry.successors.add("restricted")
+    before = entry.successors.copy()
+    vehicle = _moving_participant("ego", 1, 0, 0, 6, 45)
+    config = InterSimConfig(
+        respect_lane_access=True,
+        augment_lane_graph=True,
+        planning_warmup_steps=1,
+        planning_interval=5,
+        horizon_steps=45,
+        scenario_steps=45,
+    )
+
+    result = InterSimBehaviorModel(config).rollout({"ego": vehicle}, map_, ego_id="ego")
+
+    assert result.cycles > 1
+    assert entry.successors == before
+    if blocked:
+        assert (
+            result.poses["ego"][:, 0].max() <= 15 - vehicle.length / 2 - config.stop_margin + 1e-8
+        )
+    else:
+        assert result.poses["ego"][-1, 0] > 15

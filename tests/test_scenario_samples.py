@@ -45,8 +45,7 @@ LEVELX_MAPS = {
 }
 
 
-def recording(dataset):
-    base = Path(os.environ.get("TACTICS2D_DATA_ROOT", "tactics2d/data/trajectory_sample"))
+def recording(dataset, base):
     map_ = None
     if dataset == "AV2":
         pytest.importorskip("fastparquet")
@@ -55,8 +54,9 @@ def recording(dataset):
         actors, times = parser.parse_trajectory(path.name, path.parent)
         map_ = parser.parse_map(sample(path.parent, "*.json").name, path.parent)
     elif dataset in LEVELX_MAPS or dataset == "uniD":
-        index = 1 if dataset == "highD" else 0
-        folder = sample(base, f"{dataset}/data/{index:02d}_tracks.csv").parent
+        path = sample(base, f"{dataset}/data/[0-9][0-9]_tracks.csv")
+        index = int(path.name[:2])
+        folder = path.parent
         parser = LevelXParser(dataset)
         actors, times = parser.parse_trajectory(index, str(folder), (0, 10000))
         if dataset in LEVELX_MAPS:
@@ -107,8 +107,8 @@ def recording(dataset):
         "NuPlan/val",
     ],
 )
-def test_real_recording_windows(dataset, tmp_path):
-    builder = recording(dataset)
+def test_real_recording_windows(dataset, tmp_path, trajectory_root):
+    builder = recording(dataset, trajectory_root)
     windows = builder.windows(duration_s=4, fps=10, ego_id="AV" if dataset == "AV2" else None)
     first, second = islice(windows, 2)
     assert first.time_range[1] == second.time_range[0]

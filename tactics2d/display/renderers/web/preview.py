@@ -917,6 +917,8 @@ def _finalize_stamped_scene(
     frames: int,
     follow_id: int | None,
     perception_range: float,
+    *,
+    frame_ids: list[int] | None = None,
 ) -> StampedPreviewScene:
     """Shared tail of every stamped-scene loader.
 
@@ -939,13 +941,14 @@ def _finalize_stamped_scene(
     except (TypeError, ValueError):
         renumber = True
     if renumber:
-        normalized = {}
-        for index, participant in enumerate(participants.values()):
-            if getattr(participant, "source_id", None) is None:
-                participant.source_id = str(participant.id_)
-            normalized[index] = participant
+        normalized = dict(enumerate(participants.values()))
     for id_int, participant in normalized.items():
+        if (renumber or isinstance(participant.id_, str)) and getattr(
+            participant, "source_id", None
+        ) is None:
+            participant.source_id = str(participant.id_)
         participant.id_ = id_int
+        participant.trajectory.id_ = id_int
     participants = normalized
 
     # Parsers built on pandas leak numpy scalars into states; the sensor
@@ -965,7 +968,8 @@ def _finalize_stamped_scene(
         _shift_participants(participants, origin)
     fallback_position = _scene_center(map_, participants)
 
-    frame_ids = sorted({frame for p in participants.values() for frame in p.trajectory.frames})
+    if frame_ids is None:
+        frame_ids = sorted({frame for p in participants.values() for frame in p.trajectory.frames})
     frame_ids = frame_ids[: max(1, frames)]
     if not frame_ids:
         raise RuntimeError(f"No frames found in {dataset_name} recording {file}.")
@@ -1181,11 +1185,10 @@ def load_ngsim_preview_scene(
     from tactics2d.dataset_parser import NGSIMParser
 
     folder = folder.expanduser().resolve()
-    # NGSIM's parser filters on Frame_ID (10 Hz) while states are stamped in ms.
-    start_frame = 0 if start_time_ms is None else start_time_ms // 100
-    time_range = (start_frame, start_frame + max(1, frames) - 1)
+    start = 0 if start_time_ms is None else start_time_ms
+    time_range = (start, start + max(1, frames) * 100 - 1)
 
-    LOGGER.info("Loading NGSIM recording %s from %s (frames %s).", file, folder, time_range)
+    LOGGER.info("Loading NGSIM recording %s from %s (ms %s).", file, folder, time_range)
     participants, _ = NGSIMParser().parse_trajectory(str(file), str(folder), time_range=time_range)
     _derive_headings(participants)
 
@@ -1242,13 +1245,21 @@ def load_dlp_preview_scene(
 
     folder = folder.expanduser().resolve()
     start = 0 if start_time_ms is None else start_time_ms
-    time_range = (start, start + (max(1, frames) - 1) * 40)
+    time_range = (start, start + max(1, frames) * 40 - 1)
 
     LOGGER.info("Loading DLP recording %s from %s.", file, folder)
-    participants, _ = DLPParser().parse_trajectory(str(file), str(folder), time_range=time_range)
+    parser = DLPParser()
+    participants, _ = parser.parse_trajectory(str(file), str(folder), time_range=time_range)
     map_ = _resolve_config_osm_map(DLP_DATASET, folder, map_config or "DLP")
     return _finalize_stamped_scene(
-        DLP_DATASET, str(file), map_, participants, frames, follow_id, perception_range
+        DLP_DATASET,
+        str(file),
+        map_,
+        participants,
+        frames,
+        follow_id,
+        perception_range,
+        frame_ids=parser.frame_ids,
     )
 
 
@@ -1334,11 +1345,11 @@ def load_driveinsightd_preview_scene(
     from tactics2d.dataset_parser import DriveInsightDParser
 
     folder = folder.expanduser().resolve()
-    stamp_range = None if start_time_ms is None else (start_time_ms, float("inf"))
+    time_range = None if start_time_ms is None else (start_time_ms, float("inf"))
 
     LOGGER.info("Loading DriveInsightD scenario %s from %s.", file, folder)
     participants, _ = DriveInsightDParser().parse_trajectory(
-        str(file), str(folder), stamp_range=stamp_range
+        str(file), str(folder), time_range=time_range
     )
 
     xodr_candidates = (
@@ -1536,7 +1547,7 @@ def _choose_camera_pose(
             return scene.fallback_position, 0
         pose_frame = frame
 
-    state = target.trajectory.get_state(pose_frame)
+    state = target.get_state(pose_frame)
     return state.location, state.heading
 
 

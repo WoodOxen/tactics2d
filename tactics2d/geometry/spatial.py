@@ -6,6 +6,8 @@
 import numpy as np
 from shapely.affinity import affine_transform
 from shapely.geometry import LinearRing, Polygon
+from shapely.ops import unary_union
+from shapely.strtree import STRtree
 
 
 def as_point(point, name: str = "point") -> np.ndarray:
@@ -41,6 +43,12 @@ def heading_unit(heading: float) -> np.ndarray:
     """
     heading = float(heading)
     return np.array([np.cos(heading), np.sin(heading)], dtype=float)
+
+
+def left_normal(heading: float) -> np.ndarray:
+    """Return the unit left-normal vector of a heading angle."""
+    heading = float(heading)
+    return np.array([-np.sin(heading), np.cos(heading)], dtype=float)
 
 
 def normalize_angle(angle: float) -> float:
@@ -375,3 +383,29 @@ def cubic_hermite_points(
         + p1[np.newaxis, :] * h01[:, np.newaxis]
         + t1[np.newaxis, :] * h11[:, np.newaxis]
     )
+
+
+class SurfaceIndex:
+    """Query buffered polygon coverage around a footprint.
+
+    Coordinates and ``buffer_m`` use metres. Supply valid surface polygons and
+    positive-area footprints. ``tree`` and ``polygons`` support local geometry
+    queries; buffering follows the union, preserving shared surface boundaries.
+    """
+
+    def __init__(self, polygons: list[Polygon], buffer_m: float):
+        self.polygons = polygons
+        self.buffer_m = buffer_m
+        self.tree = STRtree(polygons)
+
+    def outside_fraction(self, footprint: Polygon) -> float:
+        """Return the vehicle area outside nearby lane surfaces."""
+        query = footprint.buffer(self.buffer_m) if self.buffer_m else footprint
+        indices = self.tree.query(query, predicate="intersects")
+        if not len(indices):
+            return 1.0
+        candidates = [self.polygons[int(index)] for index in indices]
+        surface = unary_union(candidates)
+        if self.buffer_m:
+            surface = surface.buffer(self.buffer_m)
+        return float(footprint.difference(surface).area / footprint.area)

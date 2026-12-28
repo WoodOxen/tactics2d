@@ -8,7 +8,8 @@ from dataclasses import asdict
 from importlib.resources import files
 from pathlib import Path
 
-from .map_extraction import _shape
+from tactics2d.map.extraction.clipping import lane_shape as _shape
+
 from .quality import summarize
 
 

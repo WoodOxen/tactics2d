@@ -3,10 +3,11 @@
 
 """Offline, self-contained traffic scenes built from native Tactics2D objects."""
 
+from tactics2d.map.extraction import MapFilter
+
 from .benchmark import ExportBenchmark, benchmark_export
 from .builder import ScenarioBuilder, validate_manifests
 from .catalog import ScenarioCatalog, ScenarioEntry
-from .map_extraction import MapFilter
 from .quality import ScenarioQuality
 from .scenario import Scenario
 from .screening import QualityRules, ScreeningResult, TrackQuality

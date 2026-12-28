@@ -12,6 +12,22 @@ from threading import Barrier
 import pytest
 
 from tactics2d.behavior import BehaviorModelBase, BehaviorRolloutResult
+from tactics2d.behavior.lane_access import routing_participant
+from tactics2d.participant.element import Pedestrian, Vehicle
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [("medium_car", "car"), ("vehicle", "car"), ("bus", "bus"), ("emergency", "emergency")],
+)
+def test_vehicle_access_uses_the_declared_type(name, expected):
+    vehicle = Vehicle(1, type_=name)
+    assert vehicle.type_ == name
+    assert routing_participant(vehicle) == expected
+
+
+def test_non_vehicle_observations_do_not_use_car_permissions():
+    assert routing_participant(Pedestrian(1)) is None
 
 
 def test_public_module_and_configs_do_not_import_torch():
@@ -85,6 +101,15 @@ def test_predict_batch_dispatches_across_workers():
     result = model.predict_batch({}, None, [10, 20], agent_ids=[1])
 
     assert result == {10: {1: (10, 1)}, 20: {1: (20, 1)}}
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("workers", [1, 2])
+def test_predict_batch_reuses_agent_id_iterator(workers):
+    results = _StubModel().predict_batch(
+        {}, None, [10, 20], agent_ids=iter([1]), max_workers=workers
+    )
+    assert results == {10: {1: (10, 1)}, 20: {1: (20, 1)}}
 
 
 @pytest.mark.integration
