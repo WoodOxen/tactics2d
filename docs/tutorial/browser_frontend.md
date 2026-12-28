@@ -274,9 +274,16 @@ capture frame rate is bounded by the browser's rendering speed.
 The 帧录制 controls in the sidebar 录制 section capture every frame payload
 published by the server into a JSONL file, one line per frame. Recording starts with the
 current scene snapshot so a replay reproduces the full scene, and it is not
-thinned when the browser drops frames. Saved recordings appear in the 回放
-dropdown and stream back through the same pipeline as dataset previews
-(pause, stop, and the progress bar work the same way).
+thinned when the browser drops frames. Select a saved recording in the 回放
+dropdown. Recordings and dataset previews share the pause, resume and stop controls.
+The progress bar counts processed frames in the current pass, including frames
+dropped when the browser is busy. The sent count excludes drops and accumulates
+across loops.
+
+Both sources use `max_fps` (default 30, clamped to 1–100). The frame interval
+includes sensor preparation and waiting for the browser to acknowledge the frame.
+Pausing during preparation keeps that frame for resume. An empty dataset preview
+finishes immediately, even when looping.
 
 Recordings are stored in `~/.cache/tactics2d/recordings/` by default; set
 `TACTICS2D_RECORD_DIR` to override. The HTTP API:

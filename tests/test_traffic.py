@@ -6,7 +6,19 @@
 from shapely.geometry import LinearRing, box
 
 from tactics2d.map.element import Lane
-from tactics2d.traffic.event_detection import OffLane
+from tactics2d.traffic.event_detection import NoAction, OffLane
+
+
+def test_no_action_reset_discards_the_previous_episode_pose():
+    detector = NoAction(max_step=1)
+    pose = box(0, 0, 2, 4)
+    for _ in range(2):
+        assert not detector.update(pose)
+        assert not detector.update(pose)
+        assert detector.update(pose)
+        detector.reset()
+        assert detector.last_pose is None
+        assert detector.cnt_no_action == 0
 
 
 def test_off_lane_checks_the_whole_footprint_across_tiles():

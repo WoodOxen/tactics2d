@@ -83,7 +83,7 @@ class LimSimRolloutRunner:
                 )
             routes = route_map
             if routes is None:
-                from tactics2d.dataset_parser.route_extractor import extract_all_lane_sequences
+                from tactics2d.routing import extract_all_lane_sequences
 
                 routes = extract_all_lane_sequences(scene, map_, take_over, agent_ids=controlled)
             return routes, background

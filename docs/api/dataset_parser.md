@@ -2,7 +2,7 @@
 
 # Dataset parsers {#dataset-parsers}
 
-Read recorded trajectories and maps, then match participants to lanes.
+Read recorded trajectories and maps, then [match participants to lanes](routing.md#recorded-routes).
 
 [Supported datasets](../dataset_support/index.md) · [Visualize a recording](../tutorial/dataset_visualization.ipynb)
 
@@ -22,6 +22,10 @@ and either a `dataset` iterator or the `file` and `folder` arguments.
 - DLP uses the original token for the key, participant and trajectory. Static obstacles carry
   the recording lifetime, so later windows can still include them. After parsing, `parser.frame_ids`
   lists the selected timestamps in milliseconds, including frames with no moving agents.
+  Reuse one `DLPParser` for several windows. The first nonempty request indexes the
+  recording, which costs time and memory even for a short window. A different recording
+  or a change to the frame or instance files invalidates the index. Each call creates
+  independent participants and states.
 - NGSIM uses integer IDs. Time filters and returned bounds use `Frame_ID * 100` milliseconds.
   Pass integers or their decimal strings to `ids`. The parser rejects fractional IDs.
 - For WOMD and nuPlan, a reconstructed boundary can lack a source road line. The lane retains
@@ -29,6 +33,13 @@ and either a `dataset` iterator or the `file` and `folder` arguments.
 - Participant filters match a parser's `type_` label or its lowercase class name. For example,
   Argoverse 2 preserves `bus` and `motorcycle` for vehicles and cyclists respectively.
   A parser that only supplies the broad class cannot recover the original subtype.
+- Each dataset supplies its own participant classes, type labels and default dimensions
+  in metres. Argoverse 2 and nuPlan keep unknown labels on `Other`. DriveInsightD
+  treats an unrecognized vehicle category as a car. LevelX and DLP require a known label.
+- DriveInsightD reads the available length, width and height from the vehicle or
+  pedestrian's `Dimensions` element. For cyclists and pedestrians, WOMD averages
+  each dimension over valid observations where that measurement is finite and positive.
+  Missing values use the [participant defaults](participant.md#templates-for-traffic-participants).
 
 ::: tactics2d.dataset_parser
     options: {toc_label: Dataset parser API}

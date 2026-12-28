@@ -4,6 +4,11 @@
 
 通过 Gymnasium 接口控制车辆泊入车位或沿赛道行驶。
 
+两个环境都通过 `info["scenario_status"]` 报告 `ScenarioStatus.NO_ACTION`、
+`OUT_BOUND` 和 `TIME_EXCEEDED`。三者都会截断回合，此时
+`info["traffic_status"]` 保持 `TrafficStatus.NORMAL`。碰撞和驶离车道各有对应的交通状态。
+两种枚举有相同的整数值，请用对应的枚举判断各字段。重置会清空上一回合的静止检测记录。
+
 [训练泊车智能体](../tutorial/train_parking_demo.ipynb) · [控制赛车](../tutorial/racing_pure_pursuit_demo.ipynb)
 
 ## 跟踪录制车辆

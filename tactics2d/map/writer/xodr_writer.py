@@ -5,7 +5,7 @@
 
 Writes a Tactics2D ``Map`` object to an OpenDRIVE (.xodr) XML tree.
 Each ``Lane`` becomes one ``<road>`` element with a single driving lane.
-Centre-lines are derived from left and right boundaries, fitted to
+Left boundaries serve as road reference lines and are fitted to
 ``paramPoly3`` geometries per segment.  Lane width is fitted to a cubic
 polynomial.  Predecessor / successor links and junction groups are inferred
 from lane endpoint proximity.
@@ -16,9 +16,24 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 
 import numpy as np
+import shapely
 from shapely.geometry import LineString
 
+from tactics2d.geometry.polyline import sample_line_distances
 from tactics2d.interpolator.param_poly3 import ParamPoly3, split_polyline
+from tactics2d.map.element import Lane, Map
+
+
+def _boundary_length(line: LineString | None) -> float:
+    """Return zero for boundaries too short for a paramPoly3 fit."""
+    length = shapely.length(line)
+    return length if 1e-6 <= length < np.inf else 0.0
+
+
+def _sample_reference(left: LineString, length: float) -> np.ndarray:
+    count = max(2, int(length / 0.1))
+    stations = length * np.arange(count) / (count - 1)
+    return shapely.get_coordinates(shapely.line_interpolate_point(left, stations))
 
 
 class _TopologyBuilder:
@@ -45,10 +60,6 @@ class _TopologyBuilder:
                 return i
         return None
 
-    def _endpoint(self, lane, which: str) -> tuple:
-        coords = list(lane.left_side.coords)
-        return coords[0] if which == "start" else coords[-1]
-
     @staticmethod
     def _dist(a: tuple, b: tuple) -> float:
         return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
@@ -57,12 +68,12 @@ class _TopologyBuilder:
         lanes = self._map.lanes
         ids = list(lanes.keys())
 
-        for lid in ids:
+        starts, ends = {}, {}
+        for lid, lane in lanes.items():
             self.predecessors[lid] = []
             self.successors[lid] = []
-
-        starts = {lid: self._endpoint(lanes[lid], "start") for lid in ids}
-        ends = {lid: self._endpoint(lanes[lid], "end") for lid in ids}
+            coords = lane.left_side.coords
+            starts[lid], ends[lid] = coords[0], coords[-1]
 
         for a in ids:
             for b in ids:
@@ -98,9 +109,8 @@ class XodrWriter:
     """Writes a Tactics2D Map to an OpenDRIVE XODR XML tree.
 
     Each Tactics2D ``Lane`` becomes one ``<road>`` with a single
-    ``<lane>`` on the right side of its centreline.  The centreline is
-    interpolated from ``Lane.left_side`` and ``Lane.right_side``, and
-    lane width is fitted to a cubic polynomial in arc-length.
+    ``<lane>`` on the right of the reference line sampled from ``Lane.left_side``.
+    Widths between the two boundaries are fitted to a cubic polynomial in metres.
     Predecessor / successor links and junction groups are inferred from
     lane endpoint proximity.
 
@@ -130,7 +140,7 @@ class XodrWriter:
     def build(self, map_: Map) -> ET.Element:
         """Build a complete OpenDRIVE XML tree from a Tactics2D ``Map``.
 
-        Iterates every lane in *map_*, computes centreline geometry and
+        Iterates every lane in *map_*, computes reference lines and
         width polynomials, and assembles ``<road>`` elements.  Topology
         and junction groups are inferred from lane endpoint proximity.
 
@@ -140,16 +150,26 @@ class XodrWriter:
 
         Returns:
             An ``<OpenDRIVE>`` ``ET.Element`` ready for serialisation.
+
+        Raises:
+            ValueError: A lane lacks its left boundary or a supplied boundary
+                has a non-finite length or is shorter than 1 µm. An absent
+                right boundary uses a constant width of 3.5 m.
         """
+        lengths = {}
+        for lane_id, lane in map_.lanes.items():
+            lengths[lane_id] = _boundary_length(lane.left_side)
+            if not lengths[lane_id]:
+                raise ValueError(
+                    f"Lane {lane_id!r} requires a finite left boundary of at least 1 µm."
+                )
         topology = _TopologyBuilder(map_)
 
         root = ET.Element("OpenDRIVE")
         self.write_header(root)
 
         for lane_id, lane in map_.lanes.items():
-            pts = self._get_centerline(lane)
-            if len(pts) < 2:
-                continue
+            pts = _sample_reference(lane.left_side, lengths[lane_id])
 
             jid = topology.junction_id_for(lane_id)
             preds = topology.predecessors.get(lane_id, [])
@@ -187,7 +207,7 @@ class XodrWriter:
         root: ET.Element,
         lane,
         map_: Map,
-        centerline_pts: list,
+        centerline_pts: list | np.ndarray,
         predecessors: list,
         successors: list,
         junction_id: int | None,
@@ -199,7 +219,7 @@ class XodrWriter:
             root: Parent ``<OpenDRIVE>`` element.
             lane: Tactics2D ``Lane`` object.
             map_: Tactics2D ``Map`` for roadline lookups.
-            centerline_pts: (x, y) tuples for the lane centreline.
+            centerline_pts: XY points of the road reference line in metres.
             predecessors: Lane IDs that precede this lane.
             successors: Lane IDs that follow this lane.
             junction_id: Junction index if this lane is part of a
@@ -235,16 +255,16 @@ class XodrWriter:
 
         return road
 
-    def write_plan_view(self, road_elem: ET.Element, pts: list) -> None:
+    def write_plan_view(self, road_elem: ET.Element, pts: list | np.ndarray) -> None:
         """Write the ``<planView>`` element using ``paramPoly3`` geometry.
 
-        The centreline is split into segments no longer than
+        The reference line is split into segments no longer than
         ``_MAX_SEG_LENGTH``, and each segment is fitted to a parametric
         cubic polynomial.
 
         Args:
             road_elem: The ``<road>`` element to append to.
-            pts: List of (x, y) tuples for the road centreline.
+            pts: XY points of the road reference line in metres.
         """
         plan_view = ET.SubElement(road_elem, "planView")
         s_offset = 0.0
@@ -276,9 +296,9 @@ class XodrWriter:
     def write_lanes(self, road_elem: ET.Element, lane, map_: Map) -> None:
         """Write the ``<lanes>`` element with a single right-side lane.
 
-        Lane width is fitted to a cubic polynomial.  RoadMark types are
-        reverse-mapped from ``RoadLine.subtype``.  Speed limits are
-        written as ``<speed>`` children in km/h.
+        Lane width is fitted to a cubic polynomial. This standalone operation
+        uses 3.5 m if either boundary is absent. RoadMark types are reverse-mapped
+        from ``RoadLine.subtype``. Speed limits are written in km/h.
 
         Args:
             road_elem: The ``<road>`` element to append to.
@@ -426,67 +446,31 @@ class XodrWriter:
                         conn_id += 1
 
     @staticmethod
-    def _get_centerline(lane) -> list:
-        """Get the reference line for an OpenDRIVE road.
+    def reference_line_points(lane: Lane) -> np.ndarray:
+        """Sample the left boundary for the single right-side OpenDRIVE lane.
 
-        In OpenDRIVE, the reference line is the left boundary of the
-        rightmost lane section. Since we write a single lane with id=-1
-        (right side), the reference line should be the lane's left_side
-        boundary. This ensures adjacent lanes share boundaries without gaps.
-
-        Args:
-            lane: Tactics2D Lane object.
-
-        Returns:
-            List of (x, y) tuples for the reference line.
+        Return travel-oriented XY points in metres with shape (N, 2), or an
+        empty array if the left boundary is absent, non-finite or shorter than 1 µm.
         """
         left = lane.left_side
-        if left is None:
-            return []
-        if left.length < 1e-6:
-            return []
-        n = max(2, int(left.length / 0.1))
-        return [
-            (
-                left.interpolate(left.length * i / (n - 1)).x,
-                left.interpolate(left.length * i / (n - 1)).y,
-            )
-            for i in range(n)
-        ]
+        length = _boundary_length(left)
+        if not length:
+            return np.empty((0, 2))
+        return _sample_reference(left, length)
 
     @staticmethod
-    def _sample_widths(lane, n: int = 20) -> np.ndarray:
-        """Sample lane width at *n* evenly spaced normalised positions.
-
-        Args:
-            lane: Tactics2D ``Lane`` object.
-            n: Number of samples. Defaults to 20.
-
-        Returns:
-            1-D array of width values in metres.
-        """
+    def _fit_width(lane: Lane) -> tuple[float, float, float, float]:
         left, right = lane.left_side, lane.right_side
         if left is None or right is None:
-            return np.array([3.5])
-        s_vals = np.linspace(0, 1, n)
-        return np.array(
-            [
-                left.interpolate(s, normalized=True).distance(right.interpolate(s, normalized=True))
-                for s in s_vals
-            ]
-        )
-
-    @staticmethod
-    def _fit_width(lane) -> tuple[float, float, float, float]:
-        widths = XodrWriter._sample_widths(lane)
-        n = len(widths)
-        if n < 2:
-            return (float(widths[0]), 0.0, 0.0, 0.0)
-        length = min(lane.left_side.length, lane.right_side.length)
-        s = np.linspace(0, length, n)
-        coeffs = np.polyfit(s, widths, min(3, n - 1))
-        coeffs = np.concatenate([np.zeros(4 - len(coeffs)), coeffs])
-        d, c, b, a = coeffs
+            return (3.5, 0.0, 0.0, 0.0)
+        right_length = _boundary_length(right)
+        if not right_length:
+            raise ValueError(
+                f"Lane {lane.id_!r} requires a finite right boundary of at least 1 µm."
+            )
+        widths = sample_line_distances(left, right, 20)
+        s = np.linspace(0, min(left.length, right_length), len(widths))
+        d, c, b, a = np.polyfit(s, widths, 3)
         return (float(a), float(b), float(c), float(d))
 
     @staticmethod

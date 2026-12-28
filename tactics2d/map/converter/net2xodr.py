@@ -40,6 +40,9 @@ class Net2XodrConverter:
 
         Returns:
             str: The output file path.
+
+        Raises:
+            ValueError: A parsed lane has an unusable OpenDRIVE boundary.
         """
         map_ = NetXMLParser().parse(input_path)
         writer = XodrWriter()
@@ -48,13 +51,12 @@ class Net2XodrConverter:
         writer.write_header(root)
 
         for lane_id, lane in map_.lanes.items():
-            pts = writer._get_centerline(lane)
-            if len(pts) < 2:
-                continue
-
             sumo_id = (lane.custom_tags or {}).get("sumo_id", str(lane_id))
+            pts = writer.reference_line_points(lane)
+            if len(pts) < 2:
+                raise ValueError(f"SUMO lane {sumo_id or lane_id!r} has no usable left boundary.")
+
             total_length = float(LineString(pts).length)
-            speed = lane.speed_limit if lane.speed_limit else 50.0 / 3.6
 
             road = ET.SubElement(
                 root,

@@ -468,6 +468,170 @@ def test_replay_task_streams_recording(monkeypatch, tmp_path):
     assert status["sent_frames"] == 3
 
 
+@pytest.fixture(params=["replay", "dataset"])
+def playback(request, monkeypatch):
+    stamps = [15, 80]
+    if request.param == "replay":
+        records = [{"frame_id": stamp, "payload": {"frame": stamp}} for stamp in stamps]
+        monkeypatch.setattr(server_module, "_load_recording", lambda path: records)
+        return server_module._run_recording_replay, {"name": "trip"}
+
+    async def load_scene(payload):
+        return SimpleNamespace(
+            sensor_id="camera",
+            actual_time_range=(15, 80),
+            iter_frames=lambda: stamps,
+            sensor_for_frame=lambda stamp: {"id": "camera", "frame": stamp},
+        )
+
+    monkeypatch.setattr(server_module, "_load_preview_scene", load_scene)
+    return server_module._run_dataset_preview, {"dataset": "test"}
+
+
+def test_playback_pause_loop_and_cancel(playback):
+    run, payload = playback
+
+    async def exercise():
+        status, frames = {}, []
+        blocked = asyncio.Event()
+
+        class PauseEvent(asyncio.Event):
+            async def wait(self):
+                if not self.is_set():
+                    blocked.set()
+                return await super().wait()
+
+        gate = PauseEvent()
+        gate.set()
+
+        async def publish(data, **options):
+            frames.append((data, options, status.copy()))
+            if len(frames) in (1, 3):
+                gate.clear()
+            if len(frames) == 2:
+                return {"status": "dropped", "dropped_frames": 4}
+            return {"status": "ok"}
+
+        manager = SimpleNamespace(publish_frame=publish)
+        task = asyncio.create_task(
+            run(manager, status, dict(payload, loop=True, max_fps=200), gate)
+        )
+        await asyncio.wait_for(blocked.wait(), timeout=2)
+        assert status["status"] == "paused" and status["paused"]
+        assert status["progress"] == 0.5 and status["sent_frames"] == 1
+        assert len(frames) == 1
+        blocked.clear()
+        gate.set()
+        await asyncio.wait_for(blocked.wait(), timeout=2)
+        assert [options["frame_id"] for _, options, _ in frames] == [15, 80, 15]
+        assert frames[-1][2]["progress"] == 1
+        assert status["frame_index"] == 1 and status["loop_count"] == 1
+        assert status["sent_frames"] == 2 and status["dropped_frames"] == 4
+        first, options, initial = frames[0]
+        assert options == dict(frame_id=15, wait_ack=True, ack_timeout=0.01, drop_if_busy=True)
+        if "name" in payload:
+            assert first == {"frame": 15}
+            assert initial["recording"] == "trip" and initial["message"] == "replaying"
+        else:
+            assert first["sensors"] == [{"id": "camera", "frame": 15}]
+            assert first["layout"] == "grid" and first["remove_missing_sensors"]
+            assert initial["actual_time_range"] == (15, 80)
+        task.cancel()
+        await task
+        assert status["status"] == "stopped" and not status["paused"]
+
+    asyncio.run(exercise())
+
+
+def test_playback_invalid_fps_reports_error(playback):
+    run, payload = playback
+    status = {}
+
+    async def exercise():
+        await run(None, status, dict(payload, max_fps="invalid"), asyncio.Event())
+
+    asyncio.run(exercise())
+    assert status["status"] == "error" and "invalid" in status["message"]
+
+
+def test_empty_dataset_finishes_even_when_looping(monkeypatch):
+    async def load(payload):
+        return SimpleNamespace(sensor_id="empty", actual_time_range=(0, 0), iter_frames=lambda: [])
+
+    async def exercise():
+        status = {}
+        await server_module._run_dataset_preview(None, status, {"loop": True}, asyncio.Event())
+        assert status["status"] == "complete" and status["total_frames"] == 0
+        assert status["progress"] == 1 and status["sent_frames"] == 0
+
+    monkeypatch.setattr(server_module, "_load_preview_scene", load)
+    asyncio.run(exercise())
+
+
+def test_playback_subtracts_processing_time_from_frame_interval(playback, monkeypatch):
+    run, payload = playback
+    delays = []
+    now = 0.0
+
+    async def publish(data, **options):
+        nonlocal now
+        now += 0.25 if options["frame_id"] == 15 else 1.5
+        return {"status": "ok"}
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    async def exercise():
+        gate = asyncio.Event()
+        gate.set()
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio.get_running_loop(), "time", lambda: now)
+            patch.setattr(asyncio, "sleep", sleep)
+            await run(SimpleNamespace(publish_frame=publish), {}, dict(payload, max_fps=0), gate)
+
+    asyncio.run(exercise())
+    # Zero FPS is clamped to 1. A late frame still yields to pause and stop requests.
+    assert delays == [0.75, 0.0]
+
+
+def test_dataset_pause_during_sensor_preparation(monkeypatch):
+    async def exercise():
+        gate = asyncio.Event()
+        gate.set()
+        status, frames = {}, []
+
+        async def prepare(func, frame):
+            gate.clear()
+            return func(frame)
+
+        async def load(payload):
+            return SimpleNamespace(
+                sensor_id="sensor",
+                actual_time_range=(0, 0),
+                iter_frames=lambda: [0],
+                sensor_for_frame=lambda frame: {"id": "sensor"},
+            )
+
+        async def publish(data, **options):
+            frames.append(data)
+            return {"status": "ok"}
+
+        monkeypatch.setattr(server_module, "_load_preview_scene", load)
+        monkeypatch.setattr(server_module, "_to_thread", prepare)
+        task = asyncio.create_task(
+            server_module._run_dataset_preview(
+                SimpleNamespace(publish_frame=publish), status, {}, gate
+            )
+        )
+        await asyncio.sleep(0)
+        assert not frames and status["status"] == "paused"
+        gate.set()
+        await asyncio.wait_for(task, timeout=2)
+        assert len(frames) == 1 and status["status"] == "complete"
+
+    asyncio.run(exercise())
+
+
 def test_discover_maps_includes_scanned_osm_files(monkeypatch, tmp_path):
     osm = tmp_path / "custom" / "my_map.osm"
     osm.parent.mkdir(parents=True)

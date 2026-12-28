@@ -29,6 +29,9 @@ from tactics2d.traffic.event_detection import (
     TimeExceed,
 )
 
+from .ego_snapshot import build_ego_snapshot
+from .episode_status import check_scenario_limits, episode_flags
+
 MAX_STEER = 0.524  # 0.75
 MAX_ACCEL = 2.0
 
@@ -64,7 +67,7 @@ class ParkingEnv(gym.Env):
 
     Completing the task earns 5 when the intersection over union (IoU) of
     the vehicle footprint and target area reaches 0.95. A static collision
-    or leaving the map costs 5. Exceeding the step limit costs 1.
+    or leaving the map costs 5. Exceeding the step or inactivity limit costs 1.
 
     While parking, the reward includes a time penalty, the difference between
     the current IoU and the best previous IoU, and a bonus for reducing the
@@ -142,16 +145,17 @@ class ParkingEnv(gym.Env):
     def _get_reward(
         self, scenario_status: ScenarioStatus, traffic_status: TrafficStatus, iou: float
     ):
-        if traffic_status == TrafficStatus.COLLISION_STATIC:
+        if (
+            traffic_status is TrafficStatus.COLLISION_STATIC
+            or scenario_status is ScenarioStatus.OUT_BOUND
+        ):
             reward = -5
         elif (
-            scenario_status == ScenarioStatus.TIME_EXCEEDED
-            or scenario_status == ScenarioStatus.NO_ACTION
+            scenario_status is ScenarioStatus.TIME_EXCEEDED
+            or scenario_status is ScenarioStatus.NO_ACTION
         ):
             reward = -1
-        elif scenario_status == ScenarioStatus.OUT_BOUND:
-            reward = -5
-        elif scenario_status == ScenarioStatus.COMPLETED:
+        elif scenario_status is ScenarioStatus.COMPLETED:
             reward = 5
         else:
             time_penalty = -np.tanh(self.scenario_manager.cnt_step / self.max_step) * 0.001
@@ -235,12 +239,7 @@ class ParkingEnv(gym.Env):
         observations = self.scenario_manager.update(steering, accel)
         scenario_status, traffic_status, iou = self.scenario_manager.check_status(action)
 
-        terminated = False
-        truncated = False
-        if scenario_status == ScenarioStatus.COMPLETED:
-            terminated = True
-        elif (scenario_status != ScenarioStatus.NORMAL) or (traffic_status != TrafficStatus.NORMAL):
-            truncated = True
+        terminated, truncated = episode_flags(scenario_status, traffic_status)
 
         reward = self._get_reward(scenario_status, traffic_status, iou)
 
@@ -280,8 +279,8 @@ class ParkingEnv(gym.Env):
         infos = self._get_infos(
             self.scenario_manager.agent.current_state,
             observations,
-            ScenarioStatus.NORMAL,
-            TrafficStatus.NORMAL,
+            self.scenario_manager.scenario_status,
+            self.scenario_manager.traffic_status,
         )
         self._min_dist_to_target = np.linalg.norm(
             np.array(
@@ -362,43 +361,27 @@ class ParkingEnv(gym.Env):
             return self.get_observation()
 
         def check_status(self, action: np.ndarray):
-            scenario_status = ScenarioStatus.NORMAL
-            traffic_status = TrafficStatus.NORMAL
             agent_pose = Polygon(self.agent.get_pose())
-
-            is_time_exceed = self.status_checklist["time_exceed"].update()
-            if is_time_exceed:
-                scenario_status = ScenarioStatus.TIME_EXCEEDED
-                return scenario_status, traffic_status, None
-
-            is_no_action = self.status_checklist["no_action"].update(agent_pose)
-            if is_no_action:
-                traffic_status = ScenarioStatus.NO_ACTION
-                return scenario_status, traffic_status, None
-
-            is_out_bound = self.status_checklist["out_bound"].update(agent_pose)
-            if is_out_bound:
-                scenario_status = ScenarioStatus.OUT_BOUND
-                return scenario_status, traffic_status, None
-
-            is_collision = self.status_checklist["collision"].update(agent_pose)
-            if is_collision:
-                scenario_status = ScenarioStatus.FAILED
-                traffic_status = TrafficStatus.COLLISION_STATIC
-                return scenario_status, traffic_status, None
-
-            is_completed, iou = self.status_checklist["completed"].update(agent_pose)
-            if is_completed:
-                scenario_status = ScenarioStatus.COMPLETED
-                return scenario_status, traffic_status, iou
-
-            return scenario_status, traffic_status, iou
+            self.scenario_status = check_scenario_limits(self.status_checklist, agent_pose)
+            self.traffic_status = TrafficStatus.NORMAL
+            iou = None
+            if self.scenario_status is ScenarioStatus.NORMAL:
+                if self.status_checklist["collision"].update(agent_pose):
+                    self.scenario_status = ScenarioStatus.FAILED
+                    self.traffic_status = TrafficStatus.COLLISION_STATIC
+                else:
+                    completed, iou = self.status_checklist["completed"].update(agent_pose)
+                    if completed:
+                        self.scenario_status = ScenarioStatus.COMPLETED
+            return self.scenario_status, self.traffic_status, iou
 
         def render(self):
             self.render_manager.render()
 
         def reset(self):
             self.cnt_step = 0
+            self.scenario_status = ScenarioStatus.NORMAL
+            self.traffic_status = TrafficStatus.NORMAL
 
             # reset map
             self.map_.reset()
@@ -446,46 +429,4 @@ class ParkingEnv(gym.Env):
         super().close()
 
     def _build_snapshot(self) -> "SceneSnapshot":
-        """Build a SceneSnapshot from current scenario state.
-
-        Returns:
-            A :class:`~tactics2d.display.SceneSnapshot` for the current frame.
-        """
-        from tactics2d.display.snapshot import CameraMetadata, ParticipantElement, SceneSnapshot
-
-        agent = self.scenario_manager.agent
-        state = agent.current_state
-        participants = self.scenario_manager.participants
-
-        # Build participant element
-        pose = agent.get_pose()
-        participant_elements = {}
-        for pid, p in participants.items():
-            element = ParticipantElement(
-                id_=pid,
-                shape="polygon",
-                geometry=list(pose.coords) if pid == 0 else [],
-                position=(state.x, state.y),
-                rotation=state.heading,
-                type_="vehicle",
-                velocity=(state.vx, state.vy),
-                length=p.length,
-                width=p.width,
-            )
-            participant_elements[pid] = element
-
-        cameras = [
-            CameraMetadata(
-                id_="ego-camera",
-                position=(state.x, state.y),
-                yaw=state.heading,
-                perception_range=20.0,
-            )
-        ]
-
-        return SceneSnapshot(
-            frame=self.scenario_manager.cnt_step,
-            participants=participant_elements,
-            cameras=cameras,
-            ego_participant_id=0,
-        )
+        return build_ego_snapshot(self.scenario_manager, perception_range=20.0)

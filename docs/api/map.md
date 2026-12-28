@@ -5,9 +5,31 @@
 Import [OSM](#tactics2d.map.parser.OSMParser){#imported-geometry}, [SUMO](#tactics2d.map.parser.NetXMLParser){#routing-on-sumo-networks} or [OpenDRIVE](#tactics2d.map.parser.XODRParser){#routing-on-opendrive-networks} maps, or generate a road network.
 Use [lane centerlines](#tactics2d.map.element.Lane.centerline){#lane-centerlines} and connections for [routing](routing.md).
 
+`Map.match_lane()` breaks exact score ties in lane insertion order, after
+applying the candidate filter and route preference. A Lanelet2 lane's explicit
+speed takes precedence over the first valid linked speed rule in document order.
+The parser accepts references in either direction and stores the limit in m/s.
+
+Stop signs can use an `(x, y)` pair in metres or a Shapely `Point` for their position.
+`SemanticMapQuery.get_stop_targets()` returns a `Point` for route projection and leaves the original position unchanged.
+
+`Lane.get_width()` averages [paired boundary distances](geometry.md) in metres and
+returns the caller's default if either side is missing or has zero length.
+`XodrWriter.reference_line_points(lane)` samples the left boundary because the writer
+places one lane to the right of each road reference line. The width polynomial uses
+20 paired samples, with a constant 3.5 m width when the right boundary is missing.
+`XodrWriter.build()` requires a left boundary. Each supplied side must be finite
+and at least 1 µm long. An unusable side raises `ValueError` with the lane ID.
+A centerline alone does not determine the reference line for this export.
+
 Use [`DraftMap.copy()`](#tactics2d.map.DraftMap.copy) to edit a road layout independently. The copy keeps element IDs, named interfaces and their aliases, and builds its spatial index on the first spatial query.
 
 [Road interfaces](#tactics2d.map.generator.road_segment.interface) · [Lane pairing at intersections](#tactics2d.map.generator.road_segment.intersection.movement.pair_movement_lanes) · [Visualize a map and its traffic](../tutorial/dataset_visualization.ipynb)
+
+When a lane opens or closes, `RoadTransition.build_on_reference()` can take exact
+boundary points and a heading in radians at the narrow end. If the taper overlaps
+there and the usual fits fail, it keeps the through lane aligned and restores
+the taper width one sample from the tip. The same cross-section checks still apply.
 
 ## Extract a local map
 
@@ -76,7 +98,14 @@ the right-to-left cross section and the retained strip. Share a mutable cache wi
     options: {heading_level: 3, show_root_full_path: false, members: [fit_road_approach, iter_approach_segments, build_region_interfaces]}
 
 ::: tactics2d.map.generator.road_segment.lane_geometry
-    options: {heading_level: 3, show_root_full_path: false, members: [pin_lane_centerline]}
+    options: {heading_level: 3, show_root_full_path: false, members: [pin_lane_centerline, pinned_lane_boundaries, lane_polygons]}
+
+Ramps and roundabout connectors use `build_lane_with_markings` to allocate IDs in
+left marking, right marking, lane order. Each generator chooses the markings and
+connection geometry. Ring arcs continue to allocate their outer boundary first.
+
+::: tactics2d.map.generator.road_segment.elements
+    options: {heading_level: 3, show_root_full_path: false, members: [build_lane_with_markings]}
 
 ::: tactics2d.map.generator.road_segment.boundary
     options: {heading_level: 3, show_root_full_path: false, members: [build_road_boundaries, build_road_boundaries_with_controls]}
@@ -98,6 +127,11 @@ Reuse `previous_attempts` only when the station budget changes. An exact match s
 
 ::: tactics2d.map.generator.road_segment.intersection.movement
     options: {heading_level: 3, show_root_full_path: false, members: [pair_movement_lanes]}
+
+The connector search chooses which curves to try and when to stop. The
+`connector_validation` module checks the lane boundaries, curvature and pavement
+coverage. The existing `connector` imports for `ConnectorSurface` and the surface
+checks remain available.
 
 `iter_connector_templates` tries a circular fillet followed by a Bezier curve. Each
 `ConnectorSurface` has valid lane geometry. Check `curvature_excess` and pavement coverage
@@ -136,4 +170,4 @@ through `movement_pavement` and allow up to 0.01 m² of lane area outside that b
     options: {heading_level: 3, show_root_full_path: false, members: [movement_pavement, plan_region_movements, guided_movement_geometries, build_movement_lane, assemble_lane_paths, build_region_movement_geometries, build_intersection_in_region, IntersectionMovementError]}
 
 ::: tactics2d.map.generator.road_segment.elements
-    options: {heading_level: 3, show_root_full_path: false, members: [build_lane_with_virtual_boundaries]}
+    options: {heading_level: 3, show_root_full_path: false, members: [build_lane_with_virtual_boundaries, build_parallel_lanes]}

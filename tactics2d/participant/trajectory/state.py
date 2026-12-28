@@ -9,6 +9,13 @@ from typing import Any, Tuple
 import numpy as np
 
 
+def _initialize_cache(assign):
+    assign("_cached_speed", None)
+    assign("_cached_velocity", None)
+    assign("_cached_accel", None)
+    assign("_cached_acceleration", None)
+
+
 class State:
     """This class defines the state element of a trajectory in a 2D Cartesian coordinate system.
 
@@ -47,6 +54,7 @@ class State:
         "yaw_rate": float,
         "slip_angle": float,
     }
+    _fields = tuple(__annotations__)
 
     def __init__(
         self,
@@ -82,26 +90,12 @@ class State:
         Raises:
             ValueError: If the type of the input value cannot be converted to the expected type, the function will raise a ValueError.
         """
-        # Assign fields directly, bypassing the __setattr__ validation machinery
-        # (which guards post-construction attribute sets). Type coercion is done
-        # here once: None is preserved, values already of the declared type are
-        # kept as-is, everything else is converted.
+        # Bind the base setter once to preserve descriptors and shared instance
+        # dictionary keys without invalidating caches during construction.
+        assign = object.__setattr__.__get__(self)
         annotations = self.__annotations__
-        values = (
-            ("frame", frame),
-            ("x", x),
-            ("y", y),
-            ("heading", heading),
-            ("vx", vx),
-            ("vy", vy),
-            ("_speed", speed),
-            ("ax", ax),
-            ("ay", ay),
-            ("_accel", accel),
-            ("yaw_rate", yaw_rate),
-            ("slip_angle", slip_angle),
-        )
-        for name, value in values:
+        values = (frame, x, y, heading, vx, vy, speed, ax, ay, accel, yaw_rate, slip_angle)
+        for name, value in zip(State._fields, values):
             expected = annotations[name]
             if value is not None and not isinstance(value, expected):
                 try:
@@ -110,13 +104,9 @@ class State:
                     raise ValueError(
                         f"Failed to convert {value} to the expected type of {name}: ({expected})."
                     )
-            object.__setattr__(self, name, value)
+            assign(name, value)
 
-        # Initialize cache variables
-        object.__setattr__(self, "_cached_speed", None)
-        object.__setattr__(self, "_cached_velocity", None)
-        object.__setattr__(self, "_cached_accel", None)
-        object.__setattr__(self, "_cached_acceleration", None)
+        _initialize_cache(assign)
 
     def _invalidate_cache(self, attr_name: str) -> None:
         """Invalidate cache based on which attribute changed."""
@@ -248,3 +238,23 @@ class State:
         self.ax = ax
         self.ay = ay
         self._accel = np.linalg.norm([self.ax, self.ay])
+
+
+def state_from_observation(frame, x, y, heading, vx, vy, speed, ax, ay) -> State:
+    """Build a State from an integer millisecond stamp and typed, nullable SI measurements."""
+    state = object.__new__(State)
+    assign = object.__setattr__.__get__(state)
+    assign("frame", frame)
+    assign("x", x)
+    assign("y", y)
+    assign("heading", heading)
+    assign("vx", vx)
+    assign("vy", vy)
+    assign("_speed", speed)
+    assign("ax", ax)
+    assign("ay", ay)
+    assign("_accel", None)
+    assign("yaw_rate", None)
+    assign("slip_angle", None)
+    _initialize_cache(assign)
+    return state

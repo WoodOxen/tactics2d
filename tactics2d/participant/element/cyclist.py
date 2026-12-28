@@ -77,26 +77,9 @@ class Cyclist(ParticipantBase):
         """
         super().__init__(id_, type_, trajectory, **kwargs)
 
-        self.load_from_template(type_ if type_ in CYCLIST_TEMPLATE else "cyclist")
-
-        self.steer_range = (-self.max_steer, self.max_steer)
-        self.speed_range = (0, self.max_speed)
-        self.accel_range = (-self.max_decel, self.max_accel)
-
-        if not self.verify:
-            self.physics_model = None
-        elif "physics_model" not in kwargs or kwargs["physics_model"] is None:
-            self.physics_model = SingleTrackKinematics(
-                lf=self.length / 2,
-                lr=self.length / 2,
-                steer_range=self.steer_range,
-                speed_range=self.speed_range,
-                accel_range=self.accel_range,
-            )
-        else:
-            self.physics_model = kwargs["physics_model"]
-
-        self._refresh_geometry()
+        self.physics_model = kwargs.get("physics_model") if self.verify else None
+        self._auto_physics = None
+        self.load_from_template(type_ if type_ in CYCLIST_TEMPLATE else "cyclist", overwrite=False)
 
     def _refresh_geometry(self):
         self._bbox = LinearRing(
@@ -113,7 +96,7 @@ class Cyclist(ParticipantBase):
         return self._bbox
 
     def load_from_template(self, type_name: str, overwrite: bool = True, template: dict = None):
-        """This function automatically complete the missing attributes of the instance based on the template.
+        """Apply a template and refresh the footprint and motion limits.
 
         Args:
             type_name (str): The name of the template parameter set to load.
@@ -131,6 +114,20 @@ class Cyclist(ParticipantBase):
             logging.warning(
                 f"{type_name} is not in the cyclist template. Cannot auto-complete the empty attributes"
             )
+            return
+
+        self.steer_range = (-self.max_steer, self.max_steer)
+        self.speed_range = (0, self.max_speed)
+        self.accel_range = (-self.max_decel, self.max_accel)
+        self._refresh_geometry()
+        if self.verify and self.physics_model is self._auto_physics:
+            self.physics_model = self._auto_physics = SingleTrackKinematics(
+                lf=self.length / 2,
+                lr=self.length / 2,
+                steer_range=self.steer_range,
+                speed_range=self.speed_range,
+                accel_range=self.accel_range,
+            )
 
     def bind_trajectory(self, trajectory: Trajectory):
         """This function binds a trajectory to the cyclist.
@@ -141,20 +138,7 @@ class Cyclist(ParticipantBase):
         Raises:
             TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
         """
-        if not isinstance(trajectory, Trajectory):
-            raise TypeError("The trajectory must be an instance of Trajectory.")
-
-        if self.verify:
-            if not self._verify_trajectory(trajectory):
-                self.trajectory = Trajectory(self.id_)
-                logging.warning(
-                    f"The trajectory is invalid. Cyclist {self.id_} is not bound to the trajectory."
-                )
-            else:
-                self.trajectory = trajectory
-        else:
-            self.trajectory = trajectory
-            logging.debug(f"Cyclist {self.id_} is bound to a trajectory without verification.")
+        self._bind_trajectory(trajectory, "Cyclist")
 
     def get_pose(self, frame: int = None) -> LinearRing:
         """This function gets the pose of the cyclist at the requested frame.

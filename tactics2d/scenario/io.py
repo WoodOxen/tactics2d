@@ -183,9 +183,6 @@ def _restore(record, fps):
     actor = cls(**attrs)
     for key, value in attrs.items():
         setattr(actor, key, value)
-    # These constructors apply a template even when the record supplies dimensions.
-    if cls in (Cyclist, Pedestrian):
-        actor._refresh_geometry()
     traj = Trajectory(actor.id_, fps, stable)
     for row in states:
         measured = {}

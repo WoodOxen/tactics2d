@@ -5,6 +5,23 @@
 
 ### Added
 
+- Read single-track step results by name with `SingleTrackStep` and `DriftStep`.
+  Existing three- and five-value unpacking and physical control names still work.
+- Extract routes from recordings via `tactics2d.routing`. Both dataset parser
+  import paths remain supported.
+- Sample paired lines with `geometry.polyline.interpolate_centerline` and
+  `sample_line_distances`. OpenDRIVE exports use `XodrWriter.reference_line_points`
+  for the left boundary and fit lane widths from paired distances.
+- Build lanes with two independently styled markings using
+  `map.generator.road_segment.elements.build_lane_with_markings`.
+- Share steering limits and reachability checks through `SingleTrackModelBase`.
+  Existing motion model constructors and methods keep their signatures.
+- Measure signed turns, batch curvature magnitudes and local line headings in `geometry.polyline`.
+- Build parallel lanes and lane polygons from ordered boundaries in `map.generator.road_segment`.
+
+- Plan a batch of start and goal pairs with `Router.plan_many(map_, requests)`. The batch
+  shares one graph on an unchanged map and returns one `Route` per request in input order.
+
 - Compute left normals for equally sampled polylines with `polyline.left_normals_batch()`.
 - Build standalone traffic scenarios with typed participant IDs, disjoint time windows,
   local maps and annotations. Export to `.tactics` or `.pt` and audit manifests across batches.
@@ -62,6 +79,18 @@
 
 ### Changed
 
+- Build states directly from typed trajectory observations. Reuse a single
+  recording index for repeated DLP windows while keeping returned states independent.
+- Run the full module CI suite in two groups and collect coverage only on the
+  Ubuntu jobs that upload it.
+- Load display backends and route extraction on demand. Headless runs can use
+  `NullBackend` without importing Web, graphical or dataset integrations.
+- Report unusable OpenDRIVE lane boundaries with a lane-specific `ValueError`.
+  The single right-side lane requires a left boundary and still defaults to
+  3.5 m when the right boundary is absent.
+- Reduce work in trajectory state construction, position-only polyline resampling and
+  intersection connector checks. Preserve candidate order and the 0.01 m² pavement tolerance.
+
 - Migrate the eight spatial planners to `SearchResult` and a single `SearchEvent` callback.
   Read `result.path`, `result.total_cost` and `result.structure` in place of planner-specific
   return tuples. Preserve planner-specific physical inputs and the Router and MCTS interfaces.
@@ -110,6 +139,25 @@
 - Separate lane construction from local candidate selection and final map validation; generate taper, hourglass, and centerline alternatives before returning a `DraftMap`.
 
 ### Fixed
+
+- Accept both coordinate pairs and Shapely points for stop signs when projecting
+  stop targets onto a LimSim route.
+- Allow road transitions to open or close a lane at a fixed narrow endpoint
+  without overlapping the taper boundaries or moving the through lane.
+- Accept the first state of a verified vehicle and reject infeasible transitions
+  without altering the trajectory.
+- Respect signed curvature rates and nonzero initial curvature in `Spiral.get_curve`
+  and OpenDRIVE spiral segments.
+- Draw LiDAR returns at their map positions in Matplotlib, including in exported PNG files.
+- Restore linked Lanelet2 speed limits and their mandatory flags on readback.
+- Resolve exact map matching ties in lane insertion order and trim a recorded
+  route to the visit containing the takeover frame when a lane repeats.
+- Report inactivity and map departure as scenario events in parking and racing.
+  Reset the stationary pose history and release sensor bindings between episodes.
+- Keep supplied cyclist and pedestrian dimensions and motion limits when
+  filling missing attributes from templates.
+- Show recorded playback progress in the browser alongside dataset previews. Respect pauses
+  during sensor generation, finish empty dataset loops and report invalid playback rates.
 
 - Report unsuccessful RRT and RRT* searches with an empty main path and retain their explored
   branch in `partial_path`. Preserve fractional XY coordinates when converting grid paths.

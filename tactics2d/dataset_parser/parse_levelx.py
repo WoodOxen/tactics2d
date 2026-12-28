@@ -15,6 +15,7 @@ from pyproj import Proj
 
 from tactics2d.participant.element import Cyclist, Pedestrian, Vehicle
 
+from .participant_spec import ParticipantSpec
 from .trajectory_assembly import assemble_trajectories, observation_range
 from .trajectory_parse_result import TrajectoryParseResult
 
@@ -34,34 +35,19 @@ class LevelXParser:
 
     _REGISTERED_DATASET = ["highd", "ind", "round", "exid", "unid"]
 
-    _TYPE_MAPPING = {
-        "car": "car",
-        "Car": "car",
-        "van": "van",
-        "truck": "truck",
-        "Truck": "truck",
-        "truck_bus": "bus",
-        "bus": "bus",
-        "trailer": "trailer",
-        "motorcycle": "motorcycle",
-        "bicycle": "bicycle",
-        "cycle": "bicycle",
-        "pedestrian": "pedestrian",
-    }
-
-    _CLASS_MAPPING = {
-        "car": Vehicle,
-        "Car": Vehicle,
-        "van": Vehicle,
-        "truck": Vehicle,
-        "Truck": Vehicle,
-        "truck_bus": Vehicle,
-        "bus": Vehicle,
-        "trailer": Vehicle,
-        "motorcycle": Cyclist,
-        "bicycle": Cyclist,
-        "cycle": Cyclist,
-        "pedestrian": Pedestrian,
+    _PARTICIPANT_SPECS = {
+        "car": ParticipantSpec(Vehicle, "car"),
+        "Car": ParticipantSpec(Vehicle, "car"),
+        "van": ParticipantSpec(Vehicle, "van"),
+        "truck": ParticipantSpec(Vehicle, "truck"),
+        "Truck": ParticipantSpec(Vehicle, "truck"),
+        "truck_bus": ParticipantSpec(Vehicle, "bus"),
+        "bus": ParticipantSpec(Vehicle, "bus"),
+        "trailer": ParticipantSpec(Vehicle, "trailer"),
+        "motorcycle": ParticipantSpec(Cyclist, "motorcycle"),
+        "bicycle": ParticipantSpec(Cyclist, "bicycle"),
+        "cycle": ParticipantSpec(Cyclist, "bicycle"),
+        "pedestrian": ParticipantSpec(Pedestrian, "pedestrian"),
     }
 
     _HIGHD_BOUNDS = {
@@ -216,12 +202,8 @@ class LevelXParser:
         for track_id, kind, length, width in metadata[fields].itertuples(index=False, name=None):
             # A metadata interval can straddle a window with no observations.
             if track_id in trajectories:
-                participants[track_id] = self._CLASS_MAPPING[kind](
-                    id_=track_id,
-                    type_=self._TYPE_MAPPING[kind],
-                    length=length,
-                    width=width,
-                    trajectory=trajectories[track_id],
+                participants[track_id] = self._PARTICIPANT_SPECS[kind].build(
+                    trajectories[track_id], participant_id=track_id, length=length, width=width
                 )
         return TrajectoryParseResult(participants, observation_range(rows["frame"]))
 

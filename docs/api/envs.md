@@ -4,6 +4,12 @@
 
 Use Gymnasium to control a vehicle in a parking space or on a racing track.
 
+In both environments, read `info["scenario_status"]` for `ScenarioStatus.NO_ACTION`,
+`OUT_BOUND` or `TIME_EXCEEDED`. All three truncate the episode and leave
+`info["traffic_status"]` at `TrafficStatus.NORMAL`. A collision or lane departure
+has its own traffic status. Compare each field with its own enum because the
+two enums share integer values. Reset clears the previous episode's motion history.
+
 [Train a parking agent](../tutorial/train_parking_demo.ipynb) · [Drive a racing car](../tutorial/racing_pure_pursuit_demo.ipynb)
 
 ## Track a recorded vehicle

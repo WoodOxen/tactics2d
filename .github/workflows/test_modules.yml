@@ -162,13 +162,17 @@ jobs:
       - name: Run Pytest
         env:
           TEST_SUITE: ${{ needs.authorize-test-modules.outputs.suite }}
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
         shell: bash
         run: |
-          mkdir -p ./tests/runtime
           if [[ "$TEST_SUITE" == public ]]; then
             python -m pytest tests -m "not private_data"
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            python .github/scripts/run_module_tests.py --cov
           else
-            python -m pytest tests --cov=tactics2d --cov-report=xml
+            python .github/scripts/run_module_tests.py
           fi
 
       - name: Upload coverage to Codecov (Ubuntu only)

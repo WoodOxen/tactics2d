@@ -3,6 +3,8 @@
 
 """Tests for lane-level routing."""
 
+from dataclasses import asdict
+
 import numpy as np
 import pytest
 from shapely.geometry import LineString
@@ -64,6 +66,67 @@ def test_router_returns_successor_route():
     assert route.lane_ids == ["A", "B", "E"]
     assert route.total_cost > 0.0
     assert route.path is not None
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("algorithm", ["dijkstra", "a_star"])
+@pytest.mark.parametrize("participant", [None, "car"])
+def test_plan_many_matches_single_routes_in_order(algorithm, participant):
+    map_ = _build_test_map()
+    map_.lanes["C"].subtype = "bicycle_lane"
+    router = Router(algorithm=algorithm, participant=participant)
+    a, e, far = (0.5, 1.0), (1.0, 49.0), (200.0, 300.0)
+    requests = [(far, a), (a, e), (e, a), (a, a), (a, e)]
+    expected = [router.plan(map_, start, goal) for start, goal in requests]
+    routes = router.plan_many(map_, iter(requests))
+    np.testing.assert_equal([asdict(r) for r in routes], [asdict(r) for r in expected])
+    assert routes[2].is_empty
+    if participant:
+        assert routes[0].start_lane_id is None
+        assert routes[1].lane_ids == ["A", "B", "E"]
+    assert routes[1] is not routes[-1]
+    assert not np.shares_memory(routes[1].path, routes[-1].path)
+
+
+def test_plan_many_builds_only_for_nonempty_batches(monkeypatch):
+    map_ = _build_test_map()
+    graphs, heuristics = [], []
+    build = GraphBuilder.build
+
+    def counted(builder, map_):
+        graph = build(builder, map_)
+        graphs.append(graph)
+        return graph
+
+    def heuristic_builder(map_, graph):
+        heuristics.append(graph)
+        return lambda *_: 0.0
+
+    monkeypatch.setattr(GraphBuilder, "build", counted)
+    router = Router(algorithm="a_star", participant="car", heuristic_builder=heuristic_builder)
+    assert router.plan_many(map_, iter(())) == []
+    assert not graphs and not heuristics
+    missing = ((200, 200), (0.5, 1))
+    assert router.plan_many(map_, [missing])[0].is_empty
+    assert len(graphs) == 1 and not heuristics
+    pair = ((0.5, 1), (1, 49))
+    routes = router.plan_many(map_, [missing, pair, pair])
+    assert routes[0].is_empty and not routes[1].is_empty and not routes[2].is_empty
+    assert len(graphs) == 2 and len(heuristics) == 1 and heuristics[0] is graphs[-1]
+
+
+def test_plan_many_rebuilds_after_topology_and_cost_changes():
+    map_ = _build_test_map()
+    request = ((0.5, 1.0), (1.0, 49.0))
+    price = 3.0
+    router = Router(include_neighbors=False, cost_fn=lambda *_: price)
+    assert [r.total_cost for r in router.plan_many(map_, [request] * 2)] == [6.0, 6.0]
+    price = 5.0
+    assert router.plan_many(map_, [request])[0].total_cost == 10.0
+    map_.lanes["A"].successors.clear()
+    assert router.plan_many(map_, [request])[0].is_empty
+    map_.lanes["A"].successors.add("B")
+    assert router.plan(map_, *request).lane_ids == ["A", "B", "E"]
 
 
 def test_router_lane_change_penalty_changes_route_choice():

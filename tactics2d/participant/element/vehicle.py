@@ -326,20 +326,20 @@ class Vehicle(ParticipantBase):
         self._pose_cache = None
 
     def add_state(self, state: State):
-        """This function adds a state to the vehicle.
+        """Record the first state and verify subsequent transitions when enabled.
 
         Args:
             state (State): The state to add.
+
+        Raises:
+            RuntimeError: The physics model rejects the transition. History stays unchanged.
         """
-        if not self.verify or self.physics_model is None:
-            self.trajectory.add_state(state)
-        elif self.physics_model.verify_state(state, self.trajectory.current_state):
-            self.trajectory.append_state(state)
-        else:
+        if not self._verify_state(state):
             raise RuntimeError(
                 "Invalid state checked by the physics model %s."
                 % (self.physics_model.__class__.__name__)
             )
+        self.trajectory.add_state(state)
         self._pose_cache = None
 
     def bind_trajectory(self, trajectory: Trajectory):
@@ -351,20 +351,7 @@ class Vehicle(ParticipantBase):
         Raises:
             TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
         """
-        if not isinstance(trajectory, Trajectory):
-            raise TypeError("The trajectory must be an instance of Trajectory.")
-
-        if self.verify:
-            if not self._verify_trajectory(trajectory):
-                self.trajectory = Trajectory(self.id_)
-                logging.warning(
-                    f"The trajectory is invalid. Vehicle {self.id_} is not bound to the trajectory."
-                )
-            else:
-                self.trajectory = trajectory
-        else:
-            self.trajectory = trajectory
-            logging.debug(f"Vehicle {self.id_} is bound to a trajectory without verification.")
+        self._bind_trajectory(trajectory, "Vehicle")
         self._pose_cache = None
 
     def get_pose(self, frame: int = None) -> LinearRing:

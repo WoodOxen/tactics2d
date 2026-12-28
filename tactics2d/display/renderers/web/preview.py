@@ -12,11 +12,17 @@ import time
 import webbrowser
 from bisect import bisect_right
 from dataclasses import dataclass, field
+from functools import cache
 from itertools import islice
 from pathlib import Path
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
-from tactics2d.dataset_parser import LEVELX_DATASETS
+from tactics2d.utils.lazy_imports import lazy_exports
+
+if TYPE_CHECKING:
+    from tactics2d.dataset_parser import LEVELX_DATASETS as LEVELX_DATASETS
+
+__getattr__, __dir__ = lazy_exports(globals(), {"LEVELX_DATASETS": "tactics2d.dataset_parser"})
 
 LOGGER = logging.getLogger(__name__)
 
@@ -32,7 +38,6 @@ DATA_ROOT_ENV = "TACTICS2D_DATA_ROOT"
 _TRACKS_FILE_PATTERN = re.compile(r"^(\d+)_tracks\.csv$")
 _MAX_DISCOVERED_MAPS = 200
 
-_LEVELX_CANONICAL = {name.lower(): name for name in LEVELX_DATASETS}
 _MAP_CONFIG_NAMES = (
     "HIGHD_MAP_CONFIG",
     "IND_MAP_CONFIG",
@@ -184,14 +189,21 @@ def _build_scene_sensor(scene, frame: int) -> dict[str, Any]:
     )
 
 
+@cache
+def _levelx_names() -> dict[str, str]:
+    from tactics2d.dataset_parser import LEVELX_DATASETS
+
+    return {name.lower(): name for name in LEVELX_DATASETS}
+
+
 def canonical_levelx_dataset(dataset: str) -> str:
     """Return the canonical LevelX dataset spelling."""
 
     try:
-        return _LEVELX_CANONICAL[dataset.lower()]
+        return _levelx_names()[dataset.lower()]
     except KeyError as exc:
         raise KeyError(
-            f"{dataset} is not available. Choose one of: {', '.join(LEVELX_DATASETS)}."
+            f"{dataset} is not available. Choose one of: {', '.join(_levelx_names().values())}."
         ) from exc
 
 
@@ -271,7 +283,7 @@ def discover_levelx_datasets() -> list[dict[str, Any]]:
     discovered = []
     seen_datasets = set()
     for root in get_data_roots():
-        for dataset in LEVELX_DATASETS:
+        for dataset in _levelx_names().values():
             if dataset in seen_datasets:
                 continue
             for candidate in (root / dataset, root / dataset.lower()):
@@ -667,7 +679,7 @@ def list_levelx_preview_options() -> dict[str, Any]:
     first = datasets[0] if datasets else None
 
     return {
-        "levelx_datasets": LEVELX_DATASETS,
+        "levelx_datasets": tuple(_levelx_names().values()),
         "map_configs": map_configs,
         "datasets": datasets,
         "maps": maps,
@@ -727,7 +739,7 @@ def resolve_levelx_osm_path(
     if configs is None or not configs.get("osm_file"):
         raise ValueError("An OSM path is required when no map config with `osm_file` is found.")
 
-    dataset_name = _LEVELX_CANONICAL.get(dataset.lower(), dataset)
+    dataset_name = _levelx_names().get(dataset.lower(), dataset)
     osm_file = configs["osm_file"]
     folder = folder.expanduser()
     candidates = (

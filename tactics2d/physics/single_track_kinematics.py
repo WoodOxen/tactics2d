@@ -5,16 +5,14 @@
 
 
 import math
-from typing import Tuple, Union
-
-import numpy as np
+from typing import Optional, Tuple, Union
 
 from tactics2d.participant.trajectory import State
 
-from .physics_model_base import PhysicsModelBase
+from .single_track_model_base import SingleTrackModelBase, SingleTrackStep
 
 
-class SingleTrackKinematics(PhysicsModelBase):
+class SingleTrackKinematics(SingleTrackModelBase[SingleTrackStep]):
     r"""This class implements a kinematic single-track bicycle model for a traffic participant.
 
     The is a simplified model to simulate the traffic participant's physics. The assumptions in this implementation include:
@@ -95,55 +93,16 @@ class SingleTrackKinematics(PhysicsModelBase):
         self.wheel_base = lf + lr
         self.mu = mu
 
-        if isinstance(steer_range, float):
-            self.steer_range = None if steer_range < 0 else [-steer_range, steer_range]
-        elif hasattr(steer_range, "__len__") and len(steer_range) == 2:
-            if steer_range[0] >= steer_range[1]:
-                self.steer_range = None
-            else:
-                self.steer_range = steer_range
-        else:
-            self.steer_range = None
-
-        if isinstance(speed_range, float):
-            self.speed_range = None if speed_range < 0 else [-speed_range, speed_range]
-        elif hasattr(speed_range, "__len__") and len(speed_range) == 2:
-            if speed_range[0] >= speed_range[1]:
-                self.speed_range = None
-            else:
-                self.speed_range = speed_range
-        else:
-            self.speed_range = None
-
-        if isinstance(accel_range, float):
-            self.accel_range = None if accel_range < 0 else [-accel_range, accel_range]
-        elif hasattr(accel_range, "__len__") and len(accel_range) == 2:
-            if accel_range[0] >= accel_range[1]:
-                self.accel_range = None
-            else:
-                self.accel_range = accel_range
-        else:
-            self.accel_range = None
-
-        self.interval = interval
-
-        if delta_t is None:
-            self.delta_t = self._DELTA_T
-        else:
-            self.delta_t = max(delta_t, self._MIN_DELTA_T)
-            if self.interval is not None:
-                self.delta_t = min(self.delta_t, self.interval)
+        self._configure_single_track(steer_range, speed_range, accel_range, interval, delta_t)
 
     def _step(self, state: State, accel: float, delta: float, interval: int) -> State:
-        beta = math.atan(self.lr / self.wheel_base * math.tan(delta))  # slip angle
-        dt = float(self.delta_t) / 1000
-        n_steps = interval // self.delta_t
-        remainder = interval % self.delta_t
+        tan_delta = math.tan(delta)
+        beta = math.atan(self.lr / self.wheel_base * tan_delta)  # slip angle
+        dts = self._integration_steps(interval)
 
         # Loop-invariant terms: delta and beta are constant across sub-steps.
         cos_beta = math.cos(beta)
-        k_phi = math.tan(delta) * cos_beta / self.wheel_base
-        speed_range = self.speed_range
+        k_phi = tan_delta * cos_beta / self.wheel_base
 
         # Grip limit (mu * g) in m/s^2, if a friction coefficient was supplied.
         mu_g = None if self.mu is None else self.mu * self._G
@@ -183,48 +142,30 @@ class SingleTrackKinematics(PhysicsModelBase):
             k2x = v2 * math.cos(p2 + beta)
             k2y = v2 * math.sin(p2 + beta)
             k2p = v2 * k_phi if mu_g is None else _turn_rate(v2)
-            # Stage 3
-            v3 = v + 0.5 * h * accel
+            # With constant acceleration, stages 2 and 3 share speed and turn rate.
             p3 = phi + 0.5 * h * k2p
-            k3x = v3 * math.cos(p3 + beta)
-            k3y = v3 * math.sin(p3 + beta)
-            k3p = v3 * k_phi if mu_g is None else _turn_rate(v3)
+            k3x = v2 * math.cos(p3 + beta)
+            k3y = v2 * math.sin(p3 + beta)
             # Stage 4
             v4 = v + h * accel
-            p4 = phi + h * k3p
+            p4 = phi + h * k2p
             k4x = v4 * math.cos(p4 + beta)
             k4y = v4 * math.sin(p4 + beta)
             k4p = v4 * k_phi if mu_g is None else _turn_rate(v4)
 
             x += h / 6.0 * (k1x + 2 * k2x + 2 * k3x + k4x)
             y += h / 6.0 * (k1y + 2 * k2y + 2 * k3y + k4y)
-            phi += h / 6.0 * (k1p + 2 * k2p + 2 * k3p + k4p)
-            v += h * accel
-            return x, y, phi, v
+            # Add the two midpoint contributions separately to retain RK4 rounding.
+            phi += h / 6.0 * (k1p + 2 * k2p + 2 * k2p + k4p)
+            return x, y, phi, v4
 
         x, y = state.location
         phi = state.heading
         v = state.speed
 
-        # Main steps with standard delta_t
-        for _ in range(n_steps):
+        for dt in dts:
             x, y, phi, v = _rk4_step(x, y, phi, v, dt)
-
-            if speed_range is not None:
-                if v < speed_range[0]:
-                    v = speed_range[0]
-                elif v > speed_range[1]:
-                    v = speed_range[1]
-
-        # Remainder step if any
-        if remainder > 0:
-            x, y, phi, v = _rk4_step(x, y, phi, v, float(remainder) / 1000)
-
-            if speed_range is not None:
-                if v < speed_range[0]:
-                    v = speed_range[0]
-                elif v > speed_range[1]:
-                    v = speed_range[1]
+            v = self._limit_speed(v)
 
         state = State(
             frame=state.frame + interval,
@@ -239,33 +180,22 @@ class SingleTrackKinematics(PhysicsModelBase):
 
         return state
 
-    def step(self, state: State, accel: float, delta: float, interval: int = None) -> State:
-        """This function updates the state of the traffic participant with the Kinematic Single-Track Model.
+    def step(
+        self, state: State, accel: float, delta: float, interval: Optional[int] = None
+    ) -> SingleTrackStep:
+        """Advance the state by the given interval in ms or the model's default.
 
-        Args:
-            state (State): The current state of the traffic participant.
-            accel (float): The acceleration of the traffic participant. The unit is meter per second squared (m/s$^2$).
-            delta (float): The steering angle of the traffic participant. The unit is radian.
-            interval (int): The time interval between the current state and the new state. The unit is millisecond.
-
-        Returns:
-            next_state (State): The new state of the traffic participant.
-            accel (float): The acceleration that is applied to the traffic participant.
-            delta (float): The steering angle that is applied to the traffic participant.
+        Supply longitudinal acceleration in m/s² and steering in radians.
+        Return the next state and the applied controls after clipping.
         """
-        accel = np.clip(accel, *self.accel_range) if self.accel_range is not None else accel
-        delta = np.clip(delta, *self.steer_range) if self.steer_range is not None else delta
-        interval = interval if interval is not None else self.interval
-
-        next_state = self._step(state, accel, delta, interval)
-
-        return next_state, accel, delta
+        accel, delta, interval = self._step_inputs(accel, delta, interval)
+        return SingleTrackStep(self._step(state, accel, delta, interval), accel, delta)
 
     def verify_state(self, state: State, last_state: State, interval: int = None) -> bool:
         """This function provides a very rough check for the state transition.
 
-        Uses the shared single-track reachability check of `PhysicsModelBase`; when a grip
-        limit (`mu`) is set the extreme-steer heading advance is capped like in `_step`.
+        The reachability check in `SingleTrackModelBase` caps the heading change
+        at extreme steering angles when the grip limit (`mu`) is set.
 
         Args:
             state (State): The current state of the traffic participant.

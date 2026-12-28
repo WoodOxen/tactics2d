@@ -11,7 +11,7 @@ from typing import Iterable, Sequence
 import numpy as np
 from shapely.geometry import GeometryCollection, LineString, MultiPoint, Point, Polygon, box
 
-from tactics2d.geometry import frenet
+from tactics2d.geometry import frenet, polyline
 from tactics2d.map.element import Map, Regulatory
 
 _MOTOR_LANES = {
@@ -311,7 +311,7 @@ class SemanticMapQuery:
         include_stop_signs: bool = True,
         include_traffic_lights: bool = True,
     ) -> list[StopTarget]:
-        """Return stop targets from stop signs and traffic lights."""
+        """Return stop signs and traffic lights as targets with Shapely point geometry."""
 
         targets = []
         if include_stop_signs:
@@ -320,7 +320,7 @@ class SemanticMapQuery:
                     targets.append(
                         StopTarget(
                             lane_id=lane_id,
-                            point=stop_sign.position,
+                            point=Point(stop_sign.position),
                             reason="stop_sign",
                             source_id=stop_sign.id_,
                         )
@@ -540,8 +540,8 @@ class SemanticMapQuery:
             return not intersection.is_empty
 
         for point in conflict_points:
-            heading_a = self._heading_at(line_a, point)
-            heading_b = self._heading_at(line_b, point)
+            heading_a = polyline.line_heading(line_a, line_a.project(point))
+            heading_b = polyline.line_heading(line_b, line_b.project(point))
             angle = abs(np.arctan2(np.sin(heading_a - heading_b), np.cos(heading_a - heading_b)))
             if angle_threshold <= angle <= np.pi - angle_threshold:
                 return True
@@ -669,12 +669,6 @@ class SemanticMapQuery:
         for connection in junction.connections.values():
             lane_ids.update(self._junction_lane_ids(connection))
         return lane_ids
-
-    def _heading_at(self, line: LineString, point: Point) -> float:
-        progress = float(line.project(point))
-        ahead = line.interpolate(min(progress + 0.5, line.length))
-        behind = line.interpolate(max(progress - 0.5, 0.0))
-        return float(np.arctan2(ahead.y - behind.y, ahead.x - behind.x))
 
     def _points_from_geometry(self, geometry) -> list[Point]:
         if geometry.is_empty:

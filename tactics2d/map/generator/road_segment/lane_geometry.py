@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 import numpy as np
-from shapely.geometry import LinearRing, LineString, Polygon
+from shapely import polygons
+from shapely.geometry import LinearRing, LineString
 
 from tactics2d.geometry import polyline
 
@@ -54,11 +55,26 @@ def pin_lane_centerline(lane, endpoint_constraints) -> None:
         lane.set_centerline(LineString(points))
 
 
+def pinned_lane_boundaries(centerline, p0, p3, half_width, normals):
+    """Offset XY paths by half_width metres and pin their ends to the supplied unit normals."""
+    offset = half_width * polyline.left_normals_batch(centerline)
+    left, right = centerline + offset, centerline - offset
+    for i, point, normal in ((0, p0, normals[0]), (-1, p3, normals[1])):
+        delta = half_width * normal
+        left[..., i, :], right[..., i, :] = point + delta, point - delta
+    return left, right
+
+
+def lane_polygons(left: np.ndarray, right: np.ndarray):
+    """Enclose one lane or a batch between travel-oriented XY boundary arrays."""
+    return polygons(np.concatenate((left, np.asarray(right)[..., ::-1, :]), axis=-2))
+
+
 def build_lane_surface(left: np.ndarray, right: np.ndarray):
     """Build boundary lines and their enclosed lane surface once."""
     left_line = LineString(left)
     right_line = LineString(right)
-    surface = Polygon(np.vstack([left, right[::-1]]))
+    surface = lane_polygons(left, right)
     return left_line, right_line, surface
 
 

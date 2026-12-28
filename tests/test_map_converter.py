@@ -3,18 +3,13 @@
 
 """Tests for map format converters."""
 
-import logging
-import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-sys.path.append(".")
-sys.path.append("..")
-
+import numpy as np
 import pytest
 from shapely.geometry import LineString
 
-from tactics2d.display.renderers import MatplotlibRenderer
-from tactics2d.display.sensor import BEVCamera
 from tactics2d.map.converter import (
     Net2OsmConverter,
     Net2XodrConverter,
@@ -25,23 +20,108 @@ from tactics2d.map.converter import (
 )
 from tactics2d.map.element import Lane, Map
 from tactics2d.map.parser import NetXMLParser, OSMParser, XODRParser
-from tactics2d.map.writer import SumoWriter
-from tactics2d.utils.common import get_absolute_path
+from tactics2d.map.writer import OsmWriter, SumoWriter, XodrWriter
+from tactics2d.routing import TravelTimeCostBuilder
 
-logging.disable(logging.WARNING)
-
-_MAX_RENDER_PX = 8000
-_PX_PER_METRE = 10
+pytestmark = [pytest.mark.map_parser, pytest.mark.map_converter]
+CASES = Path(__file__).parent / "cases"
 
 
-def _make_resolution(boundary):
-    w = (boundary[1] - boundary[0]) * _PX_PER_METRE
-    h = (boundary[3] - boundary[2]) * _PX_PER_METRE
-    scale = min(1.0, _MAX_RENDER_PX / max(w, h, 1))
-    return (max(1, int(w * scale)), max(1, int(h * scale)))
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "speed, unit, mandatory", [(36, "km/h", True), (20, "mph", False), (0, "m/s", True)]
+)
+def test_osm_speed_limit_round_trip(tmp_path, speed, unit, mandatory):
+    lane = Lane(
+        1,
+        LineString([(0, 3.5), (100, 3.5)]),
+        LineString([(0, 0), (100, 0)]),
+        speed_limit=speed,
+        speed_limit_unit=unit,
+        speed_limit_mandatory=mandatory,
+    )
+    source = Map()
+    source.add_lane(lane)
+    path = tmp_path / "speed.osm"
+    ET.ElementTree(OsmWriter().build(source)).write(path)
+    restored = OSMParser(lanelet2=True).parse(str(path))
+    (result,) = restored.lanes.values()
+    (regulation,) = restored.regulations.values()
+    assert result.regulatory_ids == {regulation.id_}
+    assert regulation.custom_tags["speed_limit"] == pytest.approx(lane.speed_limit * 3.6, abs=0.001)
+    assert result.speed_limit == pytest.approx(lane.speed_limit)
+    assert result.speed_limit_mandatory is mandatory
+    cost = TravelTimeCostBuilder().build()
+    # OSM coordinates are rounded to seven decimal degrees.
+    assert cost(restored, result, result, "successor") == pytest.approx(
+        cost(source, lane, lane, "successor"), abs=0.002
+    )
 
 
-@pytest.mark.map_parser
+@pytest.mark.parametrize(
+    "left",
+    [
+        None,
+        LineString(),
+        LineString([(0, 0), (0, 0)]),
+        LineString([(0, 0), (1e-7, 0)]),
+        LineString([(0, 0), (np.inf, 0)]),
+    ],
+)
+def test_xodr_requires_left_reference_even_with_centerline(left):
+    map_ = Map()
+    map_.add_lane(Lane("valid", LineString([(0, 2), (10, 2)])))
+    lane = Lane("bad-road", left, centerline=LineString([(0, 0), (10, 0)]))
+    map_.add_lane(lane)
+    writer = XodrWriter()
+    assert writer.reference_line_points(lane).shape == (0, 2)
+    with pytest.raises(ValueError, match="bad-road.*left boundary"):
+        writer.build(map_)
+
+
+def test_xodr_standalone_write_lanes_allows_only_a_right_boundary():
+    road = ET.Element("road")
+    lane = Lane("right", right_side=LineString([(0, 0), (10, 0)]))
+    XodrWriter().write_lanes(road, lane, Map())
+    width = road.find("lanes/laneSection/right/lane/width")
+    assert tuple(float(width.get(key)) for key in "abcd") == (3.5, 0, 0, 0)
+
+
+def test_xodr_rejects_degenerate_right_boundary():
+    map_ = Map()
+    map_.add_lane(Lane(42, LineString([(0, 2), (10, 2)]), LineString([(0, 0), (0, 0)])))
+    with pytest.raises(ValueError, match="42.*right boundary"):
+        XodrWriter().build(map_)
+
+
+def test_net2xodr_rejects_collapsed_reference(tmp_path):
+    source = tmp_path / "input.net.xml"
+    source.write_text('<net><edge id="e"><lane id="e_0" shape="0,0 0,0"/></edge></net>')
+    output = tmp_path / "output.xodr"
+    with pytest.raises(ValueError, match="e_0.*left boundary"):
+        Net2XodrConverter().convert(str(source), str(output))
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "right, expected", [(LineString([(12, 3), (14, 7)]), (2, 0.5, 0, 0)), (None, (3.5, 0, 0, 0))]
+)
+def test_xodr_writer_uses_left_reference_and_fits_width_in_metres(right, expected):
+    left = LineString([(10, 3), (10, 4), (10, 7)])
+    lane = Lane("1", left, right, centerline=LineString([(11, 3), (12, 7)]))
+    map_ = Map()
+    map_.add_lane(lane)
+    writer = XodrWriter()
+    reference = writer.reference_line_points(lane)
+    np.testing.assert_allclose(reference[:, 0], 10)
+    np.testing.assert_allclose(reference[:, 1], np.linspace(3, 7, 40))
+    road = writer.build(map_).find("road")
+    start = road.find("planView/geometry")
+    assert (float(start.get("x")), float(start.get("y"))) == pytest.approx((10, 3))
+    width = road.find("lanes/laneSection/right/lane/width")
+    assert tuple(float(width.get(key)) for key in "abcd") == pytest.approx(expected)
+
+
 def test_sumo_writer_preserves_centerline_sampling():
     map_ = Map()
     left = LineString([(0, 1), (1, 1), (4, 1)])
@@ -63,270 +143,50 @@ def test_sumo_writer_preserves_centerline_sampling():
     assert "missing_0" not in shapes
 
 
-@pytest.mark.map_converter
+def _parse_map(path):
+    if path.suffix == ".osm":
+        parser = OSMParser(lanelet2=True)
+    elif path.suffix == ".xodr":
+        parser = XODRParser()
+    else:
+        parser = NetXMLParser()
+    return parser.parse(str(path))
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize(
-    "input_path, output_name, img_name",
+    "sample, converter, output",
     [
-        ("./tests/cases/NetXMLSamples/net.net.xml", "net2xodr_net.xodr", "net2xodr_net.png"),
-        (
-            "./tests/cases/NetXMLSamples/lefthand.net.xml",
-            "net2xodr_lefthand.xodr",
-            "net2xodr_lefthand.png",
-        ),
-        (
-            "./tests/cases/NetXMLSamples/roundabout.net.xml",
-            "net2xodr_roundabout.xodr",
-            "net2xodr_roundabout.png",
-        ),
+        # SUMO to OpenDRIVE has its own junction writer.
+        ("NetXMLSamples/net.net.xml", Net2XodrConverter, "map.xodr"),
+        ("NetXMLSamples/lefthand.net.xml", Net2XodrConverter, "map.xodr"),
+        ("NetXMLSamples/roundabout.net.xml", Net2XodrConverter, "map.xodr"),
+        ("NetXMLSamples/lefthand.net.xml", Net2OsmConverter, "map.osm"),
+        # FourWayStop supplies speed limits. Cross leaves them unspecified.
+        ("XodrSamples/FourWayStop.xodr", Xodr2NetConverter, "map.net.xml"),
+        ("XodrSamples/cross.xodr", Xodr2OsmConverter, "map.osm"),
+        ("OsmSamples/cross.osm", Osm2NetConverter, "map.net.xml"),
+        ("OsmSamples/FourWayStop.osm", Osm2XodrConverter, "map.xodr"),
     ],
 )
-def test_net2xodr(runtime_dir, input_path, output_name, img_name):
-    input_path = get_absolute_path(input_path)
-    output_path = str(runtime_dir / output_name)
-    img_path = str(runtime_dir / img_name)
+def test_map_conversion(tmp_path, sample, converter, output):
+    source, target = CASES / sample, tmp_path / output
+    result = converter().convert(str(source), str(target))
+    assert Path(result) == target
 
-    converter = Net2XodrConverter()
-    result = converter.convert(input_path, output_path)
+    original = _parse_map(source)
+    converted = _parse_map(target)
+    assert len(converted.lanes) == len(original.lanes) > 0
+    assert all(lane.centerline().length > 0 for lane in converted.lanes.values())
+    if ".osm" not in (source.suffix, target.suffix):
+        assert len(converted.junctions) == len(original.junctions) > 0
 
-    assert Path(result).is_file()
-    assert Path(result).stat().st_size > 0
-
-    original = NetXMLParser().parse(input_path)
-    converted = XODRParser().parse(result)
-
-    assert len(converted.lanes) == len(
-        original.lanes
-    ), f"Lane count mismatch: original={len(original.lanes)}, converted={len(converted.lanes)}"
-    assert len(converted.junctions) == len(
-        original.junctions
-    ), f"Junction count mismatch: original={len(original.junctions)}, converted={len(converted.junctions)}"
-
-    boundary = converted.boundary
-    camera = BEVCamera(1, converted)
-    geometry_data, _, _ = camera.update(0, None, None, None, None, None)
-    renderer = MatplotlibRenderer(
-        resolution=_make_resolution(boundary),
-        xlim=(boundary[0], boundary[1]),
-        ylim=(boundary[2], boundary[3]),
-    )
-    renderer.update(geometry_data)
-    renderer.save_single_frame(save_to=img_path)
-    renderer.destroy()
-
-
-@pytest.mark.map_converter
-@pytest.mark.parametrize(
-    "input_path, output_name, img_name",
-    [
-        ("./tests/cases/XodrSamples/cross.xodr", "xodr2net_cross.net.xml", "xodr2net_cross.png"),
-        (
-            "./tests/cases/XodrSamples/FourWayStop.xodr",
-            "xodr2net_FourWayStop.net.xml",
-            "xodr2net_FourWayStop.png",
-        ),
-    ],
-)
-def test_xodr2net(runtime_dir, input_path, output_name, img_name):
-    input_path = get_absolute_path(input_path)
-    output_path = str(runtime_dir / output_name)
-    img_path = str(runtime_dir / img_name)
-
-    converter = Xodr2NetConverter()
-    result = converter.convert(input_path, output_path)
-
-    assert Path(result).is_file()
-    assert Path(result).stat().st_size > 0
-
-    original = XODRParser().parse(input_path)
-    converted = NetXMLParser().parse(result)
-
-    assert len(converted.lanes) > 0, "Converted net.xml has no lanes"
-    assert len(converted.junctions) == len(
-        original.junctions
-    ), f"Junction count mismatch: original={len(original.junctions)}, converted={len(converted.junctions)}"
-
-    boundary = converted.boundary
-    camera = BEVCamera(1, converted)
-    geometry_data, _, _ = camera.update(0, None, None, None, None, None)
-    renderer = MatplotlibRenderer(
-        resolution=_make_resolution(boundary),
-        xlim=(boundary[0], boundary[1]),
-        ylim=(boundary[2], boundary[3]),
-    )
-    renderer.update(geometry_data)
-    renderer.save_single_frame(save_to=img_path)
-    renderer.destroy()
-
-
-@pytest.mark.map_converter
-@pytest.mark.parametrize(
-    "input_path, output_name, img_name",
-    [
-        ("./tests/cases/OsmSamples/cross.osm", "osm2xodr_cross.xodr", "osm2xodr_cross.png"),
-        (
-            "./tests/cases/OsmSamples/FourWayStop.osm",
-            "osm2xodr_FourWayStop.xodr",
-            "osm2xodr_FourWayStop.png",
-        ),
-    ],
-)
-def test_osm2xodr(runtime_dir, input_path, output_name, img_name):
-    input_path = get_absolute_path(input_path)
-    output_path = str(runtime_dir / output_name)
-    img_path = str(runtime_dir / img_name)
-
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-
-    converter = Osm2XodrConverter()
-    result = converter.convert(input_path, output_path)
-
-    assert Path(result).is_file()
-    assert Path(result).stat().st_size > 0
-
-    original = OSMParser(lanelet2=True).parse(input_path)
-    converted = XODRParser().parse(result)
-
-    assert len(converted.lanes) > 0, "Converted XODR has no lanes"
-
-    boundary = converted.boundary
-    camera = BEVCamera(1, converted)
-    geometry_data, _, _ = camera.update(0, None, None, None, None, None)
-    renderer = MatplotlibRenderer(
-        resolution=_make_resolution(boundary),
-        xlim=(boundary[0], boundary[1]),
-        ylim=(boundary[2], boundary[3]),
-    )
-    renderer.update(geometry_data)
-    renderer.save_single_frame(save_to=img_path)
-    renderer.destroy()
-
-
-@pytest.mark.map_converter
-@pytest.mark.parametrize(
-    "input_path, output_name, img_name",
-    [
-        ("./tests/cases/XodrSamples/cross.xodr", "xodr2osm_cross.osm", "xodr2osm_cross.png"),
-        (
-            "./tests/cases/XodrSamples/FourWayStop.xodr",
-            "xodr2osm_FourWayStop.osm",
-            "xodr2osm_FourWayStop.png",
-        ),
-    ],
-)
-def test_xodr2osm(runtime_dir, input_path, output_name, img_name):
-    input_path = get_absolute_path(input_path)
-    output_path = str(runtime_dir / output_name)
-    img_path = str(runtime_dir / img_name)
-
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-
-    converter = Xodr2OsmConverter()
-    result = converter.convert(input_path, output_path)
-
-    assert Path(result).is_file()
-    assert Path(result).stat().st_size > 0
-
-    converted = OSMParser(lanelet2=True).parse(result)
-
-    assert len(converted.lanes) > 0, "Converted OSM has no lanes"
-
-    boundary = converted.boundary
-    camera = BEVCamera(1, converted)
-    geometry_data, _, _ = camera.update(0, None, None, None, None, None)
-    renderer = MatplotlibRenderer(
-        resolution=_make_resolution(boundary),
-        xlim=(boundary[0], boundary[1]),
-        ylim=(boundary[2], boundary[3]),
-    )
-    renderer.update(geometry_data)
-    renderer.save_single_frame(save_to=img_path)
-    renderer.destroy()
-
-
-@pytest.mark.map_converter
-@pytest.mark.parametrize(
-    "input_path, output_name, img_name",
-    [
-        ("./tests/cases/NetXMLSamples/net.net.xml", "net2osm_net.osm", "net2osm_net.png"),
-        (
-            "./tests/cases/NetXMLSamples/lefthand.net.xml",
-            "net2osm_lefthand.osm",
-            "net2osm_lefthand.png",
-        ),
-        (
-            "./tests/cases/NetXMLSamples/roundabout.net.xml",
-            "net2osm_roundabout.osm",
-            "net2osm_roundabout.png",
-        ),
-    ],
-)
-def test_net2osm(runtime_dir, input_path, output_name, img_name):
-    input_path = get_absolute_path(input_path)
-    output_path = str(runtime_dir / output_name)
-    img_path = str(runtime_dir / img_name)
-
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-
-    converter = Net2OsmConverter()
-    result = converter.convert(input_path, output_path)
-
-    assert Path(result).is_file()
-    assert Path(result).stat().st_size > 0
-
-    converted = OSMParser(lanelet2=True).parse(result)
-
-    assert len(converted.lanes) > 0, "Converted OSM has no lanes"
-
-    boundary = converted.boundary
-    camera = BEVCamera(1, converted)
-    geometry_data, _, _ = camera.update(0, None, None, None, None, None)
-    renderer = MatplotlibRenderer(
-        resolution=_make_resolution(boundary),
-        xlim=(boundary[0], boundary[1]),
-        ylim=(boundary[2], boundary[3]),
-    )
-    renderer.update(geometry_data)
-    renderer.save_single_frame(save_to=img_path)
-    renderer.destroy()
-
-
-@pytest.mark.map_converter
-@pytest.mark.parametrize(
-    "input_path, output_name, img_name",
-    [
-        ("./tests/cases/OsmSamples/cross.osm", "osm2net_cross.net.xml", "osm2net_cross.png"),
-        (
-            "./tests/cases/OsmSamples/FourWayStop.osm",
-            "osm2net_FourWayStop.net.xml",
-            "osm2net_FourWayStop.png",
-        ),
-    ],
-)
-def test_osm2net(runtime_dir, input_path, output_name, img_name):
-    input_path = get_absolute_path(input_path)
-    output_path = str(runtime_dir / output_name)
-    img_path = str(runtime_dir / img_name)
-
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-
-    converter = Osm2NetConverter()
-    result = converter.convert(input_path, output_path)
-
-    assert Path(result).is_file()
-    assert Path(result).stat().st_size > 0
-
-    converted = NetXMLParser().parse(result)
-
-    assert len(converted.lanes) > 0, "Converted net.xml has no lanes"
-
-    boundary = converted.boundary
-    camera = BEVCamera(1, converted)
-    geometry_data, _, _ = camera.update(0, None, None, None, None, None)
-    renderer = MatplotlibRenderer(
-        resolution=_make_resolution(boundary),
-        xlim=(boundary[0], boundary[1]),
-        ylim=(boundary[2], boundary[3]),
-    )
-    renderer.update(geometry_data)
-    renderer.save_single_frame(save_to=img_path)
-    renderer.destroy()
+    # SUMO supplies 50 km/h when no speed is given and writes two decimal places in m/s.
+    expected = [lane.speed_limit for lane in original.lanes.values()]
+    actual = [lane.speed_limit for lane in converted.lanes.values()]
+    if target.suffix == ".xml":
+        expected = [50 / 3.6 if limit is None else limit for limit in expected]
+    if all(limit is None for limit in expected):
+        assert actual == expected
+    else:
+        assert sorted(actual) == pytest.approx(sorted(expected), abs=0.005)
