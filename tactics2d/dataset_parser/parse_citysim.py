@@ -143,31 +143,39 @@ class CitySimParser:
             pl.Series("heading (radian)", np.arctan2(np.sin(yaw), np.cos(yaw))),
         )
 
-    def _on_grid(self, df):
-        frames = df["frameNum"].to_numpy()
-        if not np.isfinite(frames).all() or (frames < 0).any() or (frames % 1 != 0).any():
-            raise ValueError("CitySim frameNum must be a nonnegative integer")
-        frame = pl.col("frameNum").cast(pl.Int64)
-        return df.filter(frame % (self.fps // self.target_fps) == 0).with_columns(
-            (frame * 1000 // self.fps).alias("frameNum (ms)")
-        )
-
-    def _read_source(self, path, columns):
-        """Read raw observations before sampling or filtering missing GPS positions."""
+    def _read_source(self, path, columns, *, predicate=None):
+        """Collect selected source rows, or all raw rows for catalog diagnostics."""
         schema = None
         if self.xodr_file is not None:
             # Integer (-1, -1) sentinels can fill the entire inference sample.
             schema = {"carCenterLat": pl.Float64, "carCenterLon": pl.Float64}
             columns = [*columns, *schema]
         try:
-            return pl.read_csv(
-                path, columns=columns, schema_overrides=schema, infer_schema_length=2000
-            )
+            query = pl.scan_csv(
+                path, glob=False, schema_overrides=schema, infer_schema_length=2000
+            ).select(columns)
+            if predicate is not None:
+                query = query.filter(predicate)
+            return query.collect()
         except pl.exceptions.ColumnNotFoundError as exc:
             raise ValueError(f"Missing CitySim columns in {path}: {exc}") from exc
 
-    def _read_grid(self, path, columns):
-        return self._on_grid(self._read_source(path, columns))
+    def _read_grid(self, path, columns, *, time_range=None, ids=None):
+        frame = pl.col("frameNum")
+        number = frame.cast(pl.Int64, strict=False)
+        stamp = number * 1000 // self.fps
+        selected = number % (self.fps // self.target_fps) == 0
+        if ids is not None:
+            selected &= pl.col("carId").is_in([int(i) for i in ids])
+        if time_range is not None:
+            selected &= stamp.is_between(*time_range)
+
+        # Keep invalid frames visible to validation even outside the requested grid.
+        invalid = number.is_null() | (number < 0) | (frame != number)
+        df = self._read_source(path, columns, predicate=selected | invalid)
+        if df.select(invalid.any()).item():
+            raise ValueError("CitySim frameNum must be a nonnegative integer")
+        return df.with_columns(stamp.alias("frameNum (ms)"))
 
     def get_time_range(self, file: str, folder: str) -> tuple[float, float]:
         """Return inclusive first and last millisecond stamps on the configured grid.
@@ -191,11 +199,7 @@ class CitySimParser:
     def _read_tracks(self, path, time_range=None, ids=None):
         columns = ["carId", "frameNum", "carCenterXft", "carCenterYft", "course", "speed"]
         columns.extend(f"boundingBox{i}{axis}ft" for i in range(1, 5) for axis in "XY")
-        df = self._read_grid(path, columns)
-        if time_range is not None:
-            df = df.filter(pl.col("frameNum (ms)").is_between(*time_range))
-        if ids is not None:
-            df = df.filter(pl.col("carId").is_in([int(i) for i in ids]))
+        df = self._read_grid(path, columns, time_range=time_range, ids=ids)
         keys = ["carId", "frameNum (ms)"]
         values = df["carId"].to_numpy()
         if not np.isfinite(values).all() or (values % 1 != 0).any():

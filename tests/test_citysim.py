@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 
+import polars as pl
 import pytest
 
 from tactics2d.dataset_parser import CitySimParser, TrajectoryParseResult
@@ -74,6 +75,30 @@ def test_clock_and_units(tmp_path, options, stamps):
     assert parser.parse_trajectory(file, tmp_path, (100, 100))[1] == (100, 100)
     assert parser.parse_trajectory(file, tmp_path, (101, 102)) == ({}, (math.inf, -math.inf))
     assert parser.parse_trajectory(file, tmp_path, ids=[]) == ({}, (math.inf, -math.inf))
+
+
+@pytest.mark.parametrize("ids", [["7"], []])
+def test_citysim_filters_before_collecting_tracks(tmp_path, monkeypatch, ids):
+    file = recording(tmp_path, range(10))
+    with (tmp_path / file).open("a") as stream:
+        stream.write("8,3,10,20,90,25,0,0,10,0,10,5,0,5\n")
+
+    # Inspect the first materialized source rows, not just the final trajectory.
+    collect = pl.LazyFrame.collect
+    samples = []
+
+    def capture(query, *args, **kwargs):
+        data = collect(query, *args, **kwargs)
+        if "carCenterXft" in data and not samples:
+            samples.append((data["carId"].to_list(), data["frameNum"].to_list()))
+        return data
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", capture)
+    parser = CitySimParser(target_fps=10)
+    result = parser.parse_trajectory(file, tmp_path, time_range=(100, 200), ids=ids)
+    expected = ([7, 7], [3, 6]) if ids else ([], [])
+    assert samples == [expected]
+    assert list(result.participants) == [int(i) for i in ids]
 
 
 @pytest.mark.parametrize(

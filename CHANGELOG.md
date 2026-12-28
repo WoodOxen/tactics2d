@@ -116,6 +116,8 @@
 
 ### Fixed
 
+- Filter CitySim vehicle IDs and time windows during CSV scanning to reduce
+  memory use for small selections from large recordings.
 - Read fractional CitySim GPS coordinates after long runs of missing positions
   when parsing tracks and building quality catalogs.
 - Sort CitySim observations by vehicle and timestamp, reject duplicate samples,
