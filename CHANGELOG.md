@@ -140,6 +140,8 @@
 
 ### Fixed
 
+- Restore LimSim imports and replay from a Python 3.9 source checkout. Keep
+  rollout metadata keyword-only and preserve model-specific positional arguments.
 - Accept both coordinate pairs and Shapely points for stop signs when projecting
   stop targets onto a LimSim route.
 - Allow road transitions to open or close a lane at a fixed narrow endpoint

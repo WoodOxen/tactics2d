@@ -27,6 +27,10 @@ result = model.rollout_scenario(scene, start_frame=2000)
 
 批量预测时，`predict_batch` 仅读取一次 `agent_ids`。即使传入生成器，每帧也会使用同一组 ID。
 
+构造回放结果时，`start_frame`、`completed_steps` 等回放信息须用关键字传入。
+LimSim 的 `trajectory` 和 `plans` 仍可作为位置参数依次放在 `metrics` 后面。
+在已安装兼容依赖的 Python 3.9 环境中从源码运行 LimSim 时，调用方式相同。
+
 ::: tactics2d.behavior
     options: {toc_label: 行为模型 API}
 

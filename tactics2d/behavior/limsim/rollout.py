@@ -4,7 +4,7 @@
 """Receding-horizon closed-loop replay for LimSim."""
 
 from copy import copy
-from itertools import pairwise
+from itertools import islice
 from typing import Dict, Iterable, Optional, Tuple
 
 from tactics2d.geometry.spatial import normalize_angle
@@ -20,7 +20,8 @@ def _align_background(participant, origin_ms, step_ms):
     """Fill only planning instants bracketed by nearby raw observations."""
     trajectory = participant.trajectory
     extra = {}
-    for start, end in pairwise(trajectory.frames):
+    frames = trajectory.frames
+    for start, end in zip(frames, islice(frames, 1, None)):
         gap = end - start
         if gap > 2 * step_ms or end <= origin_ms:
             continue
