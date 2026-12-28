@@ -5,12 +5,13 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from math import isfinite
 
 from tactics2d.map.element import Map
 from tactics2d.map.extraction import validate_map
-from tactics2d.participant.element import ParticipantBase
+from tactics2d.participant.element import Obstacle, ParticipantBase
 from tactics2d.participant.trajectory import State, frame_grid
 
 from . import io
@@ -133,13 +134,20 @@ class Scenario:
             if not isinstance(name, str) or not name:
                 raise ValueError(f"Invalid group name {name!r}")
             checked_ids(ids, self.participants)
-        valid = set(self.frames)
+        grid = self.frames
+        valid = set(grid)
         warnings = []
         for pid, p in self.participants.items():
             traj = p.trajectory
             _validate_track(pid, p, valid)
-            if len(traj.frames) < len(valid):
-                warnings.append(f"{pid!r} present on {len(traj.frames)}/{len(valid)} frames")
+            count = len(traj.frames)
+            if isinstance(p, Obstacle) and p.static_time_range is not None:
+                first, last = p.static_time_range
+                if traj.first_frame < first or traj.last_frame > last:
+                    raise ValueError(f"Observation outside static lifetime for {pid!r}")
+                count = bisect_right(grid, last) - bisect_left(grid, first)
+            if count < len(grid):
+                warnings.append(f"{pid!r} present on {count}/{len(grid)} frames")
         for key, times in self.interpolated_frames.items():
             if key not in self.participants or not set(times).issubset(
                 self.participants[key].trajectory.frames

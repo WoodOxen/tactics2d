@@ -45,8 +45,7 @@ LEVELX_MAPS = {
 }
 
 
-def recording(dataset):
-    base = Path(os.environ.get("TACTICS2D_DATA_ROOT", "tactics2d/data/trajectory_sample"))
+def recording(dataset, base):
     map_ = None
     if dataset == "AV2":
         pytest.importorskip("fastparquet")
@@ -108,8 +107,8 @@ def recording(dataset):
         "NuPlan/val",
     ],
 )
-def test_real_recording_windows(dataset, tmp_path):
-    builder = recording(dataset)
+def test_real_recording_windows(dataset, tmp_path, trajectory_root):
+    builder = recording(dataset, trajectory_root)
     windows = builder.windows(duration_s=4, fps=10, ego_id="AV" if dataset == "AV2" else None)
     first, second = islice(windows, 2)
     assert first.time_range[1] == second.time_range[0]

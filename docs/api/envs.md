@@ -6,5 +6,26 @@ Use Gymnasium to control a vehicle in a parking space or on a racing track.
 
 [Train a parking agent](../tutorial/train_parking_demo.ipynb) · [Drive a racing car](../tutorial/racing_pure_pursuit_demo.ipynb)
 
+## Track a recorded vehicle
+
+```python
+import numpy as np
+from tactics2d.envs import ScenarioEnv
+
+env = ScenarioEnv(scene, render_mode="rgb_array")
+observation, info = env.reset()
+observation, reward, terminated, truncated, info = env.step(np.zeros(2, dtype=np.float32))
+env.close()
+```
+
+Annotate a vehicle with known dimensions, heading, speed and at least one later grid point.
+The episode runs from its first state to the last grid point. Actions are steering in radians
+and acceleration in m/s². Background traffic follows the recording. Read `ego` as
+`[x, y, heading, speed]` in metres, radians and m/s. Match `positions` rows to
+`info["participant_ids"]` and use `active` to ignore missing rows.
+
+Reward is the negative ego position error in metres. A missing reference gives zero reward
+and `info["position_error_m"] = None`. This tracking task has no collision or lane penalties.
+
 ::: tactics2d.envs
     options: {toc_label: Environment API}

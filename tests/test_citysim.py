@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tactics2d.dataset_parser import CitySimParser
+from tactics2d.dataset_parser import CitySimParser, TrajectoryParseResult
 
 pytestmark = pytest.mark.dataset_parser
 
@@ -72,8 +72,8 @@ def test_clock_and_units(tmp_path, options, stamps):
         (3.048, 6.096, math.pi / 2, 11.176)
     )
     assert parser.parse_trajectory(file, tmp_path, (100, 100))[1] == (100, 100)
-    assert parser.parse_trajectory(file, tmp_path, (101, 102)) == ({}, (None, None))
-    assert parser.parse_trajectory(file, tmp_path, ids=[]) == ({}, (None, None))
+    assert parser.parse_trajectory(file, tmp_path, (101, 102)) == ({}, (math.inf, -math.inf))
+    assert parser.parse_trajectory(file, tmp_path, ids=[]) == ({}, (math.inf, -math.inf))
 
 
 @pytest.mark.parametrize(
@@ -88,9 +88,19 @@ def test_invalid_samples(tmp_path, frames, reason):
 def test_no_samples_on_grid(tmp_path):
     file = recording(tmp_path, [1, 2])
     parser = CitySimParser(target_fps=10)
+    result = parser.parse_trajectory(file, tmp_path)
+    assert isinstance(result, TrajectoryParseResult)
+    assert result.participants == {}
+    assert result.time_range == parser.get_time_range(file, tmp_path) == (math.inf, -math.inf)
+
+
+def test_preview_rejects_empty_grid(tmp_path):
+    from tactics2d.display.renderers.web.preview import load_citysim_preview_scene
+
+    file = recording(tmp_path, [1, 2])
+    (tmp_path / "citysim.json").write_text(json.dumps({"fps": 30, "target_fps": 10}))
     with pytest.raises(ValueError, match="No CitySim frames"):
-        parser.get_time_range(file, tmp_path)
-    assert parser.parse_trajectory(file, tmp_path) == ({}, (None, None))
+        load_citysim_preview_scene(tmp_path, file, frames=2)
 
 
 @pytest.mark.parametrize(

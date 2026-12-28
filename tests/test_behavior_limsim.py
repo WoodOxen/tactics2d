@@ -10,14 +10,17 @@ import pytest
 from shapely.geometry import LineString
 
 from tactics2d.behavior import LimSimBehaviorModel, LimSimConfig
+from tactics2d.behavior.limsim.action import LimSimAction
 from tactics2d.behavior.limsim.decision_state import AgentDecisionState
+from tactics2d.behavior.limsim.frenet_planner import FrenetTrajectoryPlanner
 from tactics2d.behavior.limsim.interaction import trajectory_safety_summary
+from tactics2d.behavior.limsim.lane_follower import LaneFollower, is_action_valid
 from tactics2d.behavior.limsim.reward import LimSimReward
 from tactics2d.behavior.trajectory_rollout import (
     TrajectoryReplayRunner,
     resample_replayed_trajectory,
 )
-from tactics2d.map.element import Lane, Map
+from tactics2d.map.element import Lane, Map, RoadLine
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
@@ -345,3 +348,116 @@ def test_replayed_trajectory_interpolates_heading_across_angle_wrap():
     )
     assert abs(replayed.get_state(1050).heading) == pytest.approx(np.pi, abs=0.001)
     assert replayed.get_state(1100).heading == pytest.approx(-3.13)
+
+
+def test_limsim_matching_filters_before_route_preference():
+    map_ = _parallel_map()
+    map_.lanes["B"].subtype = "bus_lane"
+    vehicle = _vehicle(1, [0], 2, 10)
+    participants = {1: vehicle}
+    hint = {1: ("B",)}
+    legacy = LimSimBehaviorModel().scene_builder
+    restricted = LimSimBehaviorModel(LimSimConfig(respect_lane_access=True)).scene_builder
+
+    assert legacy.build(participants, map_, 0, route_map=hint)[1].lane_id == "B"
+    car = restricted.build(participants, map_, 0, route_map=hint)[1]
+    assert (car.routing_participant, car.lane_id, car.route_lane_ids) == ("car", "A", ("A",))
+    vehicle.type_ = "bus"
+    bus = restricted.build(participants, map_, 0, route_map=hint)[1]
+    assert (bus.routing_participant, bus.lane_id) == ("bus", "B")
+
+
+def test_limsim_holds_blocked_vehicle_without_taking_over_off_map_vehicle():
+    map_ = _parallel_map()
+    map_.lanes["A"].subtype = "bicycle_lane"
+    participants = {1: _vehicle(1, [0], 1, 10), 2: _vehicle(2, [0], 50, 10)}
+    model = LimSimBehaviorModel(LimSimConfig(respect_lane_access=True, horizon_steps=5))
+    predicted = model.predict(participants, map_, 0)
+
+    assert set(predicted) == {1}
+    assert predicted[1].last_state.location == pytest.approx((1, 10))
+    assert predicted[1].last_state.speed == pytest.approx(0.0)
+    assert model.predict(participants, None, 0)[1].last_state.y > 10
+
+
+@pytest.fixture(params=["follower", "frenet"])
+def plan_limsim(request):
+    config = LimSimConfig(respect_lane_access=True, horizon_steps=30)
+    if request.param == "follower":
+        return LaneFollower(config).rollout
+    return FrenetTrajectoryPlanner(config).plan
+
+
+def test_limsim_replans_from_the_last_valid_lane_of_a_hint(plan_limsim):
+    map_ = Map()
+    for lane_id, start, end in [("A", 0, 5), ("B", 5, 10), ("bus", 10, 40), ("C", 10, 40)]:
+        map_.add_lane(_lane(lane_id, 0, 2, start, end))
+    map_.lanes["A"].successors.add("B")
+    map_.lanes["B"].successors.update(["bus", "C"])
+    map_.lanes["bus"].subtype = "bus_lane"
+    agent = AgentDecisionState(1, 1, 1, np.pi / 2, 5, lane_id="A", route_lane_ids=("A", "B", "bus"))
+
+    states = plan_limsim(agent, LimSimAction.KS, map_)
+
+    assert states[-1].route_lane_ids == ("A", "B", "C")
+    assert states[-1].lane_id == "C"
+
+
+@pytest.mark.parametrize("hint", [(), ("A", "B", "D")])
+def test_limsim_uses_legal_successor_before_extending_route(plan_limsim, hint):
+    map_ = Map()
+    for lane_id, start, end in [("A", 0, 10), ("B", 10, 30), ("C", 10, 80), ("D", 30, 60)]:
+        map_.add_lane(_lane(lane_id, 0, 2, start, end))
+    map_.lanes["A"].successors.update(["B", "C"])
+    map_.lanes["B"].subtype = "bicycle_lane"
+    map_.lanes["B"].successors.add("D")
+    agent = AgentDecisionState(1, 1, 8, np.pi / 2, 5, lane_id="A", route_lane_ids=hint)
+
+    states = plan_limsim(agent, LimSimAction.KS, map_)
+
+    assert states[-1].lane_id == "C"
+    assert states[-1].route_lane_ids == ("A", "C")
+    assert states[-1].y > 10
+    assert map_.lanes["A"].successors == {"B", "C"}
+
+
+def test_limsim_stops_at_denied_successor_and_holds_on_failed_projection(plan_limsim):
+    map_ = Map()
+    map_.add_lane(_lane("A", 0, 2, 0, 15))
+    map_.add_lane(_lane("B", 0, 2, 15, 45))
+    map_.lanes["A"].successors.add("B")
+    map_.lanes["B"].subtype = "walkway"
+    agent = AgentDecisionState(1, 1, 10, np.pi / 2, 5, lane_id="A", route_lane_ids=("A", "B"))
+
+    states = plan_limsim(agent, LimSimAction.KS, map_)
+    assert all(state.y + agent.length / 2 <= 15 for state in states)
+    assert states[-1].speed == pytest.approx(0.0)
+    assert states[-1].y > agent.y
+    blocked = agent.with_updates(y=20, lane_id="B")
+    assert plan_limsim(blocked, LimSimAction.KS, map_)[-1].location == blocked.location
+
+
+def test_limsim_uses_lane_local_marking_and_nearest_legal_neighbor(plan_limsim):
+    map_ = Map()
+    map_.add_lane(_lane("A", 0, 2, 0, 10))
+    map_.add_lane(_lane("B", 0, 2, 10, 90))
+    map_.add_lane(_lane("C", 2, 4, 10, 90))
+    map_.add_lane(_lane("D", 2, 4, 70, 90))
+    map_.add_lane(_lane("E", 2, 4, 10, 70))
+    map_.lanes["A"].successors.add("B")
+    map_.lanes["B"].right_neighbors.update(["C", "D", "E"])
+    map_.lanes["C"].subtype = "bus_lane"
+    map_.add_roadline(RoadLine("line", LineString([(2, 10), (2, 16)]), subtype="solid"))
+    segment = {"roadline_id": "line", "start_s": 0, "end_s": 6}
+    map_.lanes["B"].custom_tags["boundary_segments"] = {"right": [segment]}
+    agent = AgentDecisionState(1, 1, 8, np.pi / 2, 5, lane_id="A")
+
+    approach = plan_limsim(agent, LimSimAction.KS, map_)
+    early, late = approach[9], approach[-1]
+    assert early.lane_id == "B" and early.route_progress > 10
+    assert not is_action_valid(early, LimSimAction.LCR, map_)
+    assert plan_limsim(early, LimSimAction.LCR, map_)[-1].x == pytest.approx(1)
+    assert is_action_valid(late, LimSimAction.LCR, map_)
+    changed = plan_limsim(late, LimSimAction.LCR, map_)
+    assert changed[-1].lane_id == "E"
+    assert changed[-1].x == pytest.approx(3.0, abs=0.31)

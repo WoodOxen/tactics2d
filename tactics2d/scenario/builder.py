@@ -16,6 +16,7 @@ from threading import Lock
 
 from tactics2d.map.extraction import MapFilter, MapIndex
 from tactics2d.map.extraction.selection import check_region
+from tactics2d.participant.element import Obstacle
 from tactics2d.participant.trajectory import frame_grid
 from tactics2d.participant.trajectory.sampling import integer
 
@@ -54,7 +55,10 @@ class ScenarioBuilder:
             if frames:
                 if any(p.trajectory.get_state(t).frame != t for t in frames):
                     raise ValueError(f"Inconsistent state timestamps for {key!r}")
-                ranges.append((frames[0], frames[-1]))
+                if isinstance(p, Obstacle) and p.static_time_range is not None:
+                    ranges.append(p.static_time_range)
+                else:
+                    ranges.append((frames[0], frames[-1]))
         if not ranges:
             raise ValueError("No source observations")
         if time_range is None:

@@ -4,12 +4,16 @@
 """Hybrid A* algorithm implementations."""
 
 
+from __future__ import annotations
+
 import heapq
 import math
-from typing import Any, Callable, List
+from typing import Any, Callable
 
 import numpy as np
 from numpy.typing import ArrayLike
+
+from .search_result import SearchCallback, SearchEvent, SearchResult
 
 
 class HybridAStar:
@@ -25,17 +29,19 @@ class HybridAStar:
 
     @staticmethod
     def plan(
-        start: List[float],
-        target: List[float],
+        start: list[float],
+        target: list[float],
         boundary: ArrayLike,
         obstacles: Any,
         collide_fn: Callable[[ArrayLike, ArrayLike, Any], bool],
         step_size: float = 1.0,
         max_iter: int = 50000,
-        steering_angles: List[float] = [-0.5, 0, 0.5],  # steering angles in radians
+        steering_angles: list[float] = [-0.5, 0, 0.5],  # steering angles in radians
         velocity: float = 1.0,
         wheelbase: float = 2.5,
-    ) -> List[List[float]]:
+        *,
+        callback: SearchCallback | None = None,
+    ) -> SearchResult:
         """
         Plan a path considering vehicle kinematics.
 
@@ -48,11 +54,12 @@ class HybridAStar:
             step_size: Distance for each motion primitive (meters)
             max_iter: Maximum number of iterations
             steering_angles: List of steering angles to consider (radians)
-            velocity: Constant velocity (m/s)
-            wheelbase: Vehicle wheelbase (meters)
+            velocity: Reserved speed in m/s. Primitives are parameterized by distance.
+            wheelbase: Vehicle wheelbase (meters).
+            callback: Receive expanded poses and one completion event.
 
         Returns:
-            List[List[float]]: Sequence of states [x, y, heading] from start to target, or empty list if not found
+            SearchResult: Poses (x, y, heading) and distance travelled in metres.
         """
 
         # State node structure: (x, y, heading, parent_idx, g_cost, h_cost)
@@ -97,7 +104,13 @@ class HybridAStar:
         while open_set and iteration < max_iter:
             _, node_idx = heapq.heappop(open_set)
             current_node = nodes[node_idx]
-            x, y, heading, parent_idx, g_cost, _ = current_node
+            x, y, heading, parent_idx, g_cost, h_cost = current_node
+
+            if callback is not None:
+                snapshot = dict(
+                    pose=(x, y, heading), g_cost=g_cost, h_cost=h_cost, open_set_size=len(open_set)
+                )
+                callback(SearchEvent("searching", iteration + 1, snapshot))
 
             # Check if reached target
             if (
@@ -113,7 +126,10 @@ class HybridAStar:
                     path.append([node[0], node[1], node[2]])
                     idx = node[3]
                 path.reverse()
-                return path
+                result = SearchResult("success", np.asarray(path, dtype=float), float(g_cost))
+                if callback is not None:
+                    callback(SearchEvent("complete", iteration + 1, {}, result))
+                return result
 
             # Generate motion primitives
             for steer in steering_angles:
@@ -154,7 +170,11 @@ class HybridAStar:
 
             iteration += 1
 
-        return []  # No path found
+        status = "iteration_limit" if open_set else "no_path"
+        result = SearchResult(status, np.empty((0, 3)), np.inf)
+        if callback is not None:
+            callback(SearchEvent("complete", iteration, {}, result))
+        return result
 
     @staticmethod
     def _heuristic(state, target):

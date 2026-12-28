@@ -17,6 +17,64 @@ from .config import LimSimConfig
 from .decision_state import AgentDecisionState
 
 
+def route_for_agent(agent: AgentDecisionState, map_: Map, config: LimSimConfig) -> tuple:
+    """Choose a continuous route for both the follower and Frenet planner."""
+
+    query = SemanticMapQuery(map_)
+    user = agent.routing_participant
+    if not query.can_pass(agent.lane_id, user):
+        return ()
+    preferred = agent.route_lane_ids
+    route = [agent.lane_id]
+    if len(preferred) > 1 and agent.lane_id in preferred:
+        start = preferred.index(agent.lane_id)
+        prefix = preferred[start : start + config.max_routes_per_agent]
+        if user is None:
+            return tuple(prefix)
+        route = query.get_passable_route(agent.lane_id, prefix, user)
+
+    while len(route) < config.max_routes_per_agent:
+        candidates = query.get_passable_successors(route[-1], user)
+        if not candidates:
+            break
+        next_lane = min(candidates, key=lambda lane: (lane not in preferred, lane))
+        if next_lane in route:
+            break
+        route.append(next_lane)
+    return tuple(route)
+
+
+def lane_change_target(agent: AgentDecisionState, action: LimSimAction, map_: Optional[Map]):
+    """Return the closest permitted neighbor at the current lane-local position."""
+
+    if not action.is_lane_change or map_ is None or agent.lane_id not in map_.lanes:
+        return None
+    direction = "left" if action == LimSimAction.LCL else "right"
+    s = agent.route_progress
+    if agent.routing_participant is not None:
+        projection = map_.lanes[agent.lane_id].project_point(agent.location)
+        if projection is not None:
+            s = projection.s
+    candidates = SemanticMapQuery(map_).get_passable_neighbors(
+        agent.lane_id, direction, agent.routing_participant, s=s
+    )
+    return map_.find_nearest_lane(agent.location, candidate_lane_ids=sorted(candidates))
+
+
+def route_end(agent: AgentDecisionState, map_: Map, lane_ids, path, start_s: float) -> float:
+    """Keep the front bumper on the legal route when there is no usable exit."""
+
+    if (
+        agent.routing_participant is not None
+        and lane_ids
+        and not SemanticMapQuery(map_).get_passable_successors(
+            lane_ids[-1], agent.routing_participant
+        )
+    ):
+        return max(start_s, path.length - agent.length / 2.0)
+    return path.length
+
+
 class LaneFollower:
     """Roll out actions along lane centerlines when possible."""
 
@@ -25,7 +83,6 @@ class LaneFollower:
         self._route_path_cache = {}
         self._centerline_cache = {}
         self._lane_width_cache = {}
-        self._map_query_cache = {}
 
     def rollout(
         self,
@@ -55,9 +112,13 @@ class LaneFollower:
     ):
         """Yield the exact states used by both dense rollout and coarse search."""
 
-        route_path, route_lanes, start_progress = self._select_route(agent, action, map_)
+        restricted = self.config.respect_lane_access and map_ is not None
+        agent = agent.with_lane_access(restricted)
+        target = lane_change_target(agent, action, map_) if restricted else None
+        if restricted and action.is_lane_change and target is None:
+            action = LimSimAction.KS
+        route_path, route_lanes, progress, end = self._select_route(agent, map_)
         speed = agent.speed
-        progress = start_progress
         current = agent
         for _ in range(horizon):
             accel = 0.0
@@ -70,14 +131,19 @@ class LaneFollower:
                     speed + accel * self.config.dt, self.config.min_speed, self.config.max_speed
                 )
             )
-            travel = speed * self.config.dt
-            transition = self._lane_transition(current, action, map_)
+            transition = self._lane_transition(current, action, map_) if not restricted else None
             if transition is not None:
                 current = transition
-                route_path, route_lanes, progress = self._select_route(current, action, map_)
+                route_path, route_lanes, progress, end = self._select_route(current, map_)
 
             if route_path is not None and route_path.length > 1e-6:
-                progress = min(progress + travel, route_path.length)
+                if end < route_path.length:
+                    speed = min(
+                        speed, np.sqrt(2 * self.config.frenet_stop_deceleration * (end - progress))
+                    )
+                progress = min(progress + speed * self.config.dt, end)
+                if restricted and progress >= end:
+                    speed = 0.0
                 point = route_path.interpolate(progress)
                 lookahead = route_path.interpolate(min(progress + 0.5, route_path.length))
                 # At the end of the route the lookahead collapses onto the vehicle and
@@ -87,7 +153,22 @@ class LaneFollower:
                     heading = spatial.normalize_angle(
                         np.arctan2(lookahead.y - point.y, lookahead.x - point.x)
                     )
+                lane_id = current.lane_id
+                if restricted and len(route_lanes) > 1:
+                    lane_id = map_.find_nearest_lane(
+                        point.coords[0], candidate_lane_ids=route_lanes
+                    )
+                if restricted and action.is_lane_change and lane_id != target:
+                    projected = current.with_updates(lane_id=lane_id, x=point.x, y=point.y)
+                    if lane_change_target(projected, action, map_) != target:
+                        action = LimSimAction.KS
                 lateral_offset = self._next_lateral_offset(current, action)
+                if restricted and action.is_lane_change and lane_id == target:
+                    # Complete one change without drifting through the target lane.
+                    lateral_offset = np.sign(current.lateral_offset) * max(
+                        abs(current.lateral_offset) - self.config.lateral_speed * self.config.dt,
+                        0.0,
+                    )
                 x = float(point.x - lateral_offset * np.sin(heading))
                 y = float(point.y + lateral_offset * np.cos(heading))
                 current = current.with_updates(
@@ -97,11 +178,19 @@ class LaneFollower:
                     speed=speed,
                     action=action,
                     route_lane_ids=route_lanes,
-                    lane_id=current.lane_id,
+                    lane_id=lane_id,
                     route_progress=progress,
                     lateral_offset=lateral_offset,
                 )
+                if restricted and action.is_lane_change and lane_id != target:
+                    transition = self._lane_transition(current, action, map_, target)
+                    if transition is not None:
+                        current = transition
+                        route_path, route_lanes, progress, end = self._select_route(current, map_)
+            elif restricted:
+                current = current.with_updates(speed=0.0, action=LimSimAction.KS)
             else:
+                travel = speed * self.config.dt
                 current = current.with_updates(
                     x=current.x + travel * np.cos(current.heading),
                     y=current.y + travel * np.sin(current.heading),
@@ -109,14 +198,6 @@ class LaneFollower:
                     action=action,
                 )
             yield current
-
-    def _map_query(self, map_: Map) -> SemanticMapQuery:
-        key = id(map_)
-        query = self._map_query_cache.get(key)
-        if query is None:
-            query = SemanticMapQuery(map_)
-            self._map_query_cache[key] = query
-        return query
 
     def _centerline(self, map_: Map, lane_id) -> Optional[LineString]:
         key = (id(map_), lane_id)
@@ -130,7 +211,7 @@ class LaneFollower:
         return self._centerline_cache[key]
 
     def _lane_transition(
-        self, agent: AgentDecisionState, action: LimSimAction, map_: Optional[Map]
+        self, agent: AgentDecisionState, action: LimSimAction, map_: Optional[Map], target=None
     ) -> Optional[AgentDecisionState]:
         """Smoothly transition lane_id when the lateral offset crosses a lane boundary.
 
@@ -142,12 +223,6 @@ class LaneFollower:
             return None
         if map_ is None or agent.lane_id is None or agent.lane_id not in map_.lanes:
             return None
-        direction = "left" if action == LimSimAction.LCL else "right"
-        if not self._map_query(map_).get_lane_change_permission(
-            agent.lane_id, direction, s=agent.route_progress
-        ):
-            return None
-
         current_lane = map_.lanes[agent.lane_id]
         current_width = self._lane_width(current_lane)
         if action == LimSimAction.LCL and agent.lateral_offset <= current_width / 2.0:
@@ -155,17 +230,9 @@ class LaneFollower:
         if action == LimSimAction.LCR and agent.lateral_offset >= -current_width / 2.0:
             return None
 
-        neighbor_ids = (
-            current_lane.left_neighbors
-            if action == LimSimAction.LCL
-            else current_lane.right_neighbors
-        )
-        next_lane_id = self._choose_neighbor_lane(agent, neighbor_ids, map_)
+        next_lane_id = target if target is not None else lane_change_target(agent, action, map_)
         if next_lane_id is None:
-            clipped_offset = np.clip(
-                agent.lateral_offset, -current_width / 2.0, current_width / 2.0
-            )
-            return agent.with_updates(lateral_offset=float(clipped_offset))
+            return None
 
         line = self._centerline(map_, next_lane_id)
         if line is None:
@@ -186,20 +253,6 @@ class LaneFollower:
         return agent.with_updates(
             lane_id=next_lane_id, route_progress=next_progress, lateral_offset=next_offset
         )
-
-    def _choose_neighbor_lane(
-        self, agent: AgentDecisionState, lane_ids, map_: Map
-    ) -> Optional[str]:
-        candidates = [lane_id for lane_id in lane_ids if lane_id in map_.lanes]
-        if not candidates:
-            return None
-        point = Point(agent.x, agent.y)
-
-        def _lane_centerline_distance(lid: str) -> float:
-            centerline = self._centerline(map_, lid)
-            return centerline.distance(point) if centerline is not None else float("inf")
-
-        return min(candidates, key=_lane_centerline_distance)
 
     def _lane_width(self, lane) -> float:
         key = id(lane)
@@ -252,38 +305,23 @@ class LaneFollower:
         return best_index
 
     def _select_route(
-        self, agent: AgentDecisionState, action: LimSimAction, map_: Optional[Map]
-    ) -> Tuple[Optional[LineString], Tuple[str, ...], float]:
+        self, agent: AgentDecisionState, map_: Optional[Map]
+    ) -> Tuple[Optional[LineString], Tuple[str, ...], float, float]:
         if map_ is None or agent.lane_id is None or agent.lane_id not in map_.lanes:
-            return None, agent.route_lane_ids, agent.route_progress
+            return None, agent.route_lane_ids, agent.route_progress, 0.0
         if abs(agent.lateral_offset) > self.config.max_lateral_offset_for_lane_rollout:
-            return None, agent.route_lane_ids, agent.route_progress
+            return None, agent.route_lane_ids, agent.route_progress, 0.0
 
-        # --- use pre-extracted route when available ---
-        if len(agent.route_lane_ids) > 1:
-            try:
-                idx = agent.route_lane_ids.index(agent.lane_id)
-            except ValueError:
-                # The matched lane is off the route. Near-coincident junction lanes
-                # make a one-frame mismatch routine, so continue on the route lane the
-                # vehicle is on. Growing a chain from the off-route lane instead would
-                # steer the vehicle onto whichever branch that lane happens to lead to.
-                idx = self._nearest_route_index(agent, map_)
-            route_lanes = list(agent.route_lane_ids[idx : idx + self.config.max_routes_per_agent])
+        if (
+            agent.routing_participant is None
+            and len(agent.route_lane_ids) > 1
+            and agent.lane_id not in agent.route_lane_ids
+        ):
+            # Unrestricted replay snaps an off-route match back to the nearest route lane.
+            idx = self._nearest_route_index(agent, map_)
+            route_lanes = tuple(agent.route_lane_ids[idx : idx + self.config.max_routes_per_agent])
         else:
-            route_lanes = [agent.lane_id]
-            current_lane_id = route_lanes[0]
-            while len(route_lanes) < self.config.max_routes_per_agent:
-                current_lane = map_.lanes.get(current_lane_id)
-                if current_lane is None or not current_lane.successors:
-                    break
-                next_lane_id = sorted(current_lane.successors)[0]
-                if next_lane_id in route_lanes or next_lane_id not in map_.lanes:
-                    break
-                route_lanes.append(next_lane_id)
-                current_lane_id = next_lane_id
-
-        route_lanes = tuple(route_lanes)
+            route_lanes = route_for_agent(agent, map_, self.config)
         cache_key = (id(map_), route_lanes)
         if cache_key not in self._route_path_cache:
             centerlines = []
@@ -298,25 +336,22 @@ class LaneFollower:
             )
         route_path = self._route_path_cache[cache_key]
         if route_path is None:
-            return None, route_lanes, 0.0
-        start_progress = route_path.project(Point(agent.x, agent.y))
-        return route_path, route_lanes, float(start_progress)
+            return None, route_lanes, 0.0, 0.0
+        start = float(route_path.project(Point(agent.x, agent.y)))
+        end = route_end(agent, map_, route_lanes, route_path, start)
+        return route_path, route_lanes, start, end
 
 
 def is_action_valid(agent: AgentDecisionState, action: LimSimAction, map_: Optional[Map]) -> bool:
     """Check map-topology feasibility for a high-level action."""
 
-    if action not in {LimSimAction.LCL, LimSimAction.LCR}:
+    if not action.is_lane_change:
         return True
     if map_ is None or agent.lane_id is None or agent.lane_id not in map_.lanes:
         return False
-    lane = map_.lanes[agent.lane_id]
-    if action == LimSimAction.LCL:
-        return len(lane.left_neighbors) > 0 and SemanticMapQuery(map_).get_lane_change_permission(
-            agent.lane_id, "left", s=agent.route_progress
-        )
-    if action == LimSimAction.LCR:
-        return len(lane.right_neighbors) > 0 and SemanticMapQuery(map_).get_lane_change_permission(
-            agent.lane_id, "right", s=agent.route_progress
-        )
-    return False
+    if agent.routing_participant is not None:
+        return lane_change_target(agent, action, map_) is not None
+    direction = "left" if action == LimSimAction.LCL else "right"
+    return SemanticMapQuery(map_).get_lane_change_permission(
+        agent.lane_id, direction, s=agent.route_progress
+    )

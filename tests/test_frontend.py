@@ -1071,6 +1071,16 @@ def test_bev_camera_renders_other_participants():
     assert payloads[2]["radius"] == 0.5
 
 
+def test_nuplan_includes_the_last_millisecond_of_an_observation(tmp_path):
+    _write_nuplan_db(tmp_path / "log.db", stamps_ms=(49.999, 50.999, 51))
+    result = dataset_parser.NuPlanParser().parse_trajectory("log.db", tmp_path, (50, 50))
+    assert isinstance(result, dataset_parser.TrajectoryParseResult)
+    participants, interval = result
+    assert interval == (50, 50)
+    assert len(participants) == 2
+    assert all(actor.trajectory.frames == [50] for actor in participants.values())
+
+
 def test_load_nuplan_preview_scene_synthetic(monkeypatch, tmp_path):
     import orjson
 
@@ -1207,6 +1217,14 @@ def test_load_ngsim_preview_scene_synthetic(tmp_path):
     state = scene.participants[1].trajectory.get_state(scene.frame_ids[1])
     assert abs(state.heading) < 0.1  # moving in +x
 
+    trimmed = preview.load_ngsim_preview_scene(
+        folder=tmp_path / "NGSIM",
+        file="I-80/trajectories-0500-0515.csv",
+        frames=3,
+        start_time_ms=151,
+    )
+    assert trimmed.frame_ids == [200, 300, 400]
+
 
 def test_load_ngsim_preview_scene_builds_gis_base_map(tmp_path):
     import geopandas
@@ -1324,7 +1342,21 @@ def test_load_dlp_preview_scene_synthetic(monkeypatch, tmp_path):
     assert len(scene.frame_ids) == 5
     # Token-keyed participants are renumbered to integers for the renderer.
     assert all(isinstance(key, int) for key in scene.participants)
+    assert [p.source_id for p in scene.participants.values()] == ["agent0", "obs0"]
+    assert all(key == p.id_ == p.trajectory.id_ for key, p in scene.participants.items())
     orjson.dumps(scene.sensor_for_frame(scene.frame_ids[0]))
+    later = scene.sensor_for_frame(scene.frame_ids[1])
+    assert any(p["id"] == 1 for p in later["participant_data"]["participants"])
+
+    # Only the static obstacle remains during these three recorded frames.
+    for step in (1, 2, 3):
+        frames[f"frame{step}"]["instances"] = []
+    (folder / "DJI_0001_frames.json").write_text(json.dumps(frames))
+    static = preview.load_dlp_preview_scene(folder=folder, file="1", frames=3, start_time_ms=1)
+    assert static.frame_ids == [40, 80, 120]
+    assert static.actual_time_range == (40, 120)
+    assert static.participants[0].trajectory.frames == [40]
+    assert static.sensor_for_frame(80)["participant_data"]["participants"][0]["id"] == 0
 
 
 def test_load_citysim_preview_scene_synthetic(tmp_path):

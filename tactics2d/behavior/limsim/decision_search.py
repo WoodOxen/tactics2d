@@ -39,6 +39,7 @@ class LimSimDecisionSearch:
         ``base_budget / (depth/2 + 1)``, each step rooted at the previous best child.
         """
 
+        agents = [agent.with_lane_access(self.config.respect_lane_access) for agent in agents]
         start_state = JointDecisionState(
             agents=tuple(agents), depth=0, trajectories=tuple(tuple() for _ in agents)
         )

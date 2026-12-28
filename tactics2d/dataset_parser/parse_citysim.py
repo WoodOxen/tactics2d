@@ -16,7 +16,9 @@ import polars as pl
 from defusedxml import ElementTree
 
 from tactics2d.participant.element import Vehicle
-from tactics2d.participant.trajectory import State, Trajectory
+
+from .trajectory_assembly import assemble_trajectories, observation_range
+from .trajectory_parse_result import TrajectoryParseResult
 
 
 class CitySimParser:
@@ -159,22 +161,24 @@ class CitySimParser:
             raise ValueError(f"Missing CitySim columns in {path}: {exc}") from exc
         return self._on_grid(data)
 
-    def get_time_range(self, file: str, folder: str) -> Tuple[int, int]:
+    def get_time_range(self, file: str, folder: str) -> tuple[float, float]:
         """Return inclusive first and last millisecond stamps on the configured grid.
 
         Args:
             file: CitySim CSV file name.
             folder: Directory containing the file.
+
+        Returns:
+            Inclusive millisecond bounds, or (inf, -inf) if no samples remain.
+
         Raises:
-            ValueError: If the frame numbers are invalid or no frames survive sampling.
+            ValueError: If frame numbers or required GPS positions are invalid.
         """
         path = Path(folder) / file
         df = self._read_grid(path, ["frameNum"])
         if self.xodr_file is not None:
             df = self._valid_gps(df, path)
-        if df.is_empty():
-            raise ValueError(f"No CitySim frames on the selected grid in {file}")
-        return df["frameNum (ms)"].min(), df["frameNum (ms)"].max()
+        return observation_range(df["frameNum (ms)"])
 
     def _read_tracks(self, path, time_range=None, ids=None):
         columns = ["carId", "frameNum", "carCenterXft", "carCenterYft", "course", "speed"]
@@ -221,7 +225,7 @@ class CitySimParser:
 
     def parse_trajectory(
         self, file: str, folder: str, time_range: Tuple[int, int] = None, ids: list = None
-    ) -> Tuple[dict, Tuple[int, int]]:
+    ) -> TrajectoryParseResult:
         """Read the selected CitySim tracks in local or calibrated map coordinates.
 
         Args:
@@ -232,36 +236,37 @@ class CitySimParser:
 
         Returns:
             Participants keyed by integer ID and the actual millisecond bounds.
-            An empty selection returns an empty dictionary and (None, None).
+            An empty selection returns an empty dictionary and (inf, -inf).
 
         Raises:
             ValueError: For invalid or duplicate observations or missing calibration data.
         """
         data = self._read_tracks(Path(folder) / file, time_range, ids)
-        stamps = data["frameNum (ms)"]
+        corners = [f"boundingBox{i}{axis} (m)" for i in range(1, 5) for axis in "XY"]
+        rows = data.select(
+            pl.col("carId").cast(pl.Int64).alias("track_id"),
+            pl.col("frameNum (ms)").alias("frame"),
+            pl.col("carCenterX (m)").alias("x"),
+            pl.col("carCenterY (m)").alias("y"),
+            pl.col("heading (radian)").alias("heading"),
+            pl.col("speed (m/s)").alias("speed"),
+            *corners,
+        )
+        if rows.is_empty():
+            return TrajectoryParseResult({})
+
+        trajectories = assemble_trajectories(rows, fps=float(self.target_fps), stable_freq=False)
+        # Size comes from the first observed box in the requested interval.
+        first = rows.unique("track_id", keep="first", maintain_order=True)
+        boxes = first.select(corners).to_numpy().reshape(-1, 4, 2)
+        edges = np.linalg.norm(np.roll(boxes, -1, axis=1) - boxes, axis=2)
+        dimensions = (edges[:, :2] + edges[:, 2:]) / 2
+        irregular = (np.abs(edges[:, :2] - edges[:, 2:]) > 0.1).any(axis=1)
         participants = {}
-        state_columns = [
-            "frameNum (ms)",
-            "carCenterX (m)",
-            "carCenterY (m)",
-            "heading (radian)",
-            "speed (m/s)",
-        ]
-        for (vehicle_id,), group in data.group_by("carId", maintain_order=True):
-            vehicle_id = int(vehicle_id)
-            # Only side lengths use the local bounding box in projected mode.
-            corners = [
-                (group[f"boundingBox{i}X (m)"][0], group[f"boundingBox{i}Y (m)"][0])
-                for i in range(1, 5)
-            ]
-            b1, b2, b3, b4 = (math.dist(corners[i - 1], corners[i]) for i in range(4))
-            if abs(b3 - b1) > 0.1 or abs(b4 - b2) > 0.1:
-                logging.warning("The shape of Vehicle %s is not a rectangle.", vehicle_id)
-            a, b = (b1 + b3) / 2, (b2 + b4) / 2
-            vehicle = Vehicle(id_=vehicle_id, length=max(a, b), width=min(a, b))
-            track = Trajectory(id_=vehicle_id, fps=float(self.target_fps), stable_freq=False)
-            for stamp, x, y, heading, speed in group.select(state_columns).iter_rows():
-                track.add_state(State(stamp, x=x, y=y, heading=heading, speed=speed))
-            vehicle.bind_trajectory(track)
-            participants[vehicle_id] = vehicle
-        return participants, (stamps.min(), stamps.max())
+        for track_id, size, warn in zip(first["track_id"], dimensions, irregular):
+            if warn:
+                logging.warning("The shape of Vehicle %s is not a rectangle.", track_id)
+            participants[track_id] = Vehicle(
+                id_=track_id, length=max(size), width=min(size), trajectory=trajectories[track_id]
+            )
+        return TrajectoryParseResult(participants, observation_range(rows["frame"]))

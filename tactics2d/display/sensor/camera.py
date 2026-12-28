@@ -4,6 +4,7 @@
 """Camera implementation."""
 
 import time
+from numbers import Integral
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import numpy as np
@@ -11,7 +12,7 @@ from shapely.geometry import Point, Polygon
 
 from tactics2d.map.element import Area, Junction, Lane, Map, RoadLine
 from tactics2d.map.element.map import HAS_STRTREE
-from tactics2d.participant.element import Cyclist, Obstacle, Other, Pedestrian, Vehicle
+from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 
 from .sensor_base import SensorBase
 
@@ -37,6 +38,14 @@ class BEVCamera(SensorBase):
             perception_range (Union[float, Tuple[float]], optional): The distance from the camera to its maximum detection range in (left, right, front, back). When this value is undefined, the sensor is assumed to detect the whole map. This can be a single float value or a tuple of four values representing the perception range in each direction (left, right, front, back). Defaults to None.
         """
         super().__init__(id_, map_, perception_range)
+        self._participant_ids = {}
+
+    def _participant_element_id(self, source_id: Any) -> int:
+        """Allocate camera-local IDs that leave half steps free for heading arrows."""
+        # Above 2**52 an IEEE 754 double no longer distinguishes id + 0.5 from an integer.
+        if isinstance(source_id, Integral) and 0 <= source_id < 2**52:
+            return int(source_id)
+        return self._participant_ids.setdefault(source_id, -len(self._participant_ids) - 1)
 
     def _in_perception_range(self, geometry: Any) -> bool:
         """Check if geometry is within sensor's perception range.
@@ -88,9 +97,17 @@ class BEVCamera(SensorBase):
 
         return "default"
 
+    @staticmethod
+    def _map_element_id(kind: str, source_id: Any, suffix: Optional[int] = None) -> str:
+        """Build a renderer-local ID without constraining source map IDs."""
+        parts = ("map", kind, str(source_id))
+        if suffix is not None:
+            parts += (str(suffix),)
+        return ":".join(parts)
+
     def _make_junction_element(
         self, junction: Junction
-    ) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         """Convert a Junction into a renderer element."""
         shape_pts = junction.custom_tags.get("shape", [])
         if len(shape_pts) < 3:
@@ -117,7 +134,7 @@ class BEVCamera(SensorBase):
             element_type = element_color
             element_geometry = list(junction_polygon.exterior.coords)
 
-        element_id = int(2e6 + int(junction.id_))
+        element_id = self._map_element_id("junction", junction.id_)
 
         return (
             {
@@ -131,7 +148,7 @@ class BEVCamera(SensorBase):
             element_id,
         )
 
-    def _get_map_elements(self, prev_road_id_set: Set[int]) -> Tuple[Dict, Set[int]]:
+    def _get_map_elements(self, prev_road_id_set: Set[str]) -> Tuple[Dict, Set[str]]:
         """Get map elements within perception range for rendering.
 
         Render order is areas, lanes, junctions, then roadlines.
@@ -159,7 +176,7 @@ class BEVCamera(SensorBase):
                 continue
 
             interiors = list(area.geometry.interiors)
-            area_id = int(1e6 + int(area.id_))
+            area_id = self._map_element_id("area", area.id_)
 
             road_element_list.append(
                 {
@@ -174,7 +191,7 @@ class BEVCamera(SensorBase):
             road_id_list.append(area_id)
 
             for i, interior in enumerate(interiors):
-                hole_id = int(1e6 + int(area.id_) + i * 1e5)
+                hole_id = self._map_element_id("area-hole", area.id_, i)
 
                 road_element_list.append(
                     {
@@ -196,7 +213,7 @@ class BEVCamera(SensorBase):
             if not self._in_perception_range(lane.geometry):
                 continue
 
-            lane_id = int(1e6 + int(lane.id_))
+            lane_id = self._map_element_id("lane", lane.id_)
 
             road_element_list.append(
                 {
@@ -234,7 +251,7 @@ class BEVCamera(SensorBase):
                 line_width = 2
 
             line_color = roadline.color or self._get_type(roadline)
-            roadline_id = int(1e6 + int(roadline.id_))
+            roadline_id = self._map_element_id("roadline", roadline.id_)
 
             road_element_list.append(
                 {
@@ -269,9 +286,9 @@ class BEVCamera(SensorBase):
         self,
         frame: Optional[int],
         participants: Dict,
-        participant_ids: List[int],
-        prev_participant_id_set: Set[int],
-    ) -> Tuple[Dict, Set[int]]:
+        participant_ids: List,
+        prev_participant_id_set: Set,
+    ) -> Tuple[Dict, Set]:
         """Get participant elements within perception range for rendering.
 
         Args:
@@ -302,6 +319,7 @@ class BEVCamera(SensorBase):
             if not self._in_perception_range(participant_geometry):
                 continue
 
+            id_ = self._participant_element_id(participant.id_)
             if isinstance(participant, Vehicle) or isinstance(participant, Cyclist):
                 points = np.array(participant.geometry.coords)
                 triangle = [
@@ -312,7 +330,6 @@ class BEVCamera(SensorBase):
                 state = participant.trajectory.get_state(frame)
                 position = list(state.location)
                 heading = state.heading
-                id_ = abs(int(participant.id_))
 
                 participant_list.append(
                     {
@@ -343,7 +360,6 @@ class BEVCamera(SensorBase):
                 participant_id_list.append(id_ + 0.5)
 
             elif isinstance(participant, Pedestrian):
-                id_ = abs(int(participant.id_))
                 participant_list.append(
                     {
                         "id": id_,
@@ -358,8 +374,6 @@ class BEVCamera(SensorBase):
                 participant_id_list.append(id_)
 
             elif isinstance(participant, Other):
-                id_ = abs(int(participant.id_))
-
                 if isinstance(participant_geometry, Point):
                     participant_list.append(
                         {
@@ -376,7 +390,7 @@ class BEVCamera(SensorBase):
                         }
                     )
                 else:
-                    state = participant.trajectory.get_state(frame)
+                    state = participant.get_state(frame)
                     participant_list.append(
                         {
                             "id": id_,
@@ -390,9 +404,6 @@ class BEVCamera(SensorBase):
                         }
                     )
                 participant_id_list.append(id_)
-
-            elif isinstance(participant, Obstacle):
-                pass
 
         participant_id_set = set(participant_id_list)
         participant_id_to_create = participant_id_set - prev_participant_id_set
@@ -418,9 +429,10 @@ class BEVCamera(SensorBase):
     ) -> Tuple[Dict, Set, Set]:
         """Update the camera and return geometry data.
 
-        Only participants with a state at the exact timestamp (ms) are visible.
-        Pass `None` to use each participant's current state. Empty trajectories
-        are skipped in both modes.
+        Show exact observations and obstacles within their static lifetime (ms).
+        Pass `None` to use current states. Empty trajectories are skipped. The camera
+        assigns stable negative rendering IDs to string tokens, negative IDs and
+        integers too large for the fractional heading-arrow ID. Source IDs are unchanged.
         """
         self._set_position_heading(position, heading)
 

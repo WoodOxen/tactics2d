@@ -15,7 +15,7 @@ class ParamPoly3:
     @staticmethod
     def get_curve(
         length: float,
-        start_point: tuple,
+        start_point: tuple[float, float] | np.ndarray,
         heading: float,
         aU: float,
         bU: float,
@@ -27,13 +27,13 @@ class ParamPoly3:
         dV: float,
         p_range_type: str = "normalized",
         *,
-        n_interpolation: int | None = None,
+        n_interpolation: int = 100,
     ) -> np.ndarray:
         """Get the points on a paramPoly3 curve defined in the OpenDRIVE standard.
 
         Args:
-            length (float): The arc length of the curve segment.
-            start_point (tuple): The (x, y) world coordinates of the curve start.
+            length (float): The arc length of the curve segment in meters.
+            start_point (tuple | np.ndarray): The (x, y) world coordinates of the curve start.
             heading (float): The heading angle at the start point in radians.
             aU (float): Constant coefficient of the U polynomial.
             bU (float): Linear coefficient of the U polynomial.
@@ -46,16 +46,16 @@ class ParamPoly3:
             p_range_type (str): Parameter range type as specified in OpenDRIVE.
                 "normalized" maps p in [0, 1]; "arcLength" maps p in [0, length].
                 Defaults to "normalized".
-            n_interpolation (int, optional): Number of samples including both endpoints.
-                The default uses max(2, int(length / 0.1)) for length in metres.
+            n_interpolation (int): The total number of samples, including both endpoints.
+                Defaults to 100.
 
         Returns:
-            np.ndarray: World-coordinate points on the curve. Shape is (n, 2).
+            np.ndarray: World-coordinate points on the curve, including both endpoints.
+                Shape is (n_interpolation, 2).
         """
         p_max = length if p_range_type == "arcLength" else 1.0
-        if n_interpolation is None:
-            n_interpolation = max(2, int(length / 0.1))
-        elif n_interpolation < 2:
+        n_interpolation = int(n_interpolation)
+        if n_interpolation < 2:
             raise ValueError("n_interpolation must be at least 2.")
         p = np.linspace(0, p_max, n_interpolation)
 

@@ -53,3 +53,16 @@ print(scene.validate())
 scene.visualize(labels=True)
 scene.save("annotated.pt")  # 可改用 annotated.tactics
 ```
+
+## 回放第一段
+
+```python
+from tactics2d.traffic import ScenarioReplay
+
+replay = ScenarioReplay(scene)
+print(replay.frame, list(replay.get_observation()))
+states = replay.update()
+print(replay.frame, list(states))
+```
+
+可继续使用[行为模型](../api/behavior.zh.md)、[回放管理器](../api/traffic.zh.md)或[主车跟踪环境](../api/envs.zh.md)。接口限制见[场景制样](../api/scenario.zh.md)。

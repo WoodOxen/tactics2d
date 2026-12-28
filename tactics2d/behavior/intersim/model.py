@@ -11,6 +11,7 @@ import numpy as np
 from tactics2d.behavior.base import BehaviorModelBase
 from tactics2d.geometry import spatial
 from tactics2d.map.element import Map
+from tactics2d.map.query import SemanticMapQuery
 from tactics2d.participant.trajectory import State, Trajectory
 
 from . import scene
@@ -19,6 +20,7 @@ from .planner import (
     arcs_from_speeds,
     cruise_with_corner_caps,
     deceleration_speeds,
+    limit_approach_speeds,
     polyline_nearest_s,
     yield_speeds,
 )
@@ -93,15 +95,23 @@ class InterSimBehaviorModel(BehaviorModelBase):
             per-agent follow/yield actions.
         """
 
-        records = scene.build_scene_records(self.config, participants, frame, agent_ids)
+        # Preserve request order and reuse one-shot iterables when selecting outputs.
+        requested = None if agent_ids is None else dict.fromkeys(agent_ids)
+        records = scene.build_scene_records(self.config, participants, frame, requested)
         result = InterSimPlanResult(
             scene_agent_ids=[record.agent_id for record in records.values()]
         )
         if not records:
             return result
 
+        passable = {}
         for record in records.values():
-            record.s0 = record.build_reference_path(self.config, map_)
+            participant = record.routing_participant
+            if map_ is not None and participant is not None and participant not in passable:
+                passable[participant] = SemanticMapQuery(map_).passable_lane_ids(participant)
+            record.s0 = record.build_reference_path(
+                self.config, map_, candidate_lane_ids=passable.get(participant)
+            )
 
         baseline = {agent_id: self._baseline_speeds(record) for agent_id, record in records.items()}
         poses = {
@@ -116,25 +126,15 @@ class InterSimBehaviorModel(BehaviorModelBase):
 
         final_speeds, yielded = self._resolve_conflicts(records, baseline, edges, decider=decider)
         self._apply_traffic_lights(records, final_speeds, yielded, frame, map_)
-        final_poses = {
-            agent_id: self._poses(records[agent_id], final_speeds[agent_id]) for agent_id in records
-        }
-
-        for agent_id in records:
-            result.actions[agent_id] = "yield" if agent_id in yielded else "follow"
 
         for agent_id, record in records.items():
-            if not record.is_vehicle:
+            result.actions[agent_id] = "yield" if agent_id in yielded else "follow"
+            if not record.is_vehicle or (requested is not None and agent_id not in requested):
                 continue
-            if agent_id in participants and agent_id in final_poses:
-                result.trajectories[agent_id] = self._to_trajectory(
-                    record, final_speeds[agent_id], final_poses[agent_id], frame
-                )
-        result.trajectories = {
-            agent_id: trajectory
-            for agent_id, trajectory in result.trajectories.items()
-            if agent_ids is None or agent_id in set(agent_ids)
-        }
+            speeds = final_speeds[agent_id]
+            result.trajectories[agent_id] = self._to_trajectory(
+                record, speeds, self._poses(record, speeds), frame
+            )
         return result
 
     def predict(
@@ -170,19 +170,10 @@ class InterSimBehaviorModel(BehaviorModelBase):
             target = max(target, min(float(record.speed_limit), config.max_target_speed))
         target = min(target, config.max_target_speed)
         accel = min(config.cruise_accel, record.max_accel)
-        if record.path is not None and len(record.path.points) >= 2:
-            return cruise_with_corner_caps(
-                record.path.points,
-                record.s0,
-                record.v0,
-                target,
-                accel,
-                config.max_target_speed,
-                config.dt,
-                config.horizon_steps,
-            )
-        return cruise_with_corner_caps(
-            np.array([[0.0, 0.0], [record.v0 * config.horizon_steps * config.dt + 10.0, 0.0]]),
+        if record.path is None:
+            return np.zeros(config.horizon_steps + 1)
+        speeds = cruise_with_corner_caps(
+            record.path.points,
             record.s0,
             record.v0,
             target,
@@ -191,8 +182,13 @@ class InterSimBehaviorModel(BehaviorModelBase):
             config.dt,
             config.horizon_steps,
         )
+        if record.stop_distance is not None:
+            return limit_approach_speeds(speeds, record.stop_distance, config.dt, record.max_decel)
+        return speeds
 
     def _poses(self, record: AgentRecord, speeds: np.ndarray) -> np.ndarray:
+        if record.path is None:
+            return np.tile([record.x, record.y, 0.0, record.heading], (len(speeds), 1))
         arcs = record.s0 + arcs_from_speeds(speeds, self.config.dt)
         return record.path.sample_poses(arcs)
 
@@ -318,6 +314,10 @@ class InterSimBehaviorModel(BehaviorModelBase):
                         a_emergency=record.max_decel,
                     )
                     end_targets[reactor_id] *= 0.5
+                if record.stop_distance is not None:
+                    final_speeds[reactor_id] = np.minimum(
+                        final_speeds[reactor_id], baseline[reactor_id]
+                    )
                 changed = True
             if not changed:
                 break
@@ -361,9 +361,12 @@ class InterSimBehaviorModel(BehaviorModelBase):
                 )
                 distance = s_light - record.s0
                 if 0.0 < distance < record.v0 * config.horizon_steps * config.dt:
-                    final_speeds[agent_id] = deceleration_speeds(
+                    speeds = deceleration_speeds(
                         record.v0, distance, config.dt, config.horizon_steps
                     )
+                    if record.stop_distance is not None:
+                        speeds = np.minimum(speeds, final_speeds[agent_id])
+                    final_speeds[agent_id] = speeds
                 break
 
     def _same_time_overlap(

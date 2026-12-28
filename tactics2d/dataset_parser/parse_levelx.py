@@ -14,7 +14,9 @@ import polars as pl
 from pyproj import Proj
 
 from tactics2d.participant.element import Cyclist, Pedestrian, Vehicle
-from tactics2d.participant.trajectory import State, Trajectory
+
+from .trajectory_assembly import assemble_trajectories, observation_range
+from .trajectory_parse_result import TrajectoryParseResult
 
 
 class LevelXParser:
@@ -71,30 +73,6 @@ class LevelXParser:
         6: [-0.00024051251, 0.0000336538],
     }
 
-    _EXID_SPECIAL_COLS = [
-        "latLaneCenterOffset",
-        "laneWidth",
-        "laneletId",
-        "laneChange",
-        "lonLaneletPos",
-        "laneletLength",
-        "leadDHW",
-        "leadDV",
-        "leadTHW",
-        "leadTTC",
-        "leadId",
-        "rearId",
-        "leftLeadId",
-        "leftRearId",
-        "leftAlongsideId",
-        "rightLeadId",
-        "rightRearId",
-        "rightAlongsideId",
-        "odrRoadId",
-        "odrSectionNo",
-        "odrLaneId",
-    ]
-
     def __init__(self, dataset: str):
         """Initialize the parser.
 
@@ -148,9 +126,6 @@ class LevelXParser:
         Returns:
             location_id (int): The id of the location.
         """
-        # Convert to string if integer
-        if isinstance(file, int):
-            file = str(file)
         file_id = self._get_file_id(file)
         df_meta = pd.read_csv(Path(folder) / ("%02d_recordingMeta.csv" % file_id))
 
@@ -166,9 +141,6 @@ class LevelXParser:
         Returns:
             actual_time_range (Tuple[int, int]): The time range of the trajectory data. The first element is the start time. The second element is the end time. The unit of time stamp is millisecond.
         """
-        # Convert to string if integer
-        if isinstance(file, int):
-            file = str(file)
         file_id = self._get_file_id(file)
         df_track_meta = pd.read_csv(Path(folder) / ("%02d_tracksMeta.csv" % file_id))
         start_frame = int(min(df_track_meta["initialFrame"]) * 40)
@@ -179,7 +151,7 @@ class LevelXParser:
 
     def parse_trajectory(
         self, file: str, folder: str, time_range: Tuple[int, int] = None, ids: list = None
-    ) -> Tuple[dict, Tuple[int, int]]:
+    ) -> TrajectoryParseResult:
         """This function parses the trajectory data of LevelX-series datasets. The states were collected at 25Hz.
 
         Args:
@@ -190,147 +162,68 @@ class LevelXParser:
 
         Returns:
             participants (dict): A dictionary of participants. The keys are the ids of the participants. The values are the participants.
-            actual_stamp_range (Tuple[int, int]): The actual time range of the trajectory data. The first element is the start time. The second element is the end time. The unit of time stamp is millisecond.
+            time_range: Inclusive bounds in milliseconds or (inf, -inf) for no observations.
         """
-        if time_range is None:
-            time_range = (-np.inf, np.inf)
-
-        if ids is not None:
-            ids = {int(x) for x in ids}
-
-        # load the vehicles that have frame in the arbitrary range
-        participants = dict()
-
-        # Convert to string if integer
-        if isinstance(file, int):
-            file = str(file)
         file_id = self._get_file_id(file)
+        folder = Path(folder)
+        metadata = pd.read_csv(folder / f"{file_id:02d}_tracksMeta.csv")
+        if ids is not None:
+            metadata = metadata[metadata[self.id_key].isin([int(key) for key in ids])]
+        if time_range is not None:
+            metadata = metadata[
+                (metadata["finalFrame"] * 40 >= time_range[0])
+                & (metadata["initialFrame"] * 40 <= time_range[1])
+            ]
 
-        schema_overrides = (
-            None
-            if self.dataset != "exid"
-            else {name: pl.String for name in self._EXID_SPECIAL_COLS}
+        # Projection avoids decoding unrelated lane-assignment fields, including
+        # the list-valued columns in exiD.
+        tracks = (
+            pl.scan_csv(folder / f"{file_id:02d}_tracks.csv")
+            .filter(pl.col(self.id_key).is_in(metadata[self.id_key].tolist()))
+            .with_columns((pl.col("frame") * 40).alias("frame"))
         )
-        df_track = pl.read_csv(
-            Path(folder) / ("%02d_tracks.csv" % file_id), schema_overrides=schema_overrides
-        )
-        df_track_meta = pd.read_csv(Path(folder) / ("%02d_tracksMeta.csv" % file_id))
-        df_meta = pd.read_csv(Path(folder) / ("%02d_recordingMeta.csv" % file_id))
-
-        # highD is record in a special way and needs to be calibrated
-        # first get the calibration parameters
-        if self.dataset == "highd":
-            k, b = self._get_calibrate_params(df_meta)
-
-        for _, participant_info in df_track_meta.iterrows():
-            first_stamp = participant_info["initialFrame"] * 40  # ms
-            last_stamp = participant_info["finalFrame"] * 40  # ms
-
-            if last_stamp < time_range[0] or first_stamp > time_range[1]:
-                continue
-
-            id_ = participant_info[self.id_key]
-            class_ = self._CLASS_MAPPING[participant_info["class"]]
-            type_ = self._TYPE_MAPPING[participant_info["class"]]
-
-            if ids is not None and id_ not in ids:
-                continue
-
-            participant = class_(
-                id_=id_,
-                type_=type_,
-                length=participant_info[self.key_length],
-                width=participant_info[self.key_width],
-            )
-
-            participants[id_] = participant
-
-        participant_ids = set(participants.keys())
-
-        # Filter trajectories following requirements
-        df_track_filtered = df_track.filter(pl.col(self.id_key).is_in(participant_ids))
-        df_track_filtered = df_track_filtered.with_columns(
-            (pl.col("frame") * 40).alias("time_stamp")
-        )
-        df_track_filtered = df_track_filtered.filter(
-            (pl.col("time_stamp") >= time_range[0]) & (pl.col("time_stamp") <= time_range[1])
-        )
+        if time_range is not None:
+            tracks = tracks.filter(pl.col("frame").is_between(*time_range))
 
         if self.dataset == "highd":
-            # This heading is for Tactics2D, using the common coordinate system.
-            df_track_filtered = df_track_filtered.with_columns(
-                pl.arctan2(pl.col("yVelocity").neg(), pl.col("xVelocity"))
-                .round(5)
-                .alias("heading_")
-            )
+            recording = pd.read_csv(folder / f"{file_id:02d}_recordingMeta.csv")
+            k, b = self._get_calibrate_params(recording)
+            # highD uses a downward y-axis and an upper-left box origin.
+            vx, vy = pl.col("xVelocity"), pl.col("yVelocity")
+            theta = (vy / vx).arctan().round(5)
+            length, width = pl.col(self.key_length), pl.col(self.key_width)
+            x = pl.col("x") + length * theta.cos() / 2 - width * theta.sin() / 2
+            y = (pl.col("y") + length * theta.sin() / 2 + width * theta.cos() / 2) * k + b
+            heading = pl.arctan2(-vy, vx).round(5)
         else:
-            df_track_filtered = df_track_filtered.with_columns(
-                (pl.col("heading") * 2 * pl.lit(np.pi) / 360).alias("heading_")
-            )
+            x, y = pl.col("xCenter"), pl.col("yCenter")
+            heading = pl.col("heading") * 2 * np.pi / 360
 
-        # Calibrate the coordinates of highD
-        if self.dataset == "highd":
-            # This theta is only for computing the center of bounding box.
-            # theta is in [-pi/2, pi/2], because the x, y always denotes the upper left corner, and the coordinate system of highD is downward.
-            df_track_filtered = df_track_filtered.with_columns(
-                (pl.col("yVelocity") / pl.col("xVelocity")).arctan().round(5).alias("theta")
-            )
-            df_track_filtered = df_track_filtered.with_columns(
-                (
-                    pl.col("x")
-                    + (pl.col(self.key_length) * pl.col("theta").cos()) / 2
-                    - (pl.col(self.key_width) * pl.col("theta").sin()) / 2
-                ).alias("xCenter"),
-                (
-                    pl.col("y")
-                    + (pl.col(self.key_length) * pl.col("theta").sin()) / 2
-                    + (pl.col(self.key_width) * pl.col("theta").cos()) / 2
-                ).alias("yCenter"),
-            )
-            df_track_filtered = df_track_filtered.with_columns(
-                (pl.col("yCenter") * k + b).alias("yCenter")
-            )
-
-        actual_stamp_range = (
-            df_track_filtered.select(pl.col("time_stamp").min()).to_numpy()[0][0],
-            df_track_filtered.select(pl.col("time_stamp").max()).to_numpy()[0][0],
-        )
-
-        grouped = df_track_filtered.group_by(self.id_key)
-        trajectories = dict()
-
-        for trajectory_id, group in grouped:
-            trajectory_id = int(trajectory_id[0])
-            if trajectory_id not in trajectories:
-                trajectories[trajectory_id] = Trajectory(id_=trajectory_id, fps=25.0)
-
-            time_stamp_idx = group.columns.index("time_stamp")
-            x_center_idx = group.columns.index("xCenter")
-            y_center_idx = group.columns.index("yCenter")
-            heading_idx = group.columns.index("heading_")
-            vx_idx = group.columns.index("xVelocity")
-            vy_idx = group.columns.index("yVelocity")
-            ax_idx = group.columns.index("xAcceleration")
-            ay_idx = group.columns.index("yAcceleration")
-
-            for state_info in group.rows():
-                state = State(
-                    state_info[time_stamp_idx],
-                    x=state_info[x_center_idx],
-                    y=state_info[y_center_idx],
-                    heading=state_info[heading_idx],
-                    vx=state_info[vx_idx],
-                    vy=state_info[vy_idx],
-                    ax=state_info[ax_idx],
-                    ay=state_info[ay_idx],
+        rows = tracks.select(
+            pl.col(self.id_key).alias("track_id"),
+            "frame",
+            x.alias("x"),
+            y.alias("y"),
+            heading.alias("heading"),
+            pl.col("xVelocity").alias("vx"),
+            pl.col("yVelocity").alias("vy"),
+            pl.col("xAcceleration").alias("ax"),
+            pl.col("yAcceleration").alias("ay"),
+        ).collect()
+        trajectories = assemble_trajectories(rows, fps=25.0)
+        participants = {}
+        fields = [self.id_key, "class", self.key_length, self.key_width]
+        for track_id, kind, length, width in metadata[fields].itertuples(index=False, name=None):
+            # A metadata interval can straddle a window with no observations.
+            if track_id in trajectories:
+                participants[track_id] = self._CLASS_MAPPING[kind](
+                    id_=track_id,
+                    type_=self._TYPE_MAPPING[kind],
+                    length=length,
+                    width=width,
+                    trajectory=trajectories[track_id],
                 )
-
-                trajectories[trajectory_id].add_state(state)
-
-        for participant_id in participants.keys():
-            participants[participant_id].bind_trajectory(trajectories[participant_id])
-
-        return participants, actual_stamp_range
+        return TrajectoryParseResult(participants, observation_range(rows["frame"]))
 
     def parse_map(self, **kwargs):
         """TODO: provide an API similar to other parsers to parse the map data. At present the map data are self-built and can be parsed by the Lanelet2Parser."""

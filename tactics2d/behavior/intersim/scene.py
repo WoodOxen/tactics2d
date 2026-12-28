@@ -11,8 +11,10 @@ import numpy as np
 
 from tactics2d.geometry import spatial
 from tactics2d.map.element import Map
+from tactics2d.map.query import SemanticMapQuery
 from tactics2d.participant.element import Vehicle
 
+from ..lane_access import initial_lane_candidates, routing_participant
 from .config import InterSimConfig
 from .planner import ArcPath, lane_chain_points, match_lane, straight_path
 
@@ -42,6 +44,9 @@ class AgentRecord:
     # Braking/acceleration limits taken from the participant.
     max_accel: float = 3.0
     max_decel: float = 10.0
+    routing_participant: Optional[str] = None
+    # Maximum forward travel in metres before a blocked exit.
+    stop_distance: Optional[float] = None
 
     @classmethod
     def from_participant(
@@ -85,6 +90,9 @@ class AgentRecord:
             y=float(state.y),
             heading=spatial.normalize_angle(float(state.heading)),
             v0=float(max(0.0, speed)),
+            routing_participant=(
+                routing_participant(participant) if config.respect_lane_access else None
+            ),
             goal=goal,
             route_poses=route_poses,
             intent_speed=float(getattr(participant, "intent_speed", 0.0) or 0.0),
@@ -94,63 +102,96 @@ class AgentRecord:
             ),
         )
 
-    def build_reference_path(self, config: InterSimConfig, map_: Optional[Map]) -> float:
+    def build_reference_path(
+        self, config: InterSimConfig, map_: Optional[Map], *, candidate_lane_ids=None
+    ) -> float:
         """Build the lane-following path (or a straight fallback) in place.
 
         Args:
             config (InterSimConfig): The model configuration.
             map_ (Optional[Map]): The map. None falls back to a straight path.
+            candidate_lane_ids: Passable lanes shared by vehicles of the same class.
 
         Returns:
             The agent's arc-length offset on the path.
         """
 
-        lookahead = (
-            self.v0 * config.horizon_steps * config.dt + self.length + config.stop_margin + 10.0
-        )
+        horizon = config.horizon_steps * config.dt
+        lookahead = self.v0 * horizon + self.length + config.stop_margin + 10.0
         path = None
         s0 = 0.0
         if map_ is not None:
-            matched = match_lane(
-                map_,
+            if self.routing_participant is not None and candidate_lane_ids is None:
+                candidate_lane_ids = SemanticMapQuery(map_).passable_lane_ids(
+                    self.routing_participant
+                )
+            pose = (
                 self.x,
                 self.y,
                 self.heading,
                 config.lane_match_radius,
                 config.lane_heading_tolerance_deg,
             )
+            initial = candidate_lane_ids
+            if initial is not None:
+                initial = initial_lane_candidates(map_, (self.x, self.y), initial)
+            matched = match_lane(map_, *pose, candidate_lane_ids=initial)
+            if matched is None and candidate_lane_ids is not None:
+                if match_lane(map_, *pose) is not None:
+                    # Only prohibited lanes match. Keep the observed pose.
+                    self.stop_distance = 0.0
+                    return 0.0
             if matched is not None:
                 lane_id, s0 = matched
                 lane = map_.lanes[lane_id]
                 self.lane_id = lane_id
                 self.speed_limit = lane.speed_limit
-                chain = self._hinted_lane_points(config, map_, lane_id)
-                if chain is None:
-                    chain = lane_chain_points(map_, lane_id, lookahead, goal=self.goal)
+                if self.routing_participant is not None:
+                    # Include acceleration so that the lookahead extends past
+                    # every position reachable during this planning horizon.
+                    lookahead += 0.5 * min(self.max_accel, config.cruise_accel) * horizon**2
+                chain = self._lane_points(config, map_, lane_id, lookahead, candidate_lane_ids)
                 if chain is not None:
                     path = ArcPath(chain)
+                    remaining = path.total_length - s0
+                    if self.routing_participant is not None and remaining < lookahead:
+                        self.stop_distance = max(
+                            0.0, remaining - self.length / 2 - config.stop_margin
+                        )
         if path is None:
             path = straight_path(self.x, self.y, self.heading, max(lookahead, 20.0))
             s0 = 0.0
         self.path = path
         return s0
 
-    def _hinted_lane_points(
-        self, config: InterSimConfig, map_: Map, lane_id: object
+    def _lane_points(
+        self, config: InterSimConfig, map_: Map, lane_id: object, lookahead, candidate_lane_ids
     ) -> Optional[np.ndarray]:
         """Build the released rerouter's future-pose-guided lane sequence."""
 
-        if self.route_poses is None or len(self.route_poses) == 0:
-            return None
         route = [lane_id]
-        for x, y, heading in self.route_poses:
+        hints = self.route_poses if self.route_poses is not None else ()
+        for x, y, heading in hints:
             matched = match_lane(
-                map_, float(x), float(y), float(heading), 5.0, config.lane_heading_tolerance_deg
+                map_,
+                float(x),
+                float(y),
+                float(heading),
+                5.0,
+                config.lane_heading_tolerance_deg,
+                candidate_lane_ids=candidate_lane_ids,
             )
             if matched is not None and matched[0] not in route:
                 route.append(matched[0])
-        if len(route) == 1:
-            return None
+        if self.routing_participant is not None or len(route) == 1:
+            return lane_chain_points(
+                map_,
+                lane_id,
+                lookahead,
+                goal=self.goal,
+                participant=self.routing_participant,
+                route_lane_ids=route if len(route) > 1 else (),
+            )
         segments = []
         for route_lane_id in route:
             if route_lane_id not in map_.lanes:

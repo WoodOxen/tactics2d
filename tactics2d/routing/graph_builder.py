@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
-from scipy.sparse import csr_matrix, lil_matrix
+from scipy.sparse import csr_matrix
+from scipy.spatial import cKDTree
 
 from tactics2d.map.element import Map
 from tactics2d.map.query import SemanticMapQuery
@@ -49,24 +50,28 @@ def geometric_successor_links(
         )
     if len(valid) > _MAX_GAP_SCAN_LANES or len(valid) < 2:
         return []
-    ids = [item[0] for item in valid]
-    starts = np.asarray([item[1] for item in valid])
-    ends = np.asarray([item[2] for item in valid])
-    distance = np.linalg.norm(ends[:, None, :] - starts[None, :, :], axis=2)
-    diff = (
-        np.asarray([item[4] for item in valid])[:, None]
-        - np.asarray([item[3] for item in valid])[None, :]
+    ids, starts, ends, entry, exit_ = zip(*valid)
+    starts, ends = np.asarray(starts), np.asarray(ends)
+    # A missing endpoint only excludes pairs that use that end of the lane.
+    first = np.flatnonzero(np.isfinite(starts).all(axis=1))
+    last = np.flatnonzero(np.isfinite(ends).all(axis=1))
+    if not first.size or not last.size:
+        return []
+    # Include roundoff at the threshold, then apply the original distance test.
+    candidates = cKDTree(starts[first]).query_ball_point(
+        ends[last], np.nextafter(max_gap, np.inf), return_sorted=True
     )
+    source = np.repeat(last, list(map(len, candidates)))
+    target = first[np.concatenate(candidates).astype(np.intp, copy=False)]
+    diff = np.asarray(exit_)[source] - np.asarray(entry)[target]
     aligned = np.abs(np.arctan2(np.sin(diff), np.cos(diff))) <= np.radians(max_heading_diff_deg)
-    close = distance <= max_gap
-    np.fill_diagonal(close, False)
-    links = []
-    for source, source_id in enumerate(ids):
-        for target in np.nonzero(close[source] & aligned[source])[0]:
-            target_id = ids[target]
-            if target_id not in map_.lanes[source_id].successors:
-                links.append((source_id, target_id))
-    return links
+    close = np.linalg.norm(ends[source] - starts[target], axis=1) <= max_gap
+    keep = (source != target) & aligned & close
+    return [
+        (ids[i], ids[j])
+        for i, j in zip(source[keep], target[keep])
+        if ids[j] not in map_.lanes[ids[i]].successors
+    ]
 
 
 def augment_lane_successors(
@@ -179,10 +184,14 @@ class GraphBuilder:
     def _to_csr_matrix(
         n_nodes: int, adjacency: Dict[int, List[Tuple[int, float, str]]]
     ) -> csr_matrix:
-        matrix = lil_matrix((n_nodes, n_nodes), dtype=np.float64)
-
-        for src_idx, edges in adjacency.items():
-            for dst_idx, cost, _ in edges:
-                matrix[src_idx, dst_idx] = cost
-
-        return csr_matrix(matrix)
+        # As with scalar assignment, the last relation wins, including a zero
+        # that removes a previous edge. COO construction would sum duplicates.
+        weights = {(src, dst): cost for src, edges in adjacency.items() for dst, cost, _ in edges}
+        if not weights:
+            return csr_matrix((n_nodes, n_nodes), dtype=np.float64)
+        rows, cols = zip(*weights)
+        matrix = csr_matrix(
+            (list(weights.values()), (rows, cols)), shape=(n_nodes, n_nodes), dtype=np.float64
+        )
+        matrix.eliminate_zeros()
+        return matrix

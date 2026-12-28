@@ -5,7 +5,9 @@
 Import [OSM](#tactics2d.map.parser.OSMParser){#imported-geometry}, [SUMO](#tactics2d.map.parser.NetXMLParser){#routing-on-sumo-networks} or [OpenDRIVE](#tactics2d.map.parser.XODRParser){#routing-on-opendrive-networks} maps, or generate a road network.
 Use [lane centerlines](#tactics2d.map.element.Lane.centerline){#lane-centerlines} and connections for [routing](routing.md).
 
-[Visualize a map and its traffic](../tutorial/dataset_visualization.ipynb)
+Use [`DraftMap.copy()`](#tactics2d.map.DraftMap.copy) to edit a road layout independently. The copy keeps element IDs, named interfaces and their aliases, and builds its spatial index on the first spatial query.
+
+[Road interfaces](#tactics2d.map.generator.road_segment.interface) · [Lane pairing at intersections](#tactics2d.map.generator.road_segment.intersection.movement.pair_movement_lanes) · [Visualize a map and its traffic](../tutorial/dataset_visualization.ipynb)
 
 ## Extract a local map
 
@@ -60,3 +62,78 @@ Inspect `Junction.custom_tags["unresolved_lane_links"]` for unresolved OpenDRIVE
 
 ::: tactics2d.map.generator
     options: {toc_label: Road generation}
+
+## Road sections and intersections
+
+Measure distances in metres along the outward road reference and headings in counterclockwise radians.
+`road_station(line, width, distance, cache)` takes the **half-width** and returns the approach strip,
+the right-to-left cross section and the retained strip. Share a mutable cache within one layout search.
+
+::: tactics2d.map.generator.road_surface
+    options: {heading_level: 3, show_root_full_path: false, members: [sample_interface_frame, road_cross_section, road_station, plan_region_surface, bridge_region_turns]}
+
+::: tactics2d.map.generator.road_segment.interface
+    options: {heading_level: 3, show_root_full_path: false, members: [fit_road_approach, iter_approach_segments, build_region_interfaces]}
+
+::: tactics2d.map.generator.road_segment.lane_geometry
+    options: {heading_level: 3, show_root_full_path: false, members: [pin_lane_centerline]}
+
+::: tactics2d.map.generator.road_segment.boundary
+    options: {heading_level: 3, show_root_full_path: false, members: [build_road_boundaries, build_road_boundaries_with_controls]}
+
+### Choosing an intersection layout
+
+`Intersection.classified_movements(arms)` maps each directed arm pair to its `turn` and lane
+`pairs`. Slots run left to right in the direction of travel. Use `Intersection.plan(arms)`
+for just the pairs and `Intersection.build(center, arms, movements=...)` for a `DraftMap`.
+
+`Intersection.build_on_references` can choose a different position on each arm.
+For arms with equal incoming and outgoing counts and no turn pockets,
+`try_build_intersection_on_references` tries all arms together at 0%, 25%, 50%, 75% and 100%
+of their individual station ranges. It returns `(draft, attempts)`, with `draft=None` on exhaustion.
+Reuse `previous_attempts` only when the station budget changes. An exact match skips a failed layout.
+
+::: tactics2d.map.generator.road_segment.intersection.layout
+    options: {heading_level: 3, show_root_full_path: false, members: [try_build_intersection_on_references]}
+
+::: tactics2d.map.generator.road_segment.intersection.movement
+    options: {heading_level: 3, show_root_full_path: false, members: [pair_movement_lanes]}
+
+`iter_connector_templates` tries a circular fillet followed by a Bezier curve. Each
+`ConnectorSurface` has valid lane geometry. Check `curvature_excess` and pavement coverage
+before accepting a candidate. The iterator can yield no candidates.
+
+For continuous recovery, `search_connector_geometry` accepts either `surface_error`
+for one centerline of shape `(N, 2)` or `batch_surface_error` for `(B, N, 2)` coordinates
+in metres. Return one scalar or a vector of shape `(B,)` in candidate order.
+The optimizer scores only new candidates for the current turn. It checks the selected
+curve again at the original and fine sample spacings before accepting it.
+
+::: tactics2d.map.generator.road_segment.intersection.connector
+    options: {heading_level: 3, show_root_full_path: false, members: [ConnectorSurface, iter_connector_templates, search_connector_geometry]}
+
+### Joining lane paths on shared pavement
+
+Pass the original pavement polygon to the movement solvers. They apply the 2 cm allowance
+through `movement_pavement` and allow up to 0.01 m² of lane area outside that boundary.
+
+1. Pass `plan_region_movements` a plan per `(from_arm, to_arm)` with `pairs`, `min_radius_m`
+   and optional `guide_groups`. It tries direct connections first. Each result key
+   `(from_arm, to_arm, incoming_slot, outgoing_slot)` identifies a checked piece
+   `(lane, (left_marking, right_marking))`. Use `build_region_movement_geometries` for arrays
+   from individual movement records, or `build_intersection_in_region` for a complete draft.
+2. Each guide group contains travel-oriented sections and slot sequences. For **k** intermediate
+   sections, supply exactly **k + 2** indices per sequence, including both endpoints.
+   `guided_movement_geometries` returns center, left and right arrays by endpoint slot pair.
+   A wrong sequence length or an invalid join raises `ValueError`.
+3. Give `assemble_lane_paths` paths of the form `(prefix, states, pieces)` with one piece per
+   consecutive state pair. Every predecessor and successor at a shared state must have matching
+   centerline endpoints within **1 mm on each axis**. A count or gap error raises `ValueError`
+   before IDs or links change. The draft takes ownership of the supplied lanes and markings,
+   applies prefixes in place and exposes only the outer interfaces. Give each piece to one path only.
+
+::: tactics2d.map.generator.road_segment.intersection.surface
+    options: {heading_level: 3, show_root_full_path: false, members: [movement_pavement, plan_region_movements, guided_movement_geometries, build_movement_lane, assemble_lane_paths, build_region_movement_geometries, build_intersection_in_region, IntersectionMovementError]}
+
+::: tactics2d.map.generator.road_segment.elements
+    options: {heading_level: 3, show_root_full_path: false, members: [build_lane_with_virtual_boundaries]}

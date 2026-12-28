@@ -135,6 +135,10 @@ pytest tests/[test_file_name]::[test_function_name]
 
 Without the private sample repository, run `python -m pytest tests -m "not private_data"` after installing the test dependencies. Dependabot uses this command on the same platforms and Python versions as the full suite.
 
+For the full suite, install the samples under `tactics2d/data/` or set `TACTICS2D_DATA_ROOT` to the `trajectory_sample` directory with `map` alongside it. The WOMD integration tests use the training, validation and interactive validation shards. Tests do not download data.
+
+Local tests skip uninstalled datasets. Set `TEST_SUITE=full` to require the sample directories used by the parser tests, as in CI. If the WOMD directory exists, a missing shard fails its test in either mode.
+
 #### Testing pull requests from forks
 
 Applying `safe to test` lets the current fork commit read private map and trajectory samples. Only maintainers with write access or higher should apply it, after reviewing the entire commit, including build scripts, tests and workflows. A push or a reopened PR requires another review. Remove and reapply the label to authorize the new run.

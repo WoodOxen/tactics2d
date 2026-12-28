@@ -18,8 +18,6 @@ set(PYBIND11_FINDPYTHON ON)
 find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development)
 find_package(pybind11 2.10 REQUIRED CONFIG)
 pybind11_add_module(cpp_interpolator
-    b_spline.cpp
-    bezier.cpp
-    cubic_spline.cpp
-    interpolator_bindings.cpp
+    src/bezier.cpp
+    src/interpolator_bindings.cpp
 )

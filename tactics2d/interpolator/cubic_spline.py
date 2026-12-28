@@ -3,16 +3,16 @@
 
 """Cubic spline implementation."""
 
+from __future__ import annotations
 
 from enum import Enum
-from typing import Union
 
 import numpy as np
-from cpp_interpolator import CubicSpline as cpp_CubicSpline
+from scipy.interpolate import CubicSpline as SciPyCubicSpline
 
 
 class CubicSpline:
-    """This class implement a cubic spline interpolator.
+    """This class implements a cubic spline interpolator.
 
     Attributes:
         boundary_type (int): Boundary condition type. The cubic spline interpolator offers three distinct boundary condition options: Natural (1), Clamped (2), and NotAKnot (3). By default, the not-a-knot boundary condition is applied, serving as a wise choice when specific boundary condition information is unavailable.
@@ -34,21 +34,22 @@ class CubicSpline:
     @staticmethod
     def get_curve(
         control_points: np.ndarray,
-        first_derivatives: tuple = (0, 0),
+        first_derivatives: tuple[float, float] = (0, 0),
+        boundary_type: int | BoundaryType = BoundaryType.NotAKnot,
+        *,
         n_interpolation: int = 100,
-        boundary_type: Union[int, BoundaryType] = BoundaryType.NotAKnot,
     ) -> np.ndarray:
-        """Get the interpolation points of a cubic spline curve.
+        """Sample a cubic spline curve across its complete domain.
 
         Args:
             control_points (np.ndarray): The control points of the curve. The shape is (n + 1, 2).
-            first_derivatives (tuple): The first derivatives (f'(x₀), f'(xₙ)) at the first and last control points.
+            first_derivatives (tuple[float, float]): The first derivatives (f'(x₀), f'(xₙ)) at the first and last control points.
                                        Only used for Clamped boundary condition. Defaults to (0, 0).
-            n_interpolation (int): The number of interpolations between every two control points. Defaults to 100.
-            boundary_type (Union[int, BoundaryType]): The boundary condition type. It can be an integer value from 1 to 3 or a BoundaryType enum value. Defaults to NotAKnot.
+            boundary_type (int | BoundaryType): The boundary condition type. It can be an integer value from 1 to 3 or a BoundaryType enum value. Defaults to NotAKnot.
+            n_interpolation (int): The total number of samples, including both endpoints. Defaults to 100.
 
         Returns:
-            curve_points (np.ndarray): The interpolation points of the curve. The shape is (n_interpolation * n + 1, 2).
+            curve_points (np.ndarray): The interpolation points of the curve. The shape is (n_interpolation, 2). Three-point NotAKnot curves use linear segments.
         """
 
         # Check the validity of the inputs
@@ -73,11 +74,21 @@ class CubicSpline:
         if np.any(np.diff(control_points[:, 0]) <= 0):
             raise ValueError("x-values must be strictly increasing.")
 
-        # Compute the cubic spline curve points using the C++ implementation
-        curve_points = cpp_CubicSpline.get_curve(
-            control_points.tolist(),
-            first_derivatives,
-            n_interpolation,
-            cpp_CubicSpline.BoundaryType(boundary_type.value),
-        )
-        return np.array(curve_points)
+        n_interpolation = int(n_interpolation)
+        if n_interpolation < 2:
+            raise ValueError("n_interpolation must be at least 2.")
+
+        x, y = control_points.T
+        samples = np.linspace(x[0], x[-1], n_interpolation)
+        if boundary_type == CubicSpline.BoundaryType.NotAKnot and len(control_points) == 3:
+            # The three-point contract uses straight segments between controls.
+            values = np.interp(samples, x, y)
+        else:
+            if boundary_type == CubicSpline.BoundaryType.Clamped:
+                boundary = ((1, first_derivatives[0]), (1, first_derivatives[1]))
+            elif boundary_type == CubicSpline.BoundaryType.Natural:
+                boundary = "natural"
+            else:
+                boundary = "not-a-knot"
+            values = SciPyCubicSpline(x, y, bc_type=boundary)(samples)
+        return np.column_stack((samples, values))

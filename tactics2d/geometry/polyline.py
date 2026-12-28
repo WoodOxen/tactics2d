@@ -26,29 +26,38 @@ def _as_polyline(pts: np.ndarray, min_points: int = 2) -> np.ndarray:
 
 def left_normals(pts: np.ndarray) -> np.ndarray:
     """Return one unit left normal for every polyline point."""
-    pts = _as_polyline(pts, min_points=0)
-    if len(pts) < 2:
+    return _unit_left_normals(_as_polyline(pts, min_points=0))
+
+
+def left_normals_batch(pts: np.ndarray) -> np.ndarray:
+    """Compute unit left normals along the point axis of (..., N, 2) polylines."""
+    pts = np.asarray(pts, dtype=float)
+    if pts.ndim < 2 or pts.shape[-1] != 2:
+        raise ValueError(f"pts must have shape (..., N, 2), got {pts.shape}.")
+    return _unit_left_normals(pts)
+
+
+def _unit_left_normals(pts):
+    if pts.shape[-2] < 2:
         return np.zeros_like(pts)
 
     tangents = np.empty_like(pts)
-    tangents[1:-1] = pts[2:] - pts[:-2]
-    tangents[0] = pts[1] - pts[0]
-    tangents[-1] = pts[-1] - pts[-2]
+    tangents[..., 1:-1, :] = pts[..., 2:, :] - pts[..., :-2, :]
+    tangents[..., 0, :] = pts[..., 1, :] - pts[..., 0, :]
+    tangents[..., -1, :] = pts[..., -1, :] - pts[..., -2, :]
 
-    norms = np.linalg.norm(tangents, axis=1, keepdims=True)
-    tangents = tangents / np.where(norms < 1e-12, 1.0, norms)
-    return np.column_stack([-tangents[:, 1], tangents[:, 0]])
+    norms = np.linalg.norm(tangents, axis=-1, keepdims=True)
+    tangents /= np.where(norms < 1e-12, 1.0, norms)
+    normals = np.empty_like(tangents)
+    normals[..., 0], normals[..., 1] = -tangents[..., 1], tangents[..., 0]
+    return normals
 
 
-def offset(pts: np.ndarray, offset: float) -> np.ndarray:
-    """Offset a polyline laterally by a signed distance.
+def offset(pts: np.ndarray, offset: float | np.ndarray) -> np.ndarray:
+    """Offset a polyline by scalar or pointwise signed distances.
 
-    Positive offset is to the left of the polyline direction; negative offset
-    is to the right.
-
-    Args:
-        pts: Input polyline points with shape ``(N, 2)``, ``N >= 2``.
-        offset: Signed lateral offset distance in metres.
+    Positive values are to the left of the polyline direction; negative
+    values are to the right. A pointwise offset must have shape ``(N,)``.
 
     Returns:
         Offset polyline points with shape ``(N, 2)``.
@@ -58,8 +67,12 @@ def offset(pts: np.ndarray, offset: float) -> np.ndarray:
             fewer than 2 points.
     """
     pts = _as_polyline(pts)
-
-    return pts + float(offset) * left_normals(pts)
+    distances = np.asarray(offset, dtype=float)
+    if distances.ndim == 0:
+        return pts + float(distances) * left_normals(pts)
+    if distances.shape != (len(pts),):
+        raise ValueError(f"pointwise offset must have shape ({len(pts)},), got {distances.shape}.")
+    return pts + distances[:, None] * left_normals(pts)
 
 
 def arc_length(pts: np.ndarray) -> float:
@@ -102,6 +115,57 @@ def arc_lengths(pts: np.ndarray) -> np.ndarray:
 
     seg_lens = np.linalg.norm(np.diff(pts, axis=0), axis=1)
     return np.concatenate([[0.0], np.cumsum(seg_lens)])
+
+
+def segment_lengths_and_curvatures(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return segment lengths (m) and signed interior-vertex curvatures (rad/m).
+
+    For a planar road in metres, divide each unwrapped heading change by the
+    mean length of its adjacent segments, floored at 1e-9 m. Keep repeated vertices.
+    """
+    delta = np.diff(np.asarray(points, dtype=float), axis=0)
+    lengths = np.linalg.norm(delta, axis=1)
+    if len(delta) < 2:
+        return lengths, lengths[:0]
+    turns = np.diff(np.unwrap(np.arctan2(delta[:, 1], delta[:, 0])))
+    return lengths, turns / np.maximum(0.5 * (lengths[:-1] + lengths[1:]), 1e-9)
+
+
+def endpoint_heading(points: np.ndarray, *, at_end: bool = False) -> float:
+    """Return the tangent heading at either polyline endpoint."""
+    points = _as_polyline(points)
+    delta = points[-1] - points[-2] if at_end else points[1] - points[0]
+    return float(np.arctan2(delta[1], delta[0]))
+
+
+def endpoint_pairing_distances(points: np.ndarray, start, end) -> tuple[float, float]:
+    """Sum distances to two endpoints in direct and reverse order, in coordinate units."""
+    points = np.asarray(points, dtype=float)
+    first, last = points[0], points[-1]
+    direct = np.linalg.norm(first - start) + np.linalg.norm(last - end)
+    reverse = np.linalg.norm(first - end) + np.linalg.norm(last - start)
+    return direct, reverse
+
+
+def remove_repeated_vertices(points: np.ndarray) -> np.ndarray:
+    """Copy the first vertex and ends of segments over 1e-7 m from a nonempty metric path."""
+    points = np.asarray(points, dtype=float)
+    keep = np.r_[True, np.linalg.norm(np.diff(points, axis=0), axis=1) > 1e-7]
+    return points[keep]
+
+
+def chaikin(points: np.ndarray, iterations: int = 4) -> np.ndarray:
+    """Return an endpoint-preserving Chaikin subdivision."""
+    points = np.asarray(points, dtype=float)
+    if len(points) < 3 or iterations < 1:
+        return points.copy()
+    for _ in range(iterations):
+        refined = np.empty((2 * len(points), *points.shape[1:]), dtype=points.dtype)
+        refined[0], refined[-1] = points[0], points[-1]
+        refined[1:-1:2] = 0.75 * points[:-1] + 0.25 * points[1:]
+        refined[2:-1:2] = 0.25 * points[:-1] + 0.75 * points[1:]
+        points = refined
+    return points
 
 
 def project_arc_length(polyline: np.ndarray, point: np.ndarray) -> float:
@@ -167,18 +231,13 @@ def sample_uniformly(
     ys = np.interp(s_query, cumulative_lengths, pts[:, 1])
     positions = np.column_stack([xs, ys])
 
-    seg_lens = np.diff(cumulative_lengths)
-    headings = np.empty(n_samples, dtype=float)
-
-    for i, s in enumerate(s_query):
-        idx = int(np.searchsorted(cumulative_lengths, s, side="right") - 1)
-        idx = int(np.clip(idx, 0, len(seg_lens) - 1))
-
-        tangent = pts[idx + 1] - pts[idx]
-        if np.linalg.norm(tangent) < 1e-12:
-            headings[i] = 0.0
-        else:
-            headings[i] = float(np.arctan2(tangent[1], tangent[0]))
+    indices = np.searchsorted(cumulative_lengths, s_query, side="right") - 1
+    indices = np.clip(indices, 0, len(pts) - 2)
+    tangents = pts[indices + 1] - pts[indices]
+    tangent_lengths = np.linalg.norm(tangents, axis=1)
+    headings = np.zeros(n_samples, dtype=float)
+    nonzero = tangent_lengths >= 1e-12
+    headings[nonzero] = np.arctan2(tangents[nonzero, 1], tangents[nonzero, 0])
 
     right_normals = np.column_stack([np.sin(headings), -np.cos(headings)])
     return positions, headings, right_normals
@@ -277,6 +336,57 @@ def has_self_intersection(pts: np.ndarray) -> bool:
     return not LineString(pts).is_simple
 
 
+def first_self_intersection_fraction(points: np.ndarray) -> float | None:
+    """Return the arc-length fraction of the first non-adjacent crossing."""
+    points = _as_polyline(points)
+    if len(points) < 4:
+        return None
+    lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
+    cumulative = np.concatenate([[0.0], np.cumsum(lengths)])
+    total = float(cumulative[-1])
+    if total < 1e-12:
+        return None
+
+    def intersects(a, b, c, d, eps=1e-10):
+        x1, y1 = a
+        x2, y2 = b
+        x3, y3 = c
+        x4, y4 = d
+        denominator = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+        if abs(denominator) < eps:
+            return False
+        first = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denominator
+        second = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / denominator
+        return -eps < first < 1 + eps and -eps < second < 1 + eps
+
+    for current in range(1, len(points) - 2):
+        for previous in range(current - 1):
+            if intersects(
+                points[current], points[current + 1], points[previous], points[previous + 1]
+            ):
+                return float(cumulative[current]) / total
+    return None
+
+
+def cut_at_fraction(points: np.ndarray, fraction: float) -> np.ndarray:
+    """Cut a polyline at a normalized arc-length fraction."""
+    points = _as_polyline(points)
+    if fraction <= 0.0:
+        return points[:1]
+    if fraction >= 1.0:
+        return points
+    lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
+    cumulative = np.concatenate([[0.0], np.cumsum(lengths)])
+    total = float(cumulative[-1])
+    if total < 1e-12:
+        return points
+    target = fraction * total
+    index = int(np.searchsorted(cumulative, target, side="left"))
+    ratio = (target - cumulative[index - 1]) / (cumulative[index] - cumulative[index - 1] + 1e-12)
+    point = points[index - 1] + ratio * (points[index] - points[index - 1])
+    return np.vstack([points[:index], point])
+
+
 def point_at_arc_length(points: np.ndarray, s: float) -> np.ndarray:
     """Sample one point from a polyline by arc-length coordinate.
 
@@ -311,6 +421,12 @@ def heading_at_arc_length(points: np.ndarray, s: float) -> tuple[np.ndarray, flo
     """
     _, headings, _ = sample_uniformly(points, s, s, 2)
     return float(headings[0])
+
+
+def heading_at_point(points: np.ndarray, point: np.ndarray, *, reverse: bool = False) -> float:
+    """Return the tangent heading at the closest point, in radians."""
+    heading = heading_at_arc_length(points, project_arc_length(points, point))
+    return float(heading + np.pi if reverse else heading)
 
 
 def resample(points: np.ndarray, n: int) -> np.ndarray:

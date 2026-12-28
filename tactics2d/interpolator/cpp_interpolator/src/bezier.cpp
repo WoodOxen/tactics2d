@@ -63,3 +63,55 @@ std::vector<std::array<double, 2>> Bezier::get_curve(
 
     return curve_points;
 }
+
+std::vector<std::vector<std::array<double, 2>>> Bezier::get_curves(
+    const std::vector<std::vector<std::array<double, 2>>>& control_points,
+    int n_interpolation) {
+    if (n_interpolation < 2) {
+        throw std::invalid_argument(
+            "n_interpolation must be greater than or equal to 2.");
+    }
+    if (control_points.empty()) {
+        return {};
+    }
+    const int control_count = static_cast<int>(control_points.front().size());
+    if (control_count < 2) {
+        throw std::invalid_argument("Number of control points must be at least 2.");
+    }
+    for (const auto& controls : control_points) {
+        if (static_cast<int>(controls.size()) != control_count) {
+            throw std::invalid_argument(
+                "Every curve must have the same control-point count.");
+        }
+    }
+
+    std::vector<double> binomial(control_count, 1.0);
+    for (int k = 1; k < control_count; ++k) {
+        binomial[k] = binomial[k - 1] * (control_count - k) / k;
+    }
+    std::vector<std::vector<std::array<double, 2>>> curves(
+        control_points.size(),
+        std::vector<std::array<double, 2>>(n_interpolation, {0.0, 0.0}));
+    std::vector<double> powers_of_t(control_count);
+    std::vector<double> powers_of_one_minus_t(control_count);
+    for (int sample = 0; sample < n_interpolation; ++sample) {
+        const double t = static_cast<double>(sample) / (n_interpolation - 1);
+        powers_of_t[0] = 1.0;
+        powers_of_one_minus_t[0] = 1.0;
+        for (int exponent = 1; exponent < control_count; ++exponent) {
+            powers_of_t[exponent] = powers_of_t[exponent - 1] * t;
+            powers_of_one_minus_t[exponent] =
+                powers_of_one_minus_t[exponent - 1] * (1.0 - t);
+        }
+        for (size_t curve = 0; curve < control_points.size(); ++curve) {
+            for (int k = 0; k < control_count; ++k) {
+                const double basis = binomial[k] *
+                                     powers_of_one_minus_t[control_count - k - 1] *
+                                     powers_of_t[k];
+                curves[curve][sample][0] += basis * control_points[curve][k][0];
+                curves[curve][sample][1] += basis * control_points[curve][k][1];
+            }
+        }
+    }
+    return curves;
+}

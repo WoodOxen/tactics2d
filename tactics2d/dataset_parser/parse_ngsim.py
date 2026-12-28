@@ -4,6 +4,7 @@
 """NGSIM dataset parser implementation."""
 
 
+from math import isfinite
 from pathlib import Path
 from typing import Tuple
 
@@ -13,125 +14,136 @@ import pandas as pd
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
+from .trajectory_parse_result import TrajectoryParseResult
+
 
 class NGSIMParser:
-    """
-    TODO: The support of NGSIM dataset is planned to be added before version 1.1.0.
-    """
+    """Parse NGSIM traffic recordings with integer vehicle IDs and millisecond timing."""
+
+    _ID_TYPES = {"Vehicle_ID": "int64", "Frame_ID": "int64"}
 
     def extract_meta_data(self, file: str, folder: str):
-        df_track_chunk = pd.read_csv(Path(folder) / file, iterator=True, chunksize=10000)
-
-        meta_data_dict = dict()
-
-        for chunk in df_track_chunk:
-            for _, info in chunk.iterrows():
-                id_ = info["Vehicle_ID"]
-
-                if id_ not in meta_data_dict:
-                    meta_data_dict[id_] = dict()
-                    meta_data_dict[id_]["v_Length"] = info["v_Length"]
-                    meta_data_dict[id_]["v_Width"] = info["v_Width"]
-                    meta_data_dict[id_]["v_Class"] = info["v_Class"]
-                    meta_data_dict[id_]["v_Vel_Max"] = info["v_Vel"]
-                    meta_data_dict[id_]["v_Vel_Min"] = info["v_Vel"]
-                    meta_data_dict[id_]["v_Acc_Max"] = info["v_Acc"]
-                    meta_data_dict[id_]["v_Acc_Min"] = info["v_Acc"]
-                    meta_data_dict[id_]["Start_Frame"] = info["Frame_ID"]
-                    meta_data_dict[id_]["End_Frame"] = info["Frame_ID"]
-                    meta_data_dict[id_]["num_Lane_Change"] = 0
-                    last_lane = info["Lane_ID"]
+        """Write per-vehicle statistics to a sibling CSV, retaining source frame numbers."""
+        path = Path(folder) / file
+        columns = [
+            "Vehicle_ID",
+            "Frame_ID",
+            "v_Length",
+            "v_Width",
+            "v_Class",
+            "v_Vel",
+            "v_Acc",
+            "Lane_ID",
+        ]
+        stats = {}
+        last_lane = {}
+        for chunk in pd.read_csv(path, usecols=columns, dtype=self._ID_TYPES, chunksize=10000):
+            for row in chunk.itertuples(index=False):
+                id_ = row.Vehicle_ID
+                if id_ not in stats:
+                    stats[id_] = {
+                        "v_Length": row.v_Length,
+                        "v_Width": row.v_Width,
+                        "v_Class": row.v_Class,
+                        "v_Vel_Max": row.v_Vel,
+                        "v_Vel_Min": row.v_Vel,
+                        "v_Acc_Max": row.v_Acc,
+                        "v_Acc_Min": row.v_Acc,
+                        "Start_Frame": row.Frame_ID,
+                        "End_Frame": row.Frame_ID,
+                        "num_Lane_Change": 0,
+                    }
                 else:
-                    meta_data_dict[id_]["v_Vel_Max"] = np.max(
-                        [meta_data_dict[id_]["v_Vel_Max"], info["v_Vel"]]
-                    )
-                    meta_data_dict[id_]["v_Vel_Min"] = np.min(
-                        [meta_data_dict[id_]["v_Vel_Min"], info["v_Vel"]]
-                    )
-                    meta_data_dict[id_]["v_Acc_Max"] = np.max(
-                        [meta_data_dict[id_]["v_Acc_Max"], info["v_Acc"]]
-                    )
-                    meta_data_dict[id_]["v_Acc_Min"] = np.min(
-                        [meta_data_dict[id_]["v_Acc_Min"], info["v_Acc"]]
-                    )
-                    meta_data_dict[id_]["Start_Frame"] = np.min(
-                        [meta_data_dict[id_]["Start_Frame"], info["Frame_ID"]]
-                    )
-                    meta_data_dict[id_]["End_Frame"] = np.max(
-                        [meta_data_dict[id_]["End_Frame"], info["Frame_ID"]]
-                    )
+                    entry = stats[id_]
+                    entry["v_Vel_Max"] = max(entry["v_Vel_Max"], row.v_Vel)
+                    entry["v_Vel_Min"] = min(entry["v_Vel_Min"], row.v_Vel)
+                    entry["v_Acc_Max"] = max(entry["v_Acc_Max"], row.v_Acc)
+                    entry["v_Acc_Min"] = min(entry["v_Acc_Min"], row.v_Acc)
+                    entry["Start_Frame"] = min(entry["Start_Frame"], row.Frame_ID)
+                    entry["End_Frame"] = max(entry["End_Frame"], row.Frame_ID)
+                    if last_lane[id_] != row.Lane_ID:
+                        entry["num_Lane_Change"] += 1
+                last_lane[id_] = row.Lane_ID
 
-                    if last_lane != info["Lane_ID"]:
-                        meta_data_dict[id_]["num_Lane_Change"] += 1
-                        last_lane = info["Lane_ID"]
-
-        meta_data_df = pd.DataFrame.from_dict(meta_data_dict, orient="index")
-        meta_data_df.index.name = "Vehicle_ID"
-        meta_data_df.index = meta_data_df.index.astype(int)
-
-        file_meta = file.split(".")[0] + "-meta" + "." + file.split(".")[1]
-        meta_data_df.to_csv(Path(folder) / file_meta)
+        frame = pd.DataFrame.from_dict(stats, orient="index")
+        frame.index.name = "Vehicle_ID"
+        frame.to_csv(path.with_name(f"{path.stem}-meta{path.suffix}"))
 
     def parse_trajectory(
         self, file: str, folder: str, time_range: Tuple[int, int] = None, ids: list = None
-    ) -> Tuple[dict, Tuple[int, int]]:
-        """This function parses the trajectory data of the NGSIM dataset. The states were collected at 10Hz.
+    ) -> TrajectoryParseResult:
+        """Read NGSIM vehicle trajectories sampled at 10 Hz.
 
         Args:
-            file (int):
-            folder (str): The path to the folder containing the trajectory data.
-            time_range (Tuple[int, int], optional): The time range of the trajectory data to parse. The unit of time stamp is millisecond. If the time range is not given, the parser will parse the whole trajectory data. Defaults to None.
-            ids (list): The list of trajectory ids that needs to parse. If this value is not specified, the parser will parse all the trajectories within the time range. Defaults to None.
+            file: Trajectory CSV file name.
+            folder: Directory containing the input file.
+            time_range: Inclusive interval in milliseconds on the source frame grid.
+            ids: Integer vehicle IDs or their decimal strings.
 
         Returns:
-            participants (dict): A dictionary of participants. The keys are the ids of the participants. The values are the participants.
-            actual_stamp_range (Tuple[int, int]): The actual time range of the trajectory data. The first element is the start time. The second element is the end time. The unit of time stamp is millisecond."
+            Participants keyed by integer vehicle ID and the inclusive range in milliseconds
+            of observations retained by both filters. Frame 1 corresponds to 100 ms.
         """
-        if time_range is None:
-            time_range = (-np.inf, np.inf)
-
-        # load the vehicles that have frame in the arbitrary range
-        participants = dict()
-        actual_stamp_range = (np.inf, -np.inf)
-
+        if time_range is not None:
+            # Round the inclusive interval inward without scaling the int64 frame column.
+            first_frame, last_frame = time_range
+            if isfinite(first_frame):
+                first_frame, remainder = divmod(first_frame, 100)
+                first_frame += remainder != 0
+            if isfinite(last_frame):
+                last_frame //= 100
         if ids is not None:
-            ids = {int(x) for x in ids}
+            # Mixed numeric dtypes can round distinct int64 IDs during pandas membership tests.
+            selected = set()
+            for value in ids:
+                key = int(value)
+                if isinstance(value, (bool, np.bool_)) or (
+                    not isinstance(value, str) and value != key
+                ):
+                    raise ValueError(f"Expected an integer vehicle ID, got {value!r}")
+                selected.add(key)
 
-        df_track_chunk = pd.read_csv(Path(folder) / file, iterator=True, chunksize=10000)
-
-        for chunk in df_track_chunk:
-            for idx, info in chunk.iterrows():
-                time_stamp = info["Frame_ID"]
-
-                if time_stamp < time_range[0] or time_stamp > time_range[1]:
-                    continue
-
-                actual_stamp_range = (
-                    min(actual_stamp_range[0], time_stamp),
-                    max(actual_stamp_range[1], time_stamp),
-                )
-
-                id_ = int(info["Vehicle_ID"])
-
-                if ids is not None and id_ not in ids:
-                    continue
-
+        participants = {}
+        first, last = np.inf, -np.inf
+        columns = [
+            "Vehicle_ID",
+            "Frame_ID",
+            "v_Length",
+            "v_Width",
+            "Global_X",
+            "Global_Y",
+            "v_Vel",
+            "v_Acc",
+        ]
+        # Keep integer columns separate from the floating-point measurements.
+        chunks = pd.read_csv(
+            Path(folder) / file, usecols=columns, dtype=self._ID_TYPES, chunksize=10000
+        )
+        for chunk in chunks:
+            if time_range is not None:
+                chunk = chunk[chunk["Frame_ID"].between(first_frame, last_frame)]
+            if ids is not None:
+                chunk = chunk[chunk["Vehicle_ID"].isin(selected)]
+            for row in chunk.itertuples(index=False):
+                stamp = row.Frame_ID * 100
+                first = min(first, stamp)
+                last = max(last, stamp)
+                id_ = row.Vehicle_ID
                 if id_ not in participants:
                     participants[id_] = Vehicle(
-                        id_=info["Vehicle_ID"],
-                        length=info["v_Length"] * 0.3048,  # feet -> meter
-                        width=info["v_Width"] * 0.3048,  # feet -> meter
+                        id_=id_,
+                        length=row.v_Length * 0.3048,
+                        width=row.v_Width * 0.3048,
                         trajectory=Trajectory(id_=id_, fps=10),
                     )
-
-                state = State(
-                    frame=info["Frame_ID"] * 100,  # 10 Hz, ms
-                    x=info["Global_X"] * 0.3048,  # feet -> meter
-                    y=info["Global_Y"] * 0.3048,  # feet -> meter
-                    speed=info["v_Vel"] * 0.3048,  # feet/s -> meter/s
-                    accel=info["v_Acc"] * 0.3048,  # feet/s^2 -> meter/s^2
+                participants[id_].trajectory.add_state(
+                    State(
+                        frame=stamp,
+                        x=row.Global_X * 0.3048,
+                        y=row.Global_Y * 0.3048,
+                        speed=row.v_Vel * 0.3048,
+                        accel=row.v_Acc * 0.3048,
+                    )
                 )
 
-                participants[id_].trajectory.add_state(state)
-
-        return participants, actual_stamp_range
+        return TrajectoryParseResult(participants, (first, last))

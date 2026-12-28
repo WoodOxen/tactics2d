@@ -61,3 +61,17 @@ print(scene.validate())
 scene.visualize(labels=True)
 scene.save("annotated.pt")  # or annotated.tactics
 ```
+
+## Replay the first window
+
+```python
+from tactics2d.traffic import ScenarioReplay
+
+replay = ScenarioReplay(scene)
+print(replay.frame, list(replay.get_observation()))
+states = replay.update()
+print(replay.frame, list(states))
+```
+
+Continue with [behavior models](../api/behavior.md), [traffic replay](../api/traffic.md)
+or [ego tracking](../api/envs.md). See the [scenario API](../api/scenario.md) for constraints.

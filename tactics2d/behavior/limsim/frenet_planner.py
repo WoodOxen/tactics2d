@@ -19,7 +19,7 @@ from tactics2d.map.query import SemanticMapQuery, StopTarget
 from .action import LimSimAction
 from .config import LimSimConfig
 from .decision_state import AgentDecisionState
-from .lane_follower import LaneFollower
+from .lane_follower import LaneFollower, lane_change_target, route_end, route_for_agent
 
 
 @dataclass
@@ -108,6 +108,7 @@ class FrenetTrajectoryPlanner:
     ) -> list[AgentDecisionState]:
         """Generate a final trajectory for one agent after the behavior action is fixed."""
 
+        agent = agent.with_lane_access(self.config.respect_lane_access and map_ is not None)
         reference_path = _reference_path_from_agent(
             agent, map_, self.config, cache=self._ref_path_cache
         )
@@ -226,9 +227,21 @@ class FrenetTrajectoryPlanner:
         conflict_points_cache: dict[tuple[str, str], list[Point]] | None = None,
         obstacle_footprints: list[list[object]] | None = None,
     ) -> list[_FrenetCandidate]:
+        agent = agent.with_lane_access(self.config.respect_lane_access and map_ is not None)
         start = reference_path.cartesian_to_frenet(agent.x, agent.y)
-        if not self._lane_change_is_allowed(agent, action, map_, start.s):
-            return []
+        target = None
+        if action.is_lane_change:
+            if agent.routing_participant is not None:
+                target = lane_change_target(agent, action, map_)
+            elif map_ is not None and agent.lane_id in map_.lanes:
+                direction = "left" if action == LimSimAction.LCL else "right"
+                neighbors = SemanticMapQuery(map_).get_passable_neighbors(
+                    agent.lane_id, direction, s=start.s
+                )
+                target = min(neighbors, default=None)
+            if target is None:
+                return []
+        end = route_end(agent, map_, reference_path.lane_ids, reference_path.path, start.s)
 
         duration = max(self.config.dt, self.config.horizon_steps * self.config.dt)
         nominal_speed = np.clip(
@@ -236,7 +249,7 @@ class FrenetTrajectoryPlanner:
             self.config.min_speed,
             self.config.max_speed,
         )
-        nominal_d = self._target_lateral_offset(agent, action, map_, reference_path)
+        nominal_d = self._target_lateral_offset(agent, action, map_, reference_path, target)
 
         candidates = []
         for speed_offset in self.config.frenet_target_speed_offsets:
@@ -253,6 +266,8 @@ class FrenetTrajectoryPlanner:
                     lateral_offset,
                     duration,
                     map_,
+                    target,
+                    end,
                 )
                 if not states:
                     continue
@@ -283,6 +298,8 @@ class FrenetTrajectoryPlanner:
         target_d: float,
         duration: float,
         map_: Map | None,
+        target: str | int | None,
+        end: float,
     ) -> tuple[list[AgentDecisionState], float, float]:
         longitudinal = _QuarticPolynomial(
             start.s, agent.speed, action.acceleration, target_speed, 0.0, duration
@@ -293,19 +310,36 @@ class FrenetTrajectoryPlanner:
         accel_cost = 0.0
         jerk_cost = 0.0
         previous_s = start.s
+        changed = False
         for step in range(1, self.config.horizon_steps + 1):
             t = min(step * self.config.dt, duration)
-            s = float(np.clip(longitudinal.calculate(t), previous_s, reference_path.path.length))
+            s = float(np.clip(longitudinal.calculate(t), previous_s, end))
             d = lateral.calculate(t)
-            x, y, heading = reference_path.frenet_to_cartesian(s, d)
             speed = max(longitudinal.calculate(t, order=1), self.config.min_speed)
+            if end < reference_path.path.length:
+                limit = np.sqrt(2 * self.config.frenet_stop_deceleration * (end - previous_s))
+                s = min(s, previous_s + limit * self.config.dt)
+                speed = min(speed, limit)
+            if agent.routing_participant is not None and s >= end:
+                speed = 0.0
+            x, y, heading = reference_path.frenet_to_cartesian(s, d)
             accel_cost += (
                 longitudinal.calculate(t, order=2) ** 2 + lateral.calculate(t, order=2) ** 2
             )
             jerk_cost += (
                 longitudinal.calculate(t, order=3) ** 2 + lateral.calculate(t, order=3) ** 2
             )
-            lane_id = self._lane_id_for_offset(agent, d, action, map_)
+            lane_id = agent.lane_id
+            if agent.routing_participant is not None and len(reference_path.lane_ids) > 1:
+                lane_id = map_.find_nearest_lane((x, y), candidate_lane_ids=reference_path.lane_ids)
+            toward_target = d if action == LimSimAction.LCL else -d
+            if target is not None and toward_target > reference_path.lane_width / 2.0:
+                if agent.routing_participant is not None and not changed:
+                    crossing = agent.with_updates(lane_id=lane_id, x=x, y=y)
+                    if lane_change_target(crossing, action, map_) != target:
+                        return [], 0.0, 0.0
+                lane_id = target
+                changed = True
             raw.append((s, d, x, y, heading, speed, lane_id))
             previous_s = s
 
@@ -333,7 +367,7 @@ class FrenetTrajectoryPlanner:
                     x=x,
                     y=y,
                     heading=heading,
-                    speed=float(np.clip(speed, self.config.min_speed, self.config.max_speed)),
+                    speed=float(min(speed, self.config.max_speed)),
                     lane_id=lane_id,
                     route_lane_ids=reference_path.lane_ids,
                     route_progress=s,
@@ -349,22 +383,12 @@ class FrenetTrajectoryPlanner:
         action: LimSimAction,
         map_: Map | None,
         reference_path: ReferencePath,
+        target: str | int | None,
     ) -> float:
-        if action not in {LimSimAction.LCL, LimSimAction.LCR}:
-            return agent.lateral_offset
-        if map_ is None or agent.lane_id is None or agent.lane_id not in map_.lanes:
+        if target is None:
             return agent.lateral_offset
 
-        lane = map_.lanes[agent.lane_id]
-        neighbor_ids = lane.left_neighbors if action == LimSimAction.LCL else lane.right_neighbors
-        if not neighbor_ids:
-            return 0.0
-        neighbor = map_.lanes.get(sorted(neighbor_ids)[0])
-        neighbor_width = (
-            _lane_width(neighbor, self.config.default_lane_width)
-            if neighbor is not None
-            else reference_path.lane_width
-        )
+        neighbor_width = _lane_width(map_.lanes[target], self.config.default_lane_width)
         signed_distance = 0.5 * (reference_path.lane_width + neighbor_width)
         return signed_distance if action == LimSimAction.LCL else -signed_distance
 
@@ -375,21 +399,6 @@ class FrenetTrajectoryPlanner:
             return list(self.config.frenet_lateral_offsets)
         # sample around the target lane center for lane changes
         return [float(nominal_d + offset) for offset in self.config.frenet_lateral_offsets]
-
-    def _lane_id_for_offset(
-        self, agent: AgentDecisionState, d: float, action: LimSimAction, map_: Map | None
-    ) -> str | None:
-        if action not in {LimSimAction.LCL, LimSimAction.LCR}:
-            return agent.lane_id
-        if map_ is None or agent.lane_id is None or agent.lane_id not in map_.lanes:
-            return agent.lane_id
-        lane = map_.lanes[agent.lane_id]
-        width = _lane_width(lane, self.config.default_lane_width)
-        if action == LimSimAction.LCL and d > width / 2.0 and lane.left_neighbors:
-            return sorted(lane.left_neighbors)[0]
-        if action == LimSimAction.LCR and d < -width / 2.0 and lane.right_neighbors:
-            return sorted(lane.right_neighbors)[0]
-        return agent.lane_id
 
     def _cost(
         self,
@@ -520,16 +529,6 @@ class FrenetTrajectoryPlanner:
                     return True
         return False
 
-    def _lane_change_is_allowed(
-        self, agent: AgentDecisionState, action: LimSimAction, map_: Map | None, s: float
-    ) -> bool:
-        if action not in {LimSimAction.LCL, LimSimAction.LCR}:
-            return True
-        if map_ is None or agent.lane_id is None:
-            return False
-        direction = "left" if action == LimSimAction.LCL else "right"
-        return SemanticMapQuery(map_).get_lane_change_permission(agent.lane_id, direction, s=s)
-
     def _nearest_required_stop_target(
         self,
         agent: AgentDecisionState,
@@ -584,6 +583,9 @@ class FrenetTrajectoryPlanner:
     ) -> _FrenetCandidate:
         _, stop_s = stop_target_info
         target_s = max(start.s, stop_s - self.config.frenet_stop_distance_buffer)
+        target_s = min(
+            target_s, route_end(agent, map_, reference_path.lane_ids, reference_path.path, start.s)
+        )
         distance_to_stop = max(target_s - start.s, 0.0)
         if distance_to_stop <= 1e-6:
             deceleration = self.config.frenet_stop_deceleration
@@ -738,45 +740,9 @@ def _reference_path_from_agent(
     if map_ is None or agent.lane_id is None or agent.lane_id not in map_.lanes:
         return None
 
-    # --- use pre-extracted route when available ---
-    if len(agent.route_lane_ids) > 1:
-        try:
-            idx = agent.route_lane_ids.index(agent.lane_id)
-        except ValueError:
-            idx = -1
-        if idx >= 0:
-            route_lanes = list(agent.route_lane_ids[idx : idx + config.max_routes_per_agent])
-        else:
-            route_lanes = [agent.lane_id]
-            current_lane_id = agent.lane_id
-            while len(route_lanes) < config.max_routes_per_agent:
-                current_lane = map_.lanes.get(current_lane_id)
-                if current_lane is None or not current_lane.successors:
-                    break
-                candidates = sorted(current_lane.successors)
-                picked = candidates[0]
-                for c in candidates:
-                    if c in agent.route_lane_ids:
-                        picked = c
-                        break
-                if picked in route_lanes or picked not in map_.lanes:
-                    break
-                route_lanes.append(picked)
-                current_lane_id = picked
-    else:
-        route_lanes = [agent.lane_id]
-        current_lane_id = agent.lane_id
-        while len(route_lanes) < config.max_routes_per_agent:
-            current_lane = map_.lanes.get(current_lane_id)
-            if current_lane is None or not current_lane.successors:
-                break
-            next_lane_id = sorted(current_lane.successors)[0]
-            if next_lane_id in route_lanes or next_lane_id not in map_.lanes:
-                break
-            route_lanes.append(next_lane_id)
-            current_lane_id = next_lane_id
-
-    route_lanes_tuple = tuple(route_lanes)
+    route_lanes_tuple = route_for_agent(agent, map_, config)
+    if not route_lanes_tuple:
+        return None
     lane_width = _lane_width(map_.lanes[agent.lane_id], config.default_lane_width)
 
     # --- check cache for pre-built centerline concatenation ---
@@ -787,7 +753,7 @@ def _reference_path_from_agent(
         lane_width = cached_width
     else:
         centerlines = []
-        for lane_id in route_lanes:
+        for lane_id in route_lanes_tuple:
             centerline = map_.lanes[lane_id].centerline()
             centerlines.append(
                 np.asarray(centerline.coords, dtype=float) if centerline is not None else None

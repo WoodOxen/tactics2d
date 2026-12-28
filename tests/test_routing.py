@@ -9,7 +9,11 @@ from shapely.geometry import LineString
 
 from tactics2d.map.element import Lane, LaneRelationship, Map
 from tactics2d.routing import Router
-from tactics2d.routing.graph_builder import augment_lane_successors
+from tactics2d.routing.graph_builder import (
+    GraphBuilder,
+    augment_lane_successors,
+    geometric_successor_links,
+)
 
 
 def _build_lane(lane_id: str, x_left: float, x_right: float, y_start: float, y_end: float) -> Lane:
@@ -197,3 +201,63 @@ def test_find_nearest_lane_matches_a_lane_without_geometry():
 
     assert map_.find_nearest_lane((0.5, 5.0)) == "A"
     assert map_.find_nearest_lane((0.5, 45.0)) == "E"
+
+
+def test_geometric_successors_respect_order_heading_and_gap_threshold():
+    map_ = Map()
+    for lane in (
+        _build_lane("start", 0, 1, 0, 10),
+        _build_lane("r", 1.5, 2.5, 12, 16),
+        _build_lane("l", -1.5, -0.5, 12, 16),
+        _build_lane("wrong", 0, 1, 12, 10),
+        _build_lane("explicit", 0, 1, 11, 17),
+    ):
+        map_.add_lane(lane)
+    map_.lanes["explicit"].custom_tags["explicit_topology"] = True
+    assert geometric_successor_links(map_, max_heading_diff_deg=0) == [
+        ("start", "r"),
+        ("start", "l"),
+    ]
+    assert geometric_successor_links(map_, lane_ids=["start", "l", "r"]) == [
+        ("start", "l"),
+        ("start", "r"),
+    ]
+    assert geometric_successor_links(map_, max_gap=np.nextafter(2.5, 0)) == []
+    map_.lanes["start"].successors.add("r")
+    assert geometric_successor_links(map_) == [("start", "l")]
+
+
+def test_geometric_successor_limit():
+    map_ = Map()
+    with map_.batch_load():
+        for i in range(2001):
+            map_.add_lane(_build_lane(str(i), 0, 1, i * 10, i * 10 + 9))
+    ids = list(map_.lanes)
+    assert geometric_successor_links(map_, lane_ids=ids[:2000]) == list(
+        zip(ids[:1999], ids[1:2000])
+    )
+    assert geometric_successor_links(map_) == []
+
+
+@pytest.mark.parametrize("neighbor_cost", [0.0, 3.0])
+def test_routing_graph_uses_last_cost_for_duplicate_edges(neighbor_cost):
+    map_ = _build_test_map()
+    map_.lanes["A"].successors.add("C")
+
+    def edge_cost(map_, source, destination, relation):
+        return neighbor_cost if relation == "neighbor" else 7.0
+
+    graph = GraphBuilder(cost_fn=edge_cost).build(map_)
+    a, c = graph.lane_id_to_index["A"], graph.lane_id_to_index["C"]
+    assert graph.edge_relations[a, c] == "neighbor"
+    assert graph.csr_graph[a, c] == neighbor_cost
+    assert (c in graph.csr_graph[a].indices) == bool(neighbor_cost)
+
+
+def test_missing_endpoint_does_not_discard_other_geometric_links():
+    map_ = Map()
+    for i in range(3):
+        map_.add_lane(_build_lane(str(i), 0, 1, i * 10, i * 10 + 9))
+    with np.errstate(invalid="ignore"):
+        map_.lanes["2"].set_centerline(LineString([(np.nan, 20.0), (0.5, 29.0)]))
+        assert geometric_successor_links(map_) == [("0", "1")]

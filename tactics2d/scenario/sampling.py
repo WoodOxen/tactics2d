@@ -6,6 +6,7 @@
 from copy import copy, deepcopy
 from fractions import Fraction
 
+from tactics2d.participant.element import Obstacle
 from tactics2d.participant.trajectory import Trajectory
 from tactics2d.participant.trajectory.sampling import sample_states
 
@@ -24,9 +25,20 @@ def resample(actor, frames, stop, fps, max_gap_ms, *, defer_copy=False):
     using defer_copy must deep-copy retained participants before exposing them.
     """
     source = actor.trajectory
-    states, interpolated = sample_states(
-        source, frames, stop, max_gap_ms, copy_states=not defer_copy
-    )
+    lifetime = actor.static_time_range if isinstance(actor, Obstacle) else None
+    if lifetime is None:
+        states, interpolated = sample_states(
+            source, frames, stop, max_gap_ms, copy_states=not defer_copy
+        )
+    else:
+        lifetime = max(frames[0], lifetime[0]), min(stop - 1, lifetime[1])
+        states = {}
+        for t in frames:
+            if lifetime[0] <= t <= lifetime[1] and source:
+                state = copy(source.initial_state) if defer_copy else deepcopy(source.initial_state)
+                state.frame = t
+                states[t] = state
+        interpolated = []
     if not states:
         return None, []
     trajectory = Trajectory(actor.id_, fps=fps)
@@ -36,6 +48,8 @@ def resample(actor, frames, stop, fps, max_gap_ms, *, defer_copy=False):
         local.trajectory = trajectory
     else:
         local = deepcopy(actor, {id(source): trajectory})
+    if lifetime is not None:
+        local.static_time_range = lifetime
     if hasattr(local, "_pose_cache"):
         local._pose_cache = None
     return local, interpolated
