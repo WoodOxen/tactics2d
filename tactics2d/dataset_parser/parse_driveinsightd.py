@@ -15,6 +15,8 @@ from tactics2d.map.parser.parse_xodr import XODRParser
 from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
+from .trajectory_parse_result import TrajectoryParseResult
+
 
 def _tag(element: ET.Element) -> str:
     return element.tag.split("}")[-1]
@@ -130,28 +132,21 @@ class DriveInsightDParser:
         return metadata
 
     def parse_trajectory(
-        self, file: Union[int, str], folder: str, stamp_range: Optional[Tuple[float, float]] = None
-    ) -> Tuple[dict, Tuple[int, int]]:
+        self, file: Union[int, str], folder: str, time_range: Optional[Tuple[float, float]] = None
+    ) -> TrajectoryParseResult:
         """This function parses trajectories from a DriveInsightD OpenSCENARIO file.
 
         Args:
             file (Union[int, str]): The scenario identifier used to locate the file
                 ``{file}_scenario.xosc``.
             folder (str): The path to the folder containing the scenario file.
-            stamp_range (Optional[Tuple[float, float]]): The time range of the
-                trajectory data to parse. The unit of time stamp is millisecond (ms).
-                If the stamp range is not given, the parser will parse the whole
-                trajectory data. Defaults to None.
+            time_range: Inclusive millisecond interval. Omit to read the whole recording.
 
         Returns:
-            participants (dict[str, Union[Vehicle, Cyclist, Pedestrian, Other]]): A
-                dictionary mapping participant names to their objects.
-            actual_stamp_range (Tuple[int, int]): The actual time range of the
-                trajectory data. The first element is the start time and the second
-                is the end time. The unit of time stamp is millisecond (ms).
+            Participants keyed by name and the inclusive bounds of their parsed poses
+            in milliseconds. An empty selection has bounds (inf, -inf).
         """
-        t_min = stamp_range[0] if stamp_range is not None else -np.inf
-        t_max = stamp_range[1] if stamp_range is not None else np.inf
+        t_min, t_max = time_range if time_range is not None else (-np.inf, np.inf)
 
         scenario_id = str(file)
         xosc_path = Path(folder) / f"{scenario_id}_scenario.xosc"
@@ -187,12 +182,11 @@ class DriveInsightDParser:
                 if t_ms < t_min or t_ms > t_max:
                     continue
 
-                actual_t_min = min(actual_t_min, t_ms)
-                actual_t_max = max(actual_t_max, t_ms)
-
                 pos = _find_first(vertex, "WorldPosition")
                 if pos is None:
                     continue
+                actual_t_min = min(actual_t_min, t_ms)
+                actual_t_max = max(actual_t_max, t_ms)
 
                 state = State(
                     frame=t_ms,
@@ -210,9 +204,8 @@ class DriveInsightDParser:
 
         if actual_t_min == np.inf:
             logging.warning("No trajectory data found in scenario %s.", scenario_id)
-            actual_t_min = actual_t_max = 0
 
-        return participants, (int(actual_t_min), int(actual_t_max))
+        return TrajectoryParseResult(participants, (actual_t_min, actual_t_max))
 
     def parse(self, scenario_id: str, folder: str, map_name: str = "cz_zlin.xodr") -> dict:
         """This function parses a complete DriveInsightD scenario including

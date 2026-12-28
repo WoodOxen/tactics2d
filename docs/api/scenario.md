@@ -19,7 +19,8 @@ scene.save("example.tactics")
 sample = Scenario.load("example.tactics")
 ```
 
-The [export tutorial](../tutorial/scenario_export.md) covers batches, `export_config` and annotations.
+The [export tutorial](../tutorial/scenario_export.md) covers batches, `export_config`,
+annotations and replay.
 
 ## Timing and batches
 

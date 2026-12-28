@@ -6,7 +6,7 @@
 import datetime
 import sqlite3
 from contextlib import closing
-from itertools import pairwise
+from itertools import islice
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -22,6 +22,7 @@ from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
 from .boundary_references import resolve_boundary_ids
+from .trajectory_parse_result import TrajectoryParseResult
 
 
 class NuPlanParser:
@@ -90,7 +91,7 @@ class NuPlanParser:
 
     def parse_trajectory(
         self, file: str, folder: str, time_range: Tuple[int, int] = None
-    ) -> Tuple[dict, Tuple[int, int]]:
+    ) -> TrajectoryParseResult:
         """Parse trajectories from a single NuPlan database file.
 
         Args:
@@ -112,14 +113,13 @@ class NuPlanParser:
         if time_range is None:
             time_range = (-float("inf"), float("inf"))
 
-        # Bound the lidar_box scan to the requested time window when it is finite
-        # (raw lidar_pc.timestamp is in microseconds since 2021-01-01; the
-        # ``time_range`` is in milliseconds relative to ``_DATETIME``).
+        # Include every microsecond that truncates to the final requested millisecond.
+        epoch_ms = int(self._DATETIME)
         if np.isfinite(time_range[0]) and np.isfinite(time_range[1]):
-            where = " WHERE lidar_pc.timestamp BETWEEN ? AND ?"
+            where = " WHERE lidar_pc.timestamp >= ? AND lidar_pc.timestamp < ?"
             bound_args = (
-                (int(time_range[0]) + self._DATETIME) * 1000,
-                (int(time_range[1]) + self._DATETIME) * 1000,
+                (int(time_range[0]) + epoch_ms) * 1000,
+                (int(time_range[1]) + epoch_ms + 1) * 1000,
             )
         else:
             where = ""
@@ -176,7 +176,7 @@ class NuPlanParser:
                 bound_args,
             )
             for row in cursor:
-                time_stamp = int(row["timestamp"] / 1000 - self._DATETIME)
+                time_stamp = row["timestamp"] // 1000 - epoch_ms
                 if time_stamp < time_range[0] or time_stamp > time_range[1]:
                     continue
 
@@ -213,7 +213,6 @@ class NuPlanParser:
                 width=track_info["width"],
                 height=track_info["height"],
             )
-            participant.type_ = track_info["type_"]
             participant.source_id = track_token.hex()
             for state in states[track_token]:
                 participant.trajectory.add_state(state)
@@ -222,7 +221,7 @@ class NuPlanParser:
         actual_time_range = (
             (min(time_stamps), max(time_stamps)) if time_stamps else (np.inf, -np.inf)
         )
-        return participants, actual_time_range
+        return TrajectoryParseResult(participants, actual_time_range)
 
     def parse_map(self, file: str, folder: Optional[str] = None) -> Map:
         """Parse a NuPlan geopackage map into a Tactics2D ``Map``.
@@ -477,7 +476,7 @@ class NuPlanParser:
 
         for group in lanes_by_group.values():
             group.sort(key=lambda lane: lane.custom_tags["lane_index"])
-            for left, right in pairwise(group):
+            for left, right in zip(group, islice(group, 1, None)):
                 left.add_related_lane(right.id_, LaneRelationship.RIGHT_NEIGHBOR)
                 right.add_related_lane(left.id_, LaneRelationship.LEFT_NEIGHBOR)
 

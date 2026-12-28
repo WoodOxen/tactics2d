@@ -15,6 +15,7 @@ from .parse_ngsim import NGSIMParser
 from .parse_nuplan import NuPlanParser
 from .parse_womd import WOMDParser
 from .route_extractor import extract_all_lane_sequences, extract_lane_sequence, match_lane_for_state
+from .trajectory_parse_result import TrajectoryParseResult
 
 __all__ = [
     "Argoverse2Parser",
@@ -27,6 +28,7 @@ __all__ = [
     "WOMDParser",
     "DriveInsightDParser",
     "LEVELX_DATASETS",
+    "TrajectoryParseResult",
     "extract_lane_sequence",
     "extract_all_lane_sequences",
     "match_lane_for_state",

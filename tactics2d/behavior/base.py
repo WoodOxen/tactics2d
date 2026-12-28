@@ -6,9 +6,12 @@
 import logging
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional
 
 from .results import BehaviorRolloutResult
+
+if TYPE_CHECKING:
+    from tactics2d.scenario import Scenario
 
 LOGGER = logging.getLogger(__name__)
 
@@ -49,6 +52,78 @@ class BehaviorModelBase(ABC):
         explicit keyword-only parameters.
         """
 
+    def predict_scenario(
+        self,
+        scenario: "Scenario",
+        frame: int,
+        agent_ids: Optional[Iterable[object]] = None,
+        **model_options,
+    ) -> Dict[object, object]:
+        """Predict trajectories at a scenario grid point.
+
+        Args:
+            scenario: Sample providing the participants and map.
+            frame: Absolute timestamp in milliseconds.
+            agent_ids: IDs to predict. Defaults to the scenario targets, then the
+                model's usual selection if the scenario has no targets.
+            **model_options (dict): Additional arguments passed to `predict()`.
+
+        Returns:
+            Predicted trajectories keyed by participant ID.
+
+        Raises:
+            ValueError: If the timestamp is outside the scenario grid.
+        """
+        if frame not in scenario.frames:
+            raise ValueError(f"Prediction frame {frame} ms is outside the scenario grid")
+        if agent_ids is None:
+            agent_ids = scenario.target_ids or None
+        return self.predict(
+            scenario.participants, scenario.map_, frame, agent_ids=agent_ids, **model_options
+        )
+
+    def rollout_scenario(
+        self,
+        scenario: "Scenario",
+        *,
+        ego_id: object = None,
+        start_frame: Optional[int] = None,
+        controlled_ids: Optional[Iterable[object]] = None,
+        **model_options,
+    ) -> BehaviorRolloutResult:
+        """Run closed-loop simulation on a scenario.
+
+        Args:
+            scenario: Sample providing the participants and map.
+            ego_id: Ego participant ID. Defaults to the annotated ego.
+            start_frame: Absolute timestamp in milliseconds. By default the model
+                chooses the start after warmup.
+            controlled_ids: Participants to control, independent of prediction targets.
+            **model_options (dict): Additional arguments passed to `rollout()`.
+
+        Returns:
+            The model's rollout result, including timing and termination details.
+
+        Raises:
+            ValueError: If the ego is missing or the start lies outside the window.
+        """
+        ego_id = scenario.ego_id if ego_id is None else ego_id
+        if ego_id is None or ego_id not in scenario.participants:
+            raise ValueError("A rollout requires an ego ID present in the scenario")
+        if (
+            start_frame is not None
+            and not scenario.time_range[0] <= start_frame < scenario.time_range[1]
+        ):
+            raise ValueError(f"Start frame {start_frame} ms is outside the scenario window")
+        return self.rollout(
+            scenario.participants,
+            scenario.map_,
+            ego_id,
+            start_frame=start_frame,
+            controlled_ids=controlled_ids,
+            **model_options,
+        )
+
     def predict_batch(
         self,
         participants: Dict[object, object],
@@ -74,8 +149,8 @@ class BehaviorModelBase(ABC):
             participants: Traffic participants keyed by agent id.
             map_: Semantic map, or ``None``.
             frames: Frame timestamps to predict for, in any order.
-            agent_ids: Optional explicit ids to control. Forwarded to
-                `predict()`.
+            agent_ids: Optional explicit ids to control. Read once and reused
+                for every frame.
             max_workers: Maximum thread count. Defaults to
                 `parallel_workers`.  0 or 1 runs sequentially.
 
@@ -83,6 +158,8 @@ class BehaviorModelBase(ABC):
             ``{frame: {agent_id: Trajectory}}`` — the same structure the
             notebook ``compute_predictions`` helper used to produce.
         """
+        if agent_ids is not None:
+            agent_ids = tuple(agent_ids)
         workers = max_workers if max_workers is not None else self.parallel_workers
         if workers <= 1:
             result = {}

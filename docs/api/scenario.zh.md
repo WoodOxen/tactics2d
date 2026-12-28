@@ -18,7 +18,7 @@ scene.save("example.tactics")
 sample = Scenario.load("example.tactics")
 ```
 
-[场景导出教程](../tutorial/scenario_export.zh.md)介绍批量转换、`export_config` 和标注。
+[场景导出教程](../tutorial/scenario_export.zh.md)介绍批量转换、`export_config`、标注与回放。
 
 ## 时间与批次
 

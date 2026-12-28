@@ -88,3 +88,32 @@ def align_path_with_heading(
     if np.cos(normalize_angle(path_heading - heading)) < 0.0:
         return path_array[::-1].copy()
     return path_array
+
+
+def project_route_progress(point, coordinates, arc_lengths, progress, lookbehind, lookahead):
+    """Project onto a local route window, returning arc length in metres.
+
+    ``coordinates`` is an (N, 2) route and ``arc_lengths`` its cumulative lengths.
+    ``progress``, ``lookbehind`` and ``lookahead`` define a nonempty window in
+    metres containing a nonzero segment. Inputs are read without modification.
+    Restricting the search prevents jumps across nearby sections of a loop.
+    """
+    lower = max(0.0, progress - lookbehind)
+    upper = min(float(arc_lengths[-1]), progress + lookahead)
+    first = max(0, int(np.searchsorted(arc_lengths, lower, side="right")) - 1)
+    last = min(len(coordinates) - 1, int(np.searchsorted(arc_lengths, upper, side="left")))
+    starts = coordinates[first:last]
+    vectors = coordinates[first + 1 : last + 1] - starts
+    lengths = np.diff(arc_lengths[first : last + 1])
+    valid = lengths > 0
+    starts, vectors, lengths = starts[valid], vectors[valid], lengths[valid]
+    offsets = arc_lengths[first:last][valid]
+    fractions = np.sum((point - starts) * vectors, axis=1) / lengths**2
+    fractions = np.clip(
+        fractions,
+        np.maximum(0.0, (lower - offsets) / lengths),
+        np.minimum(1.0, (upper - offsets) / lengths),
+    )
+    projections = starts + fractions[:, None] * vectors
+    nearest = int(np.argmin(np.sum((projections - point) ** 2, axis=1)))
+    return float(offsets[nearest] + fractions[nearest] * lengths[nearest])

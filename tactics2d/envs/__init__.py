@@ -6,5 +6,6 @@
 
 from .parking import ParkingEnv
 from .racing import RacingEnv
+from .scenario import ScenarioEnv
 
-__all__ = ["RacingEnv", "ParkingEnv"]
+__all__ = ["RacingEnv", "ParkingEnv", "ScenarioEnv"]

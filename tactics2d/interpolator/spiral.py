@@ -3,6 +3,7 @@
 
 """Spiral implementation."""
 
+from __future__ import annotations
 
 import numpy as np
 from scipy.special import fresnel
@@ -18,17 +19,18 @@ class Spiral:
         heading: float,
         start_curvature: float,
         gamma: float,
+        *,
         n_interpolation: int = 100,
     ) -> np.ndarray:
-        """This function gets the points on a spiral curve line.
+        """Sample a spiral curve, including both endpoints.
 
         Args:
-            length (float): The length of the spiral.
+            length (float): The length of the spiral in meters.
             start_point (np.ndarray): The start point of the spiral. The shape is (2,).
-            heading (float): The heading of the start point. The unit is radian.
-            start_curvature (float): The curvature of the start point.
-            gamma (float): The rate of change of curvature
-            n_interpolation (int): The number of interpolation points. Defaults to 100.
+            heading (float): The heading of the start point in radians.
+            start_curvature (float): The curvature of the start point in inverse meters.
+            gamma (float): The rate of curvature change in inverse square meters.
+            n_interpolation (int): The total number of samples, including both endpoints. Defaults to 100.
 
         Returns:
             np.ndarray: The points on the spiral curve line. The shape is (n_interpolation, 2).
@@ -40,12 +42,9 @@ class Spiral:
         # Input validation
         if length < 0:
             raise ValueError("Length must be non-negative.")
-        if n_interpolation < 0:
-            raise ValueError("Number of interpolation points must be non-negative.")
-
-        # Return empty array for zero interpolation points
-        if n_interpolation == 0:
-            return np.empty((0, 2))
+        n_interpolation = int(n_interpolation)
+        if n_interpolation < 2:
+            raise ValueError("n_interpolation must be at least 2.")
 
         # Interpolation
         interpolations = np.linspace(0, length, n_interpolation)

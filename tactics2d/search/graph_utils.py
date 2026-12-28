@@ -55,96 +55,78 @@ def grid_to_csr(
     if connectivity not in (4, 8):
         raise ValueError(f"connectivity must be 4 or 8, got {connectivity}")
 
-    height, width = weight_grid.shape
-    N = height * width
-
-    # Create a copy with obstacles replaced by np.inf
-    grid = weight_grid.copy()
+    grid = weight_grid
     if obstacle_value is not None:
-        # Replace obstacle_value with np.inf
-        grid[grid == obstacle_value] = np.inf
-    else:
-        # Handle None values (common case)
-        mask = np.vectorize(lambda x: x is None)(grid)
-        grid[mask] = np.inf
+        grid = np.where(grid == obstacle_value, np.inf, grid)
+    grid = grid.astype(float, copy=False)
+    index = np.arange(grid.size).reshape(grid.shape)
+    # Visit each undirected edge once and emit both directions.
+    pairs = [(index[:, :-1], index[:, 1:], 1.0), (index[:-1], index[1:], 1.0)]
+    if connectivity == 8:
+        pairs.extend(
+            [
+                (index[:-1, :-1], index[1:, 1:], diagonal_cost_multiplier),
+                (index[:-1, 1:], index[1:, :-1], diagonal_cost_multiplier),
+            ]
+        )
 
-    # Ensure numeric dtype for calculations
-    grid = grid.astype(float)
-    # Convert any NaN values to inf (from None values that didn't get converted)
-    grid[np.isnan(grid)] = np.inf
+    cost = grid.ravel()
+    rows, cols, weights = [], [], []
+    for src, dst, factor in pairs:
+        valid = np.isfinite(cost[src]) & np.isfinite(cost[dst])
+        src, dst = src[valid], dst[valid]
+        edges = (cost[src] + cost[dst]) / 2 * factor
+        rows.extend((src, dst))
+        cols.extend((dst, src))
+        weights.extend((edges, edges))
 
-    # Precompute linear indices for all cells
-    linear_indices = np.arange(N).reshape(height, width)
+    return csr_matrix(
+        (np.concatenate(weights), (np.concatenate(rows), np.concatenate(cols))),
+        shape=(grid.size, grid.size),
+    )
 
-    # Directions for orthogonal moves
-    orthogonal_dirs = [(0, 1), (1, 0), (0, -1), (-1, 0)]
-    # Directions for diagonal moves (only used if connectivity == 8)
-    diagonal_dirs = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
 
-    # Collect edges: row indices, column indices, and weights
-    rows = []
-    cols = []
-    weights = []
+class SearchGrid:
+    """Map XY points in metres to a row-major graph with a clipped upper boundary."""
 
-    for i in range(height):
-        for j in range(width):
-            idx = linear_indices[i, j]
-            current_weight = grid[i, j]
+    def __init__(self, boundary, resolution, graph):
+        xmin, xmax, ymin, ymax = boundary
+        if resolution <= 0:
+            raise ValueError(f"grid_resolution must be positive, got {resolution}")
+        if xmin >= xmax or ymin >= ymax:
+            raise ValueError(
+                f"Invalid boundary: {boundary}. Must satisfy x_min < x_max and y_min < y_max"
+            )
+        self.width = int((xmax - xmin) / resolution)
+        self.height = int((ymax - ymin) / resolution)
+        size = self.width * self.height
+        if not size or graph.shape != (size, size):
+            raise ValueError(
+                f"Grid shape {(self.height, self.width)} does not match graph {graph.shape}"
+            )
+        self.boundary = boundary
+        self.resolution = resolution
 
-            # Skip if current cell is obstacle (infinite cost)
-            if np.isinf(current_weight):
-                continue
+    def position(self, point, name):
+        """Return fractional grid coordinates for the A* heuristic."""
+        xmin, xmax, ymin, ymax = self.boundary
+        eps = self.resolution * 1e-9
+        if not (xmin - eps <= point[0] < xmax + eps and ymin - eps <= point[1] < ymax + eps):
+            raise ValueError(f"{name} coordinate {point} is outside boundary {self.boundary}")
+        return [(point[0] - xmin) / self.resolution, (point[1] - ymin) / self.resolution]
 
-            # Check orthogonal neighbors
-            for di, dj in orthogonal_dirs:
-                ni, nj = i + di, j + dj
-                if 0 <= ni < height and 0 <= nj < width:
-                    neighbor_idx = linear_indices[ni, nj]
-                    # Only add edge once (from lower index to higher index)
-                    if neighbor_idx <= idx:
-                        continue
-                    neighbor_weight = grid[ni, nj]
+    def index(self, position):
+        """Round to the nearest grid node, clipping the last half cell."""
+        x, y = position
+        return min(max(round(y), 0), self.height - 1) * self.width + min(
+            max(round(x), 0), self.width - 1
+        )
 
-                    # Skip if neighbor is obstacle
-                    if np.isinf(neighbor_weight):
-                        continue
+    def coordinates(self, index):
+        """Return the column and row for a graph index."""
+        return index % self.width, index // self.width
 
-                    # Edge weight = average of cell weights * distance factor (1.0 for orthogonal)
-                    edge_weight = (current_weight + neighbor_weight) / 2.0
-
-                    rows.append(idx)
-                    cols.append(neighbor_idx)
-                    weights.append(edge_weight)
-
-            # Check diagonal neighbors if connectivity == 8
-            if connectivity == 8:
-                for di, dj in diagonal_dirs:
-                    ni, nj = i + di, j + dj
-                    if 0 <= ni < height and 0 <= nj < width:
-                        neighbor_idx = linear_indices[ni, nj]
-                        # Only add edge once (from lower index to higher index)
-                        if neighbor_idx <= idx:
-                            continue
-                        neighbor_weight = grid[ni, nj]
-
-                        if np.isinf(neighbor_weight):
-                            continue
-
-                        # Edge weight = average * diagonal distance multiplier
-                        edge_weight = (
-                            (current_weight + neighbor_weight) / 2.0 * diagonal_cost_multiplier
-                        )
-
-                        rows.append(idx)
-                        cols.append(neighbor_idx)
-                        weights.append(edge_weight)
-
-    # Build CSR matrix (symmetric edges added only once for undirected graph)
-    # Note: This creates a directed graph; for undirected, add reverse edges too
-    # But search algorithms typically work with directed graphs where edge (i,j) implies (j,i)
-    # We'll create symmetric matrix for compatibility with current Dijkstra/AStar
-    symmetric_rows = rows + cols
-    symmetric_cols = cols + rows
-    symmetric_weights = weights + weights
-
-    return csr_matrix((symmetric_weights, (symmetric_rows, symmetric_cols)), shape=(N, N))
+    def world_path(self, indices):
+        """Convert indices to XY, retaining fractional metres."""
+        xy = np.column_stack(self.coordinates(np.asarray(indices, dtype=np.intp)))
+        return xy * float(self.resolution) + (self.boundary[0], self.boundary[2])

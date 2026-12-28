@@ -5,6 +5,7 @@
 
 import os
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -35,10 +36,44 @@ def runtime_dir(request):
 
 
 @pytest.fixture(scope="session")
-def womd_behavior_scene():
+def trajectory_root():
+    """Return the directory containing the installed trajectory samples."""
+    default = Path(__file__).resolve().parents[1] / "tactics2d/data/trajectory_sample"
+    return Path(os.environ.get("TACTICS2D_DATA_ROOT", default)).absolute()
+
+
+@pytest.fixture(scope="session")
+def sample_path(trajectory_root):
+    """Locate optional local samples. Full CI requires the configured data checkout."""
+
+    def locate(name):
+        path = trajectory_root / name
+        if not path.exists():
+            if os.environ.get("TEST_SUITE") == "full":
+                pytest.fail(f"Required sample missing: {path}")
+            pytest.skip(f"Local sample not installed: {path}")
+        return path
+
+    return locate
+
+
+@pytest.fixture(scope="session")
+def dlp_folder(trajectory_root, sample_path, tmp_path_factory):
+    """Use the installed recording or unzip it once outside the data checkout."""
+    folder = trajectory_root / "DLP"
+    if (folder / "DJI_0012_frames.json").is_file():
+        return folder
+    target = tmp_path_factory.mktemp("dlp")
+    with ZipFile(sample_path("DLP.zip")) as archive:
+        archive.extractall(target)
+    return target / "DLP"
+
+
+@pytest.fixture(scope="session")
+def womd_behavior_scene(trajectory_root):
     """Load a small shared vehicle scene from the WOMD parser fixture."""
 
-    sample_root = Path(__file__).parent.parent / "tactics2d/data/trajectory_sample/WOMD"
+    sample_root = trajectory_root / "WOMD"
     shard = "uncompressed_scenario_validation_validation.tfrecord-00001-of-00150"
     if not (sample_root / shard).is_file():
         pytest.skip(f"WOMD behavior sample is not present under {sample_root}.")

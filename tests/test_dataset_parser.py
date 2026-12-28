@@ -13,11 +13,11 @@ sys.path.append("..")
 import logging
 import os
 import pickle
+import shutil
 import struct
 import time
 from pathlib import Path
 from unittest.mock import Mock
-from zipfile import ZipFile
 
 import geopandas as gpd
 import pandas as pd
@@ -34,6 +34,7 @@ from tactics2d.dataset_parser import (
     LevelXParser,
     NGSIMParser,
     NuPlanParser,
+    TrajectoryParseResult,
     WOMDParser,
 )
 from tactics2d.dataset_parser.parse_driveinsightd import DriveInsightDParser
@@ -53,11 +54,11 @@ from tactics2d.scenario import Scenario, ScenarioBuilder
         ("val/00a0ec58-1fb9-4a2b-bfd7-f4e5da7a9eff", 73),
     ],
 )
-def test_argoverse2_parser(sub_folder, expected):
-    dataset_folder = "./tactics2d/data/trajectory_sample/Argoverse"
-    folder = Path(dataset_folder) / sub_folder
+@pytest.mark.private_data
+def test_argoverse2_parser(sample_path, sub_folder, expected):
+    folder = sample_path("Argoverse") / sub_folder
     dataset_parser = Argoverse2Parser()
-    files = [p.name for p in Path(folder).iterdir()]
+    files = [p.name for p in folder.iterdir()]
     map_file = [file for file in files if ".json" in file][0]
     trajectory_files = [file for file in files if ".parquet" in file][0]
 
@@ -82,8 +83,11 @@ def test_argoverse2_parser(sub_folder, expected):
 
 @pytest.mark.dataset_parser
 @pytest.mark.parametrize("ids, expected", [(None, 136), ([1, 2, 3], 3)])
-def test_citysim_parser(ids, expected):
-    folder = "./tactics2d/data/trajectory_sample/CitySim/Intersection B (Non-Signalized Intersection)/Trajectories"
+@pytest.mark.private_data
+def test_citysim_parser(sample_path, ids, expected):
+    folder = str(
+        sample_path("CitySim") / "Intersection B (Non-Signalized Intersection)/Trajectories"
+    )
     file = "IntersectionB-01.csv"
     dataset_parser = CitySimParser()
 
@@ -111,8 +115,9 @@ def test_citysim_parser(ids, expected):
         ("uniD", 0, (0, 10000), 47),
     ],
 )
-def test_levelx_parser(dataset: str, file_id: int, stamp_range: tuple, expected: int):
-    file_path = f"./tactics2d/data/trajectory_sample/{dataset}/data/"
+@pytest.mark.private_data
+def test_levelx_parser(sample_path, dataset: str, file_id: int, stamp_range: tuple, expected: int):
+    file_path = str(sample_path(dataset) / "data")
 
     dataset_parser = LevelXParser(dataset)
 
@@ -129,10 +134,9 @@ def test_levelx_parser(dataset: str, file_id: int, stamp_range: tuple, expected:
     "file_id, stamp_range, expected",
     [(0, None, 97), (0, (-float("inf"), float("inf")), 97), (0, (0, 10000), 5)],
 )
-def test_interaction_parser(file_id: int, stamp_range: tuple, expected: int):
-    folder_path = (
-        "./tactics2d/data/trajectory_sample/INTERACTION/recorded_trackfiles/DR_USA_Intersection_EP0"
-    )
+@pytest.mark.private_data
+def test_interaction_parser(sample_path, file_id: int, stamp_range: tuple, expected: int):
+    folder_path = str(sample_path("INTERACTION") / "recorded_trackfiles/DR_USA_Intersection_EP0")
     dataset_parser = InteractionParser()
 
     t1 = time.time()
@@ -152,18 +156,12 @@ def test_interaction_parser(file_id: int, stamp_range: tuple, expected: int):
         ("12", (0, 10000), 252),
     ],
 )
-def test_dlp_parser(file_id: int, stamp_range: tuple, expected: int):
-    zip_path = "./tactics2d/data/trajectory_sample/DLP.zip"
-    unzip_path = "./tactics2d/data/trajectory_sample"
-    file_path = "./tactics2d/data/trajectory_sample/DLP"
-
-    with ZipFile(zip_path, "r") as zipObj:
-        zipObj.extractall(unzip_path)
-
+@pytest.mark.private_data
+def test_dlp_parser(dlp_folder, file_id: int, stamp_range: tuple, expected: int):
     dataset_parser = DLPParser()
 
     t1 = time.time()
-    participants, _ = dataset_parser.parse_trajectory(file_id, file_path, stamp_range)
+    participants, _ = dataset_parser.parse_trajectory(file_id, dlp_folder, stamp_range)
     t2 = time.time()
 
     assert (len(participants)) == expected
@@ -179,8 +177,9 @@ def test_dlp_parser(file_id: int, stamp_range: tuple, expected: int):
         ("trajectories-0750am-0805am.csv", None, [2, 4]),
     ],
 )
-def test_ngsim_parser(file, stamp_range, ids):
-    folder = "./tactics2d/data/trajectory_sample/NGSIM"
+@pytest.mark.private_data
+def test_ngsim_parser(sample_path, file, stamp_range, ids):
+    folder = sample_path("NGSIM")
     parser = NGSIMParser()
 
     t1 = time.time()
@@ -191,7 +190,15 @@ def test_ngsim_parser(file, stamp_range, ids):
         assert len(ids) == len(participants)
     logging.info(f"The time needed to parse a NGSIM file: {t2 - t1}s.")
 
-    parser.extract_meta_data(file, folder)
+
+@pytest.mark.dataset_parser
+@pytest.mark.private_data
+def test_ngsim_metadata(sample_path, tmp_path):
+    file = "trajectories-0750am-0805am.csv"
+    shutil.copyfile(sample_path("NGSIM") / file, tmp_path / file)
+    NGSIMParser().extract_meta_data(file, tmp_path)
+    metadata = pd.read_csv(tmp_path / "trajectories-0750am-0805am-meta.csv")
+    assert not metadata.empty and metadata.Vehicle_ID.is_unique
 
 
 @pytest.mark.dataset_parser
@@ -230,11 +237,13 @@ def test_ngsim_parser(file, stamp_range, ids):
         ),
     ],
 )
-def test_nuplan_parser(file_name: str, stamp_range: tuple, expected: dict):
-    folder_path = "./tactics2d/data/trajectory_sample/NuPlan/data/cache"
-    map_folder_path = "./tactics2d/data/map/NuPlan/maps"
-    if not Path(map_folder_path).exists():
-        map_folder_path = "./tactics2d/data/map/NuPlan"
+@pytest.mark.private_data
+def test_nuplan_parser(sample_path, file_name: str, stamp_range: tuple, expected: dict):
+    folder = sample_path("NuPlan")
+    folder_path = str(folder / "data/cache")
+    map_folder_path = folder.parents[1] / "map/NuPlan"
+    if (map_folder_path / "maps").is_dir():
+        map_folder_path /= "maps"
 
     dataset_parser = NuPlanParser()
 
@@ -244,7 +253,7 @@ def test_nuplan_parser(file_name: str, stamp_range: tuple, expected: dict):
     location = dataset_parser.get_location(file_name, folder_path)
     map_config = NUPLAN_MAP_CONFIG[location]
     map_path = Path(map_config["folder"]) / map_config["gpkg_file"]
-    full_map_path = Path(map_folder_path) / map_path
+    full_map_path = map_folder_path / map_path
     map_ = (
         dataset_parser.parse_map(str(map_path), str(map_folder_path))
         if full_map_path.exists()
@@ -506,6 +515,28 @@ def test_womd_scenario_ids_preserve_order_and_optional_bytes():
     assert parser.get_scenario_ids(map(memoryview, records), cache_data=True) == (names, records)
 
 
+@pytest.mark.dataset_parser
+@pytest.mark.parametrize(
+    "fill,limit,frames", [(False, 1, [0, 200]), (True, 0, [0, 200]), (True, 1, [0, 100, 200])]
+)
+def test_womd_trajectory_options_with_dataset_iterator(fill, limit, frames):
+    scenario = scenario_pb.Scenario(scenario_id="selected")
+    scenario.timestamps_seconds.extend([0.0, 0.1, 0.2])
+    track = scenario.tracks.add(id=17, object_type=1)
+    for index in range(3):
+        track.states.add(valid=index != 1, center_x=index, length=4, width=2, height=1.5)
+    records = _womd_records(["other"]) + [scenario.SerializeToString()]
+    result = WOMDParser().parse_trajectory(
+        scenario_id="selected",
+        dataset=map(memoryview, records),
+        fill_invalid_gaps=fill,
+        max_gap_frames=limit,
+    )
+    assert isinstance(result, TrajectoryParseResult)
+    assert result.time_range == (0, 200)
+    assert result.participants[17].trajectory.frames == frames
+
+
 def _polyline(feature, coords):
     for x, y in coords:
         feature.polyline.add(x=x, y=y, z=5)
@@ -557,7 +588,9 @@ def test_womd_empty_and_truncated_shards(womd_shard):
     shard.touch()
     parser = WOMDParser()
     assert parser.parse_map(**source) is None
-    assert parser.parse_trajectory("a", **source)[0] == {}
+    result = parser.parse_trajectory("a", **source)
+    assert isinstance(result, TrajectoryParseResult)
+    assert result == ({}, (float("inf"), -float("inf")))
     shard.write_bytes(_womd_record("a") + _womd_record("b")[:-1])
     assert parser.parse_map("a", **source).name == "womd_a"
     with pytest.raises(RuntimeError, match="Incomplete TFRecord"):
@@ -726,8 +759,9 @@ def test_womd_light_keeps_first_known_position_and_per_frame_stop_points():
         ),
     ],
 )
-def test_womd_parser_official_shards(file_name: str, scenario_id: str, expected: dict):
-    folder_path = "./tactics2d/data/trajectory_sample/WOMD"
+@pytest.mark.private_data
+def test_womd_parser_official_shards(sample_path, file_name: str, scenario_id: str, expected: dict):
+    folder_path = sample_path("WOMD")
 
     dataset_parser = WOMDParser()
 
@@ -780,8 +814,11 @@ def test_womd_parser_official_shards(file_name: str, scenario_id: str, expected:
         ("uncompressed_scenario_validation_validation.tfrecord-00001-of-00150", None, 13),
     ],
 )
-def test_womd_dynamic_traffic_lights(file_name: str, scenario_id: str, expected_light_count: int):
-    folder_path = "./tactics2d/data/trajectory_sample/WOMD"
+@pytest.mark.private_data
+def test_womd_dynamic_traffic_lights(
+    sample_path, file_name: str, scenario_id: str, expected_light_count: int
+):
+    folder_path = sample_path("WOMD")
 
     dataset_parser = WOMDParser()
     map_ = dataset_parser.parse_map(scenario_id, file=file_name, folder=folder_path)
@@ -816,9 +853,10 @@ def test_womd_dynamic_traffic_lights(file_name: str, scenario_id: str, expected_
 
 
 @pytest.mark.dataset_parser
-def test_womd_parse_trajectory_by_record_index_matches_the_scenario_id():
+@pytest.mark.private_data
+def test_womd_parse_trajectory_by_record_index_matches_the_scenario_id(sample_path):
     """An integer index with file/folder reads the same scene as its scenario id."""
-    folder_path = "./tactics2d/data/trajectory_sample/WOMD"
+    folder_path = sample_path("WOMD")
     file_name = "uncompressed_scenario_validation_validation.tfrecord-00001-of-00150"
 
     dataset_parser = WOMDParser()
@@ -884,17 +922,16 @@ def test_womd_failed_cache_write_leaves_no_partial_index(womd_shard, monkeypatch
 @pytest.mark.parametrize(
     "scenario_id, folder, map_name, expected",
     [
-        ("6", "./tactics2d/data/trajectory_sample/DriveInsightD/jp_taito", "jp_taito.xodr", 13),
-        ("11", "./tactics2d/data/trajectory_sample/DriveInsightD/cz_zlin", "cz_zlin.xodr", None),
-        (
-            "4464",
-            "./tactics2d/data/trajectory_sample/DriveInsightD/us_coldwater",
-            "usa_coldwater.xodr",
-            None,
-        ),
+        ("6", "jp_taito", "jp_taito.xodr", 13),
+        ("11", "cz_zlin", "cz_zlin.xodr", None),
+        ("4464", "us_coldwater", "usa_coldwater.xodr", None),
     ],
 )
-def test_driveinsightd_parser(scenario_id: str, folder: str, map_name: str, expected):
+@pytest.mark.private_data
+def test_driveinsightd_parser(
+    trajectory_root, scenario_id: str, folder: str, map_name: str, expected
+):
+    folder = str(trajectory_root / "DriveInsightD" / folder)
     if not Path(folder).is_dir():
         pytest.skip(f"Dataset folder not found: {folder}")
 

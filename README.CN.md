@@ -134,6 +134,10 @@ pytest tests/[test_file_name]::[test_function_name]
 
 没有私有样本仓库时，安装测试依赖后可运行 `python -m pytest tests -m "not private_data"`。Dependabot 在与完整测试相同的操作系统和 Python 版本组合上运行这条命令。
 
+运行完整测试时，将样本放在 `tactics2d/data/` 下，或将 `TACTICS2D_DATA_ROOT` 指向 `trajectory_sample` 目录。`map` 目录与它同级。WOMD 集成测试需要训练、验证和交互验证三个分片。测试不会自动下载数据。
+
+本地测试会跳过未安装的数据集。设置 `TEST_SUITE=full` 可沿用完整 CI 对解析器样本目录的检查。若 WOMD 目录存在但缺少分片，两种模式下对应的测试都会失败。
+
 #### 测试来自 Fork 的 PR
 
 添加 `safe to test` 标签会允许当前提交的代码读取私有地图和轨迹样本。只有具备写入或更高权限的维护者才能授权。添加前请审核完整改动，包括构建脚本、测试和工作流。推送新提交或重新打开 PR 后，需要重新审核，移除并重新添加标签。

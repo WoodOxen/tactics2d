@@ -5,7 +5,6 @@
 
 import math
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +19,7 @@ from tactics2d.display.renderers import MatplotlibRenderer
 from tactics2d.display.sensor.camera import BEVCamera
 from tactics2d.display.sensor.lidar import SingleLineLidar
 from tactics2d.map.element import Map
-from tactics2d.participant.element import Pedestrian, Vehicle
+from tactics2d.participant.element import Obstacle, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State
 
 # ------------------------------------------------------------------------------
@@ -29,12 +28,10 @@ from tactics2d.participant.trajectory import State
 
 
 @pytest.fixture(scope="session")
-def sensor_test_data():
+def sensor_test_data(trajectory_root):
     """Load all Argoverse tracks, including participants that enter later."""
     scenario = "0a0a2bb7-c4f4-44cd-958a-9ee15cb34aca"
-    folder = (
-        Path(__file__).parents[1] / "tactics2d/data/trajectory_sample/Argoverse/train" / scenario
-    )
+    folder = trajectory_root / "Argoverse/train" / scenario
     if not folder.is_dir():
         pytest.skip(f"Argoverse sample is not installed under {folder}.")
 
@@ -89,6 +86,7 @@ def _render_sensor_output(map_, geometry_data, output_path):
 @pytest.mark.integration
 @pytest.mark.render
 @pytest.mark.slow
+@pytest.mark.private_data
 class TestSensorBase:
     """Test the same scene with both sensors."""
 
@@ -167,6 +165,43 @@ def test_camera_tracks_participants_across_missing_frames():
 
 
 @pytest.mark.sensor
+def test_camera_keeps_tokens_distinct_and_removes_inactive_geometry():
+    map_ = Map()
+    map_.set_boundary((-20, 20, -20, 20))
+    camera = BEVCamera(0, map_)
+    actors = {}
+    for i, pid in enumerate((1, "1", "001", "AV", 2**53 + 1, -1)):
+        vehicle = Vehicle(pid, length=4, width=2)
+        for frame in (0, 80):
+            vehicle.add_state(State(frame=frame, x=i, y=0, heading=0))
+        actors[pid] = vehicle
+    obstacle = Obstacle("parked", length=4, width=2, static_time_range=(0, 40))
+    obstacle.add_state(State(frame=0, x=10, y=0, heading=0))
+    actors[obstacle.id_] = obstacle
+
+    data, _, first = camera.update(0, actors, list(actors))
+    elements = data["participant_data"]["participants"]
+    assert {1, 1.5} <= first
+    assert len(first) == len(elements) == 13
+    positions = {item["id"]: item["position"] for item in elements}
+
+    data, _, visible = camera.update(40, actors, list(actors), prev_participant_id_set=first)
+    remaining = data["participant_data"]["participants"]
+    assert len(remaining) == 1
+    assert remaining[0]["position"] == [10, 0]
+    assert set(data["participant_data"]["participant_id_to_remove"]) == first - visible
+    data, _, final = camera.update(
+        80, actors, list(reversed(actors)), prev_participant_id_set=visible
+    )
+    assert final == first - visible
+    assert set(data["participant_data"]["participant_id_to_remove"]) == visible
+    assert set(data["participant_data"]["participant_id_to_create"]) == final
+    for item in data["participant_data"]["participants"]:
+        assert item["position"] == positions[item["id"]]
+    assert all(pid == actor.id_ for pid, actor in actors.items())
+
+
+@pytest.mark.sensor
 def test_camera_uses_current_state_when_frame_is_none():
     """Keep current states visible and skip empty trajectories."""
     map_ = Map()
@@ -184,6 +219,7 @@ def test_camera_uses_current_state_when_frame_is_none():
 @pytest.mark.integration
 @pytest.mark.render
 @pytest.mark.slow
+@pytest.mark.private_data
 class TestBEVCamera:
     """BEVCamera-specific tests."""
 
@@ -244,6 +280,7 @@ def test_lidar_skips_participants_without_a_state():
 @pytest.mark.integration
 @pytest.mark.render
 @pytest.mark.slow
+@pytest.mark.private_data
 class TestSingleLineLidar:
     """SingleLineLidar-specific tests."""
 

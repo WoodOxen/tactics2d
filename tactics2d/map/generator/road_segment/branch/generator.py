@@ -1,293 +1,41 @@
 # Copyright (C) 2026, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Fork and merge road segment generator implementations."""
+"""Fork and merge road segment generators."""
 
 from __future__ import annotations
-
-from dataclasses import dataclass
-from functools import partial
-from typing import Callable, NamedTuple
 
 import numpy as np
 from shapely.geometry import LineString, Point
 
 from tactics2d.geometry import polyline
+from tactics2d.map import DraftMap
 from tactics2d.map.element import Lane, RoadLine
 from tactics2d.map.generator.rules.lane_marking_rules import (
+    get_roadline_render_kwargs,
     one_way_boundary_token,
-    ramp_mark,
-    roadline_render_kwargs,
+    ramp_marking_token,
 )
-from tactics2d.map.generator.rules.module_types import RoadModuleResult, RoadPort, build_port
 
-from .element_builder import (
+from ..boundary import boundary_offset
+from ..elements import (
     add_ordered_lane_neighbors,
-    boundary_offset,
     build_lane_from_boundaries,
     build_optional_roadline_from_points,
     link_lanes,
 )
-from .reference_line import fit_reference_line
-from .road_segment import RoadSegment
-
-_DIVERGE_LOWER: float = 0.15
-_DIVERGE_UPPER: float = 0.82
-_MERGE_LOWER: float = 0.18
-_MERGE_UPPER: float = 0.85
-_BRANCH_OFFSET_FACTOR: float = 0.45
-
-
-class _BranchKind(NamedTuple):
-    """Static configuration that distinguishes fork from merge geometry.
-
-    Attributes:
-        name: Module name (``"fork"`` or ``"merge"``), used in tags and errors.
-        cut_dir: Polyline cut direction after the intersection point.
-        pick: Which intersection to use when a branch boundary crosses the main
-            outer boundary (``"first_on_line1"`` for fork, ``"last_on_line1"``
-            for merge).
-        meta_prefix: Prefix for cross-reference custom-tag keys
-            (``"source_"`` or ``"target_"``).
-        side_key: Custom-tag key for the branch side (``"fork_side"`` or
-            ``"merge_side"``).
-        marking_s_key: Custom-tag key for the branch-opening arc-length
-            annotation.
-        edge_suffix: Suffix appended to ``"outside_edge_"`` and
-            ``"inside_edge_"`` visibility-rule tags.
-        interior_suffix: Suffix appended to ``"interior_divider_"`` tags.
-        port_kind_main_in: ``RoadPort.kind`` for the ``"main_in"`` port.
-        port_kind_main_out: ``RoadPort.kind`` for the ``"main_out"`` port.
-        port_kind_branch: ``RoadPort.kind`` for the branch port.
-        port_name_branch: Key used to store the branch port in the result dict.
-        diverges: ``True`` for fork (traffic splits off); ``False`` for merge
-            (traffic joins).
-        choose_s: Function that picks the branch-opening arc-length position.
-    """
-
-    name: str
-    cut_dir: str
-    pick: str
-    meta_prefix: str
-    side_key: str
-    marking_s_key: str
-    edge_suffix: str
-    interior_suffix: str
-    port_kind_main_in: str
-    port_kind_main_out: str
-    port_kind_branch: str
-    port_name_branch: str
-    diverges: bool
-    choose_s: Callable
+from ..interface import build_lane_interface
+from ..reference_curve import fit_reference_line
+from .layout import FORK, MERGE, BranchConfig, branch_outer_point, branch_side_indices
 
 
 def _branch_boundary_token(boundary_index: int, boundary_num: int) -> str:
-    """Return the active-standard marking token for a branch or ramp boundary.
-
-    Args:
-        boundary_index: 0 = leftmost boundary, ``boundary_num - 1`` = rightmost.
-        boundary_num: Total number of boundaries (``branch_lane_num + 1``).
-
-    Returns:
-        Marking token string.
-    """
+    """Return the marking token for one branch boundary."""
     if boundary_index == 0:
-        return ramp_mark("left_edge")
+        return ramp_marking_token("left_edge")
     if boundary_index == boundary_num - 1:
-        return ramp_mark("right_edge")
-    return ramp_mark("interior")
-
-
-def _choose_branch_s(
-    diverges: bool,
-    main_center: np.ndarray,
-    branch_point: np.ndarray,
-    taper_length: float,
-    branch_length: float,
-) -> float:
-    """Choose the branch diverge or merge arc-length position on the main reference line.
-
-    For diverge (fork), backs off from the nearest point; for converge (merge),
-    advances past it.  The result is clamped to the corresponding safe interval.
-
-    Args:
-        diverges: ``True`` for fork (back off), ``False`` for merge (advance).
-        main_center: Sampled main-road centreline points.
-        branch_point: Nominal branch-socket position in world coordinates.
-        taper_length: Minimum longitudinal taper length reserved for the opening.
-        branch_length: Nominal branch length used to estimate the offset distance.
-
-    Returns:
-        Arc-length position on the main centreline in metres.
-
-    Note:
-        The valid s-range is controlled by four module-level fraction constants
-        (expressed as a proportion of the total main-road length):
-
-        * ``_DIVERGE_LOWER`` = 0.15, ``_DIVERGE_UPPER`` = 0.82 — for fork, the
-          diverge point is constrained to the middle 67 % of the main road.
-          The 15 % head room prevents the opening from starting at the very
-          beginning of the segment; the 18 % tail room keeps the branch nose
-          visible before the exit socket.
-        * ``_MERGE_LOWER`` = 0.18, ``_MERGE_UPPER`` = 0.85 — the symmetric bounds
-          for merge; slightly tighter at the head end so the branch has room to
-          approach from upstream.
-        * ``_BRANCH_OFFSET_FACTOR`` = 0.45 — scales ``branch_length`` into a
-          longitudinal upstream/downstream offset so the inferred s-position
-          lands upstream (fork) or downstream (merge) of the branch socket's
-          nearest point on the main centreline, rather than right at it.
-    """
-    total = polyline.arc_length(main_center)
-    offset = max(float(taper_length), float(branch_length) * _BRANCH_OFFSET_FACTOR)
-    if diverges:
-        lower, upper = total * _DIVERGE_LOWER, total * _DIVERGE_UPPER
-        s = polyline.project_arc_length(main_center, branch_point) - offset
-    else:
-        lower, upper = total * _MERGE_LOWER, total * _MERGE_UPPER
-        s = polyline.project_arc_length(main_center, branch_point) + offset
-    if upper <= lower:
-        return total * 0.5
-    return float(np.clip(s, lower, upper))
-
-
-_FORK = _BranchKind(
-    name="fork",
-    cut_dir="after",
-    pick="first_on_line1",
-    meta_prefix="source_",
-    side_key="fork_side",
-    marking_s_key="branch_marking_start_s",
-    edge_suffix="from_origin",
-    interior_suffix="from_midpoint",
-    port_kind_main_in="fork_main_in",
-    port_kind_main_out="fork_main_out",
-    port_kind_branch="fork_branch_out",
-    port_name_branch="branch_out",
-    diverges=True,
-    choose_s=partial(_choose_branch_s, True),
-)
-
-_MERGE = _BranchKind(
-    name="merge",
-    cut_dir="before",
-    pick="last_on_line1",
-    meta_prefix="target_",
-    side_key="merge_side",
-    marking_s_key="branch_marking_end_s",
-    edge_suffix="until_merge",
-    interior_suffix="until_midpoint",
-    port_kind_main_in="merge_main_in",
-    port_kind_main_out="merge_main_out",
-    port_kind_branch="merge_branch_in",
-    port_name_branch="branch_in",
-    diverges=False,
-    choose_s=partial(_choose_branch_s, False),
-)
-
-
-@dataclass
-class _BranchConfig:
-    """Resolved runtime parameters for a fork or merge branch segment.
-
-    Bundles all non-port, non-id arguments so :func:`_build_branch_segment`
-    has a single config argument instead of a flat list of scalars.
-
-    Attributes:
-        bk: Structural configuration distinguishing fork from merge.
-        side: Side of the main road where the branch connects
-            (``"left"`` or ``"right"``).
-        main_n: Resolved main-road lane count.
-        branch_n: Resolved branch lane count.
-        lane_w: Resolved lane width in metres.
-        speed: Resolved main-road speed limit in km/h.
-        taper_length: Minimum longitudinal distance reserved for the opening.
-        branch_length: Nominal branch length for s-position inference in metres.
-        step_size: Reference-line sampling interval in metres.
-        s_ratio: Optional normalised branch position in ``[0, 1]``.
-    """
-
-    bk: _BranchKind
-    side: str
-    main_n: int
-    branch_n: int
-    lane_w: float
-    speed: float
-    taper_length: float
-    branch_length: float
-    step_size: float
-    s_ratio: float | None = None
-
-
-def _side_indices(
-    main_lane_num: int, branch_lane_num: int, side: str
-) -> tuple[list[int], list[int]]:
-    """Return lane and boundary indices for the side branch on the main road.
-
-    Args:
-        main_lane_num: Number of lanes on the main road.
-        branch_lane_num: Number of lanes on the branch.
-        side: ``"left"`` or ``"right"``.
-
-    Returns:
-        A tuple ``(lane_indices, boundary_indices)`` where boundary indices
-        include one extra entry on the far side of the branch lanes.
-
-    Raises:
-        ValueError: If ``branch_lane_num`` exceeds ``main_lane_num``.
-    """
-    if branch_lane_num > main_lane_num:
-        raise ValueError("branch_lane_num cannot exceed main_lane_num.")
-    if side == "right":
-        start = main_lane_num - branch_lane_num
-        lane_idxs = list(range(start, main_lane_num))
-    else:
-        lane_idxs = list(range(branch_lane_num))
-    return lane_idxs, lane_idxs + [lane_idxs[-1] + 1]
-
-
-def _branch_outer_point(
-    main_boundaries: list[np.ndarray],
-    side_boundaries: list[int],
-    s_on_main: float,
-    main_length: float,
-    side: str,
-    branch_n: int,
-    lane_w: float,
-    heading: float,
-) -> np.ndarray:
-    """Return the branch reference-line anchor on the outer main boundary.
-
-    Projects ``s_on_main`` proportionally onto the outer boundary polyline,
-    then offsets inward by half the branch-road width so the branch centre
-    line starts at the correct lateral position.
-
-    Args:
-        main_boundaries: Offset boundary polylines indexed 0 (left) to
-            ``lane_num`` (right).
-        side_boundaries: Boundary indices belonging to the branch side,
-            as returned by :func:`_side_indices`.
-        s_on_main: Diverge/merge arc-length position on the main centreline.
-        main_length: Total arc length of the main centreline in metres.
-        side: ``"right"`` or ``"left"``.
-        branch_n: Number of branch lanes.
-        lane_w: Lane width in metres.
-        heading: Main-road heading at the diverge/merge point in radians.
-
-    Returns:
-        Anchor point ``(x, y)`` for the branch centreline.
-    """
-    outer_idx = side_boundaries[-1] if side == "right" else side_boundaries[0]
-    boundary = main_boundaries[outer_idx]
-    boundary_total = polyline.arc_length(boundary)
-    boundary_s = 0.0 if main_length < 1e-9 else s_on_main / main_length * boundary_total
-    outer_pt = polyline.point_at_arc_length(boundary, boundary_s)
-
-    if side == "right":
-        inward_normal = np.array([-np.sin(heading), np.cos(heading)], dtype=float)
-    else:
-        inward_normal = np.array([np.sin(heading), -np.cos(heading)], dtype=float)
-
-    return outer_pt + inward_normal * (branch_n * lane_w / 2.0)
+        return ramp_marking_token("right_edge")
+    return ramp_marking_token("interior")
 
 
 def _build_main_road_section(
@@ -338,7 +86,7 @@ def _build_main_road_section(
             before_rl, id_counter = build_optional_roadline_from_points(
                 id_counter,
                 before_pts,
-                marking_kwargs=roadline_render_kwargs(
+                marking_kwargs=get_roadline_render_kwargs(
                     token,
                     {
                         "module": module,
@@ -357,7 +105,7 @@ def _build_main_road_section(
             after_rl, id_counter = build_optional_roadline_from_points(
                 id_counter,
                 after_pts,
-                marking_kwargs=roadline_render_kwargs(
+                marking_kwargs=get_roadline_render_kwargs(
                     token,
                     {
                         "module": module,
@@ -376,7 +124,7 @@ def _build_main_road_section(
             rl, id_counter = build_optional_roadline_from_points(
                 id_counter,
                 boundary_pts,
-                marking_kwargs=roadline_render_kwargs(
+                marking_kwargs=get_roadline_render_kwargs(
                     token,
                     {
                         "module": module,
@@ -417,24 +165,27 @@ def _build_main_road_section(
 
 
 def _build_branch_segment(
-    cfg: _BranchConfig,
-    main_in: RoadPort,
-    main_out: RoadPort,
-    branch_port: RoadPort,
-    id_offset: int = 0,
-) -> RoadModuleResult:
+    cfg: BranchConfig,
+    main_start_point: np.ndarray,
+    main_start_heading: float,
+    main_end_point: np.ndarray,
+    main_end_heading: float,
+    branch_point: np.ndarray,
+    branch_heading: float,
+) -> DraftMap:
     """Build the shared geometry for fork (diverge) and merge (converge) modules.
 
     Args:
         cfg: Resolved branch parameters (kind, side, lane geometry, sampling).
-        main_in: Upstream main-road socket.
-        main_out: Downstream main-road socket.
-        branch_port: Branch socket — ``branch_out`` for fork, ``branch_in`` for
-            merge.
-        id_offset: Starting element id counter.
+        main_start_point: Upstream main-road point.
+        main_start_heading: Upstream main-road heading.
+        main_end_point: Downstream main-road point.
+        main_end_heading: Downstream main-road heading.
+        branch_point: Branch endpoint.
+        branch_heading: Branch endpoint heading.
 
     Returns:
-        :class:`RoadModuleResult` containing all lanes, roadlines, and ports.
+        Draft containing all lanes, roadlines, and named interfaces.
     """
     bk = cfg.bk
     side = cfg.side
@@ -448,7 +199,7 @@ def _build_branch_segment(
     s_ratio = cfg.s_ratio
 
     main_center = fit_reference_line(
-        main_in.point, main_in.heading, main_out.point, main_out.heading, step_size
+        main_start_point, main_start_heading, main_end_point, main_end_heading, step_size
     )
     main_length = polyline.arc_length(main_center)
 
@@ -456,7 +207,7 @@ def _build_branch_segment(
         s_on_main = float(np.clip(s_ratio, 0.0, 1.0)) * main_length
     else:
         s_on_main = bk.choose_s(
-            main_center, np.asarray(branch_port.point, dtype=float), taper_length, branch_length
+            main_center, np.asarray(branch_point, dtype=float), taper_length, branch_length
         )
     junction_heading = polyline.heading_at_arc_length(main_center, s_on_main)
 
@@ -464,9 +215,9 @@ def _build_branch_segment(
         polyline.offset(main_center, boundary_offset(i, main_n, lane_w)) for i in range(main_n + 1)
     ]
 
-    side_lanes, side_boundaries = _side_indices(main_n, branch_n, side)
+    side_lanes, side_boundaries = branch_side_indices(main_n, branch_n, side)
 
-    branch_anchor = _branch_outer_point(
+    branch_anchor = branch_outer_point(
         main_boundaries=main_boundaries,
         side_boundaries=side_boundaries,
         s_on_main=s_on_main,
@@ -481,19 +232,19 @@ def _build_branch_segment(
         branch_center = fit_reference_line(
             branch_anchor,
             float(junction_heading),
-            np.asarray(branch_port.point, dtype=float),
-            float(branch_port.heading),
+            np.asarray(branch_point, dtype=float),
+            float(branch_heading),
             step_size,
         )
     else:
-        branch_chord = branch_anchor - np.asarray(branch_port.point, dtype=float)
+        branch_chord = branch_anchor - np.asarray(branch_point, dtype=float)
         branch_chord_len = float(np.linalg.norm(branch_chord))
         if branch_chord_len > 1e-6:
             branch_depart_heading = float(np.arctan2(branch_chord[1], branch_chord[0]))
         else:
-            branch_depart_heading = float(branch_port.heading)
+            branch_depart_heading = float(branch_heading)
         branch_center = fit_reference_line(
-            np.asarray(branch_port.point, dtype=float),
+            np.asarray(branch_point, dtype=float),
             branch_depart_heading,
             branch_anchor,
             junction_heading,
@@ -555,7 +306,7 @@ def _build_branch_segment(
 
     lanes: list[Lane] = []
     roadlines: list[RoadLine] = []
-    id_counter = id_offset
+    id_counter = 0
 
     main_lanes, main_roadlines, _, id_counter = _build_main_road_section(
         main_n=main_n,
@@ -586,7 +337,7 @@ def _build_branch_segment(
         roadline, id_counter = build_optional_roadline_from_points(
             id_counter,
             branch_cut_lines[local_idx],
-            marking_kwargs=roadline_render_kwargs(
+            marking_kwargs=get_roadline_render_kwargs(
                 token,
                 {
                     "module": bk.name,
@@ -615,7 +366,7 @@ def _build_branch_segment(
             right_points=branch_boundaries[lane_idx + 1],
             left_roadline_ids=branch_boundary_line_ids[lane_idx],
             right_roadline_ids=branch_boundary_line_ids[lane_idx + 1],
-            speed_limit=min(speed, float(branch_port.speed_limit)),
+            speed_limit=speed,
             custom_tags={
                 "module": bk.name,
                 "submodule": "branch",
@@ -639,38 +390,30 @@ def _build_branch_segment(
 
     main_lane_ids = tuple(lane.id_ for lane in main_lanes)
     branch_lane_ids = tuple(lane.id_ for lane in branch_lanes)
-    _meta = {"module": bk.name, bk.side_key: side}
-
-    ports = {
-        "main_in": build_port(
-            RoadPort(main_in.point, main_in.heading, main_n, lane_w, speed),
-            kind=bk.port_kind_main_in,
-            name="main_in",
-            lane_ids=main_lane_ids,
-            metadata=_meta,
+    interfaces = {
+        "main_in": build_lane_interface(
+            main_start_point, main_start_heading, main_n, lane_w, speed, "in", main_lane_ids
         ),
-        "main_out": build_port(
-            RoadPort(main_out.point, main_out.heading, main_n, lane_w, speed),
-            kind=bk.port_kind_main_out,
-            name="main_out",
-            lane_ids=main_lane_ids,
-            metadata=_meta,
+        "main_out": build_lane_interface(
+            main_end_point, main_end_heading, main_n, lane_w, speed, "out", main_lane_ids
         ),
-        bk.port_name_branch: build_port(
-            RoadPort(
-                branch_port.point, branch_port.heading, branch_n, lane_w, branch_port.speed_limit
-            ),
-            kind=bk.port_kind_branch,
-            name=bk.port_name_branch,
-            lane_ids=branch_lane_ids,
-            metadata=_meta,
+        bk.port_name_branch: build_lane_interface(
+            branch_point,
+            branch_heading,
+            branch_n,
+            lane_w,
+            speed,
+            "out" if bk.diverges else "in",
+            branch_lane_ids,
         ),
     }
 
-    return RoadModuleResult(lanes=lanes, roadlines=roadlines, ports=ports, id_counter=id_counter)
+    return DraftMap.from_elements(
+        lanes=lanes, roadlines=roadlines, interfaces=interfaces, next_id=id_counter
+    )
 
 
-class Fork(RoadSegment):
+class Fork:
     """One-way lane-level fork generator where traffic diverges from the main road.
 
     The branch geometry is computed by intersecting offset boundary polylines
@@ -723,58 +466,37 @@ class Fork(RoadSegment):
 
     def build(
         self,
-        main_in: RoadPort,
-        main_out: RoadPort,
-        branch_out: RoadPort,
+        main_start_point: np.ndarray,
+        main_start_heading: float,
+        main_end_point: np.ndarray,
+        main_end_heading: float,
+        branch_end_point: np.ndarray,
+        branch_end_heading: float,
+        main_lane_count: int,
+        branch_lane_count: int,
+        lane_width: float = 3.5,
+        speed_limit: float = 50.0,
         *,
-        main_lane_num: int | None = None,
-        branch_lane_num: int | None = None,
-        lane_width: float | None = None,
-        speed_limit: float | None = None,
         diverge_s_ratio: float | None = None,
-        id_offset: int = 0,
-    ) -> RoadModuleResult:
-        """Build a fork module from the given port sockets.
-
-        Args:
-            main_in: Upstream main-road socket.
-            main_out: Downstream main-road socket.
-            branch_out: Downstream branch socket.
-            main_lane_num: Number of main-road lanes. Defaults to ``main_in.lane_num``.
-            branch_lane_num: Number of branch lanes. Defaults to
-                ``branch_out.lane_num``.
-            lane_width: Lane width in metres. Defaults to ``main_in.lane_width``.
-            speed_limit: Main-road speed limit in km/h. Defaults to
-                ``main_in.speed_limit``.
-            diverge_s_ratio: Optional normalised diverge position on the main
-                reference line. When omitted, inferred from ``branch_out``.
-            id_offset: First element id.
-
-        Returns:
-            :class:`RoadModuleResult` with ports ``"main_in"``, ``"main_out"``,
-            and ``"branch_out"``.
-
-        Raises:
-            ValueError: If ``branch_lane_num`` exceeds ``main_lane_num``, or
-                any lane count or width parameter is invalid.
-        """
-        main_n = int(main_lane_num if main_lane_num is not None else main_in.lane_num)
-        branch_n = int(branch_lane_num if branch_lane_num is not None else branch_out.lane_num)
-        lane_w = float(lane_width if lane_width is not None else main_in.lane_width)
-        speed = float(speed_limit if speed_limit is not None else main_in.speed_limit)
+    ) -> DraftMap:
+        """Build a fork from explicit main and branch endpoint poses."""
+        main_n = int(main_lane_count)
+        branch_n = int(branch_lane_count)
+        lane_w = float(lane_width)
+        speed = float(speed_limit)
 
         if main_n < 1:
-            raise ValueError("main_lane_num must be >= 1.")
+            raise ValueError("main_lane_count must be >= 1.")
         if branch_n < 1:
-            raise ValueError("branch_lane_num must be >= 1.")
+            raise ValueError("branch_lane_count must be >= 1.")
         if branch_n > main_n:
-            raise ValueError("fork v1 requires branch_lane_num <= main_lane_num.")
+            raise ValueError("fork requires branch_lane_count <= main_lane_count.")
         if lane_w <= 0.0:
             raise ValueError("lane_width must be positive.")
 
         return _build_branch_segment(
-            _BranchConfig(
-                bk=_FORK,
+            BranchConfig(
+                bk=FORK,
                 side=self.fork_side,
                 main_n=main_n,
                 branch_n=branch_n,
@@ -785,14 +507,16 @@ class Fork(RoadSegment):
                 step_size=self.step_size,
                 s_ratio=diverge_s_ratio,
             ),
-            main_in,
-            main_out,
-            branch_out,
-            id_offset=id_offset,
+            np.asarray(main_start_point, dtype=float),
+            float(main_start_heading),
+            np.asarray(main_end_point, dtype=float),
+            float(main_end_heading),
+            np.asarray(branch_end_point, dtype=float),
+            float(branch_end_heading),
         )
 
 
-class Merge(RoadSegment):
+class Merge:
     """One-way lane-level merge generator where traffic converges onto the main road.
 
     The branch geometry mirrors :class:`Fork`: branch boundaries are intersected
@@ -843,58 +567,37 @@ class Merge(RoadSegment):
 
     def build(
         self,
-        main_in: RoadPort,
-        branch_in: RoadPort,
-        main_out: RoadPort,
+        main_start_point: np.ndarray,
+        main_start_heading: float,
+        branch_start_point: np.ndarray,
+        branch_start_heading: float,
+        main_end_point: np.ndarray,
+        main_end_heading: float,
+        main_lane_count: int,
+        branch_lane_count: int,
+        lane_width: float = 3.5,
+        speed_limit: float = 50.0,
         *,
-        main_lane_num: int | None = None,
-        branch_lane_num: int | None = None,
-        lane_width: float | None = None,
-        speed_limit: float | None = None,
         merge_s_ratio: float | None = None,
-        id_offset: int = 0,
-    ) -> RoadModuleResult:
-        """Build a merge module from the given port sockets.
-
-        Args:
-            main_in: Upstream main-road socket.
-            branch_in: Upstream branch socket.
-            main_out: Downstream main-road socket.
-            main_lane_num: Number of main-road lanes. Defaults to ``main_in.lane_num``.
-            branch_lane_num: Number of branch lanes. Defaults to
-                ``branch_in.lane_num``.
-            lane_width: Lane width in metres. Defaults to ``main_in.lane_width``.
-            speed_limit: Main-road speed limit in km/h. Defaults to
-                ``main_in.speed_limit``.
-            merge_s_ratio: Optional normalised merge position on the main
-                reference line. When omitted, inferred from ``branch_in``.
-            id_offset: First element id.
-
-        Returns:
-            :class:`RoadModuleResult` with ports ``"main_in"``, ``"branch_in"``,
-            and ``"main_out"``.
-
-        Raises:
-            ValueError: If ``branch_lane_num`` exceeds ``main_lane_num``, or
-                any lane count or width parameter is invalid.
-        """
-        main_n = int(main_lane_num if main_lane_num is not None else main_in.lane_num)
-        branch_n = int(branch_lane_num if branch_lane_num is not None else branch_in.lane_num)
-        lane_w = float(lane_width if lane_width is not None else main_in.lane_width)
-        speed = float(speed_limit if speed_limit is not None else main_in.speed_limit)
+    ) -> DraftMap:
+        """Build a merge from explicit main and branch endpoint poses."""
+        main_n = int(main_lane_count)
+        branch_n = int(branch_lane_count)
+        lane_w = float(lane_width)
+        speed = float(speed_limit)
 
         if main_n < 1:
-            raise ValueError("main_lane_num must be >= 1.")
+            raise ValueError("main_lane_count must be >= 1.")
         if branch_n < 1:
-            raise ValueError("branch_lane_num must be >= 1.")
+            raise ValueError("branch_lane_count must be >= 1.")
         if branch_n > main_n:
-            raise ValueError("merge v1 requires branch_lane_num <= main_lane_num.")
+            raise ValueError("merge requires branch_lane_count <= main_lane_count.")
         if lane_w <= 0.0:
             raise ValueError("lane_width must be positive.")
 
         return _build_branch_segment(
-            _BranchConfig(
-                bk=_MERGE,
+            BranchConfig(
+                bk=MERGE,
                 side=self.merge_side,
                 main_n=main_n,
                 branch_n=branch_n,
@@ -905,8 +608,10 @@ class Merge(RoadSegment):
                 step_size=self.step_size,
                 s_ratio=merge_s_ratio,
             ),
-            main_in,
-            main_out,
-            branch_in,
-            id_offset=id_offset,
+            np.asarray(main_start_point, dtype=float),
+            float(main_start_heading),
+            np.asarray(main_end_point, dtype=float),
+            float(main_end_heading),
+            np.asarray(branch_start_point, dtype=float),
+            float(branch_start_heading),
         )

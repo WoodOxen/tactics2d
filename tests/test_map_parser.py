@@ -48,8 +48,14 @@ def _make_resolution(boundary, default_scale=100.0):
     return (int(w_m * scale), int(h_m * scale))
 
 
-def test_osm_parser(runtime_dir):
-    map_path = get_absolute_path("./tactics2d/data/map/SJTU/raw.osm")
+@pytest.fixture(scope="module")
+def map_root(trajectory_root, sample_path):
+    return sample_path(trajectory_root.parent / "map")
+
+
+@pytest.mark.private_data
+def test_osm_parser(runtime_dir, map_root):
+    map_path = str(map_root / "SJTU/raw.osm")
     map_parser = OSMParser()
 
     map_ = map_parser.parse(map_path)
@@ -71,15 +77,16 @@ def test_osm_parser(runtime_dir):
 @pytest.mark.parametrize(
     "map_folder, map_configs",
     [
-        ("./tactics2d/data/map/DLP", DLP_MAP_CONFIG),
-        ("./tactics2d/data/map/exiD", EXID_MAP_CONFIG),
-        ("./tactics2d/data/map/highD", HIGHD_MAP_CONFIG),
-        ("./tactics2d/data/map/inD", IND_MAP_CONFIG),
-        ("./tactics2d/data/map/INTERACTION", INTERACTION_MAP_CONFIG),
-        ("./tactics2d/data/map/rounD", ROUND_MAP_CONFIG),
+        ("DLP", DLP_MAP_CONFIG),
+        ("exiD", EXID_MAP_CONFIG),
+        ("highD", HIGHD_MAP_CONFIG),
+        ("inD", IND_MAP_CONFIG),
+        ("INTERACTION", INTERACTION_MAP_CONFIG),
+        ("rounD", ROUND_MAP_CONFIG),
     ],
 )
-def test_lanelet2_parser(runtime_dir, map_folder, map_configs):
+@pytest.mark.private_data
+def test_lanelet2_parser(runtime_dir, map_root, map_folder, map_configs):
     """Test whether the current parser can manage to parse the provided maps.
 
     [TODO] split this test to two part:
@@ -94,7 +101,7 @@ def test_lanelet2_parser(runtime_dir, map_folder, map_configs):
 
         try:
             file_name = map_config["osm_file"]
-            map_path = get_absolute_path(f"{map_folder}/{file_name}")
+            map_path = str(map_root / map_folder / file_name)
             map_ = map_parser.parse(map_path, map_config)
             parsed_map_set.add(map_.name)
 
