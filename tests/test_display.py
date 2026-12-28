@@ -11,9 +11,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import tactics2d.display as display
 import tactics2d.display.renderers as renderers
 import tactics2d.display.renderers.web as web
+from tactics2d import display
 from tactics2d.display import (
     CameraMetadata,
     DisplayBackend,

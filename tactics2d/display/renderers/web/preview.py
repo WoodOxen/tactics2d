@@ -15,13 +15,11 @@ from dataclasses import dataclass, field
 from functools import cache
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import Any, Iterable
 
 from tactics2d.utils.lazy_imports import lazy_exports
 
-if TYPE_CHECKING:
-    from tactics2d.dataset_parser import LEVELX_DATASETS as LEVELX_DATASETS
-
+LEVELX_DATASETS: tuple[str, ...]
 __getattr__, __dir__ = lazy_exports(globals(), {"LEVELX_DATASETS": "tactics2d.dataset_parser"})
 
 LOGGER = logging.getLogger(__name__)

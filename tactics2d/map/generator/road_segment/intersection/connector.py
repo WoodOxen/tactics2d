@@ -16,16 +16,18 @@ from tactics2d.interpolator import Bezier, Dubins
 
 from ..lane_geometry import lane_polygons, pinned_lane_boundaries
 from ..reference_curve import connect_bezier, connect_fillet, fit_reference_line
-from . import connector_validation
-from .connector_validation import ConnectorSurface as ConnectorSurface
-from .connector_validation import build_connector_surface as build_connector_surface
-from .connector_validation import connector_surface_errors as connector_surface_errors
-from .connector_validation import evaluate_connector_surface
-from .connector_validation import surface_fits_pavement as surface_fits_pavement
-from .connector_validation import surface_outside_area as surface_outside_area
+from . import connector_validation, construction_metrics
 from .construction_cache import construction_cache
-from .construction_metrics import collect_construction_metrics as collect_construction_metrics
-from .construction_metrics import record_construction_metric
+
+# Preserve the original connector imports for map builders and diagnostics.
+ConnectorSurface = connector_validation.ConnectorSurface
+build_connector_surface = connector_validation.build_connector_surface
+connector_surface_errors = connector_validation.connector_surface_errors
+evaluate_connector_surface = connector_validation.evaluate_connector_surface
+surface_fits_pavement = connector_validation.surface_fits_pavement
+surface_outside_area = connector_validation.surface_outside_area
+collect_construction_metrics = construction_metrics.collect_construction_metrics
+record_construction_metric = construction_metrics.record_construction_metric
 
 # Enumeration order breaks exact score ties. The fallback grid omits
 # every pair already evaluated in the primary cubic grid.
