@@ -3,33 +3,25 @@
 
 """Behavior-model public API with optional models loaded on first access."""
 
-from importlib import import_module
+from tactics2d.utils.lazy_imports import lazy_exports
 
 from .base import BehaviorModelBase
 from .results import BehaviorRolloutResult
 
-_LAZY_EXPORTS = {
-    "BitsBehaviorModel": (".bits.model", "BitsBehaviorModel"),
-    "BitsConfig": (".bits.config", "BitsConfig"),
-    "InterSimBehaviorModel": (".intersim.model", "InterSimBehaviorModel"),
-    "InterSimConfig": (".intersim.config", "InterSimConfig"),
-    "LimSimBehaviorModel": (".limsim.model", "LimSimBehaviorModel"),
-    "LimSimConfig": (".limsim.config", "LimSimConfig"),
-    "SmartBehaviorModel": (".smart.model", "SmartBehaviorModel"),
-    "SmartConfig": (".smart.config", "SmartConfig"),
-}
-
-
-def __getattr__(name: str):
-    """Load model implementations lazily."""
-
-    if name not in _LAZY_EXPORTS:
-        raise AttributeError(name)
-    module_name, attribute = _LAZY_EXPORTS[name]
-    value = getattr(import_module(module_name, __name__), attribute)
-    globals()[name] = value
-    return value
-
+# Keep help() from loading optional model implementations through dir().
+__getattr__, _ = lazy_exports(
+    globals(),
+    {
+        "BitsBehaviorModel": ".bits.model",
+        "BitsConfig": ".bits.config",
+        "InterSimBehaviorModel": ".intersim.model",
+        "InterSimConfig": ".intersim.config",
+        "LimSimBehaviorModel": ".limsim.model",
+        "LimSimConfig": ".limsim.config",
+        "SmartBehaviorModel": ".smart.model",
+        "SmartConfig": ".smart.config",
+    },
+)
 
 __all__ = [
     "BehaviorModelBase",

@@ -188,21 +188,35 @@ class ScenarioBuilder:
                 )
             else:
                 map_, external = selector.extract(self.map_, region, interval)
-        scene = Scenario(
-            id_=f"{self.recording_id}:{start}:{stop}",
-            participants=selected,
-            map_=map_,
+        return self._assemble(
+            self.recording_id,
             time_range=(start, stop),
             fps=fps,
+            participants=selected,
+            map_=map_,
             ego_id=ego_id,
             target_ids=targets,
             groups=groups,
-            metadata={**deepcopy(self.metadata), "recording_id": self.recording_id},
+            metadata=deepcopy(self.metadata),
             external_links=external,
             interpolated_frames={k: v for k, v in provenance.items() if k in selected},
+            validate=self._validate_on_build,
         )
 
-        if self._validate_on_build:
+    @staticmethod
+    def _assemble(recording_id, *, time_range, metadata, validate=True, **fields):
+        """Finalize independent tracks already sampled on the requested grid.
+
+        Native microsecond sources must interpolate before conversion to milliseconds.
+        """
+        start, stop = time_range
+        scene = Scenario(
+            id_=f"{recording_id}:{start}:{stop}",
+            time_range=time_range,
+            metadata={**metadata, "recording_id": recording_id},
+            **fields,
+        )
+        if validate:
             scene.validate()
         return scene
 

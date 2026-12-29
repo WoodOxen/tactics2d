@@ -31,6 +31,10 @@ def test_template_tables(capsys):
     assert "Vehicle Type" in tables
     assert "Cyclist Type" in tables
     assert "Pedestrian Type" in tables
+    assert tables.count("Max Speed (m/s)") == 3
+    rows = [line.split() for line in tables.splitlines()]
+    assert ["cyclist", "1.8", "0.65", "1.7", "22.78", "1.05", "5.8", "7.8"] in rows
+    assert ["adult_male", "0.24", "0.4", "1.75", "7", "1.5"] in rows
 
 
 def test_trajectory_reset_keeps_only_the_initial_state():
@@ -103,9 +107,22 @@ def test_pedestrian_measured_radius_and_explicit_template_reload():
     assert pedestrian.physics_model.speed_range == [0, 6.0]
 
 
-@pytest.mark.parametrize("cls, template", [(Cyclist, "moped"), (Pedestrian, "adult_female")])
+def test_vehicle_limits_follow_the_active_template():
+    vehicle = Vehicle(0, length=4, max_accel=2, max_decel=8, verify=True)
+    assert vehicle.physics_model.accel_range == vehicle.accel_range == (-8, 2)
+    vehicle.load_from_template("medium_car")
+    assert vehicle.physics_model.accel_range == (-vehicle.max_decel, vehicle.max_accel)
+    assert vehicle.physics_model.lf == vehicle.length / 2 - vehicle.front_overhang
+    with pytest.raises(ValueError, match="custom physics model"):
+        vehicle.load_from_template("sports_coupe")
+    assert vehicle.driven_mode == "FWD"
+
+
+@pytest.mark.parametrize(
+    "cls, template", [(Vehicle, "sports_coupe"), (Cyclist, "moped"), (Pedestrian, "adult_female")]
+)
 def test_template_reload_keeps_a_supplied_physics_model(cls, template):
-    supplied = cls(0, verify=True).physics_model
+    supplied = cls(0, length=4, verify=True).physics_model
     actor = cls(1, verify=True, physics_model=supplied)
     actor.load_from_template(template)
     assert actor.physics_model is supplied
@@ -219,39 +236,24 @@ def test_participant_get_state():
 
 def test_participant_get_states():
     participant = Other(0)
-    states = [State(frame) for frame in range(0, 500, 100)]
+    states = [State(frame, x=frame / 100) for frame in range(0, 500, 100)]
     for state in states:
         participant.add_state(state)
 
     assert participant.get_states() == states
     assert participant.get_states(frame_range=(0, 300)) == states[:4]
+    assert participant.get_states(frame_range=(150, 300)) == states[2:4]
+    assert participant.trajectory.get_trace((150, 300)) == [s.location for s in states[2:4]]
     assert participant.get_states(frames=[400, 0, 200]) == states[::2]
     assert participant.get_states(frame_range=(100, 300), frames=[0, 400]) == states[1:4]
     with pytest.raises(ValueError, match="two elements"):
         participant.get_states(frame_range=(100,))
 
 
-@pytest.mark.smoke
-def test_vehicle_rejects_an_invalid_state_without_changing_history():
-    vehicle = Vehicle(0, length=4, width=2, verify=True)
-    first = State(0, x=0, heading=0, speed=10)
-    last = State(100, x=1, heading=0, speed=10)
-    vehicle.add_state(first)
-    vehicle.add_state(last)
-    pose = vehicle.get_pose()
-    with pytest.raises(RuntimeError, match="Invalid state checked by the physics model"):
-        vehicle.add_state(State(200, x=1000, heading=0, speed=10))
-    assert vehicle.current_state is last
-    assert vehicle.get_states() == [first, last]
-    assert vehicle.get_pose().equals(pose)
-
-
-def test_vehicle_without_length_cannot_enable_automatic_verification():
-    vehicle = Vehicle(0, verify=True)
-    assert not vehicle.verify and vehicle.physics_model is None
-    state = State(100, x=1)
-    vehicle.add_state(state)
-    assert vehicle.current_state is state
+@pytest.mark.parametrize("kwargs", [{}, {"length": 4, "driven_mode": "AWD"}])
+def test_vehicle_requires_a_model_when_automatic_verification_is_unavailable(kwargs):
+    with pytest.raises(ValueError, match="requires a physics model"):
+        Vehicle(0, verify=True, **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -298,17 +300,36 @@ def test_obstacle_uses_the_earlier_observation_on_a_tie():
     assert obstacle.get_state(51) is obstacle.get_state() is last
 
 
-def test_cyclist_rejects_an_impossible_displacement_when_binding_a_track():
-    cyclist = Cyclist(0, length=2, max_speed=10, verify=True)
+@pytest.mark.smoke
+@pytest.mark.parametrize("kind", [Vehicle, Cyclist, Pedestrian])
+def test_verified_updates_are_atomic(kind):
     track = Trajectory(0, fps=10)
-    track.add_state(State(0, x=0, heading=0, speed=1))
-    track.add_state(State(100, x=0.1, heading=0, speed=1))
-    cyclist.bind_trajectory(track)
-    assert cyclist.trajectory is track
+    first, last = State(0, speed=1), State(100, x=0.1, speed=1)
+    track.add_state(first)
+    track.add_state(last)
+    actor = kind(0, length=2, width=1, max_speed=10, verify=True, trajectory=track)
+    pose = actor.get_pose()
+    replacement = Trajectory(0, fps=10)
+    replacement.add_state(first)
+    replacement.add_state(last)
+    # Both states report 1 m/s, but moving 10 m in 100 ms would require an
+    # average speed of 100 m/s, well above the configured 10 m/s limit.
+    jump = State(200, x=10.1, speed=1)
+    replacement.add_state(jump)
+    with pytest.raises(RuntimeError, match="Invalid state"):
+        actor.add_state(jump)
+    with pytest.raises(RuntimeError, match="Invalid trajectory"):
+        actor.bind_trajectory(replacement)
+    assert actor.trajectory is track
+    assert actor.get_states() == [first, last]
+    assert actor.get_pose() == pose
+    assert replacement.frames == [0, 100, 200]
 
-    # Ten metres in 100 ms exceeds the cyclist's 10 m/s limit.
-    track.add_state(State(200, x=10.1, heading=0, speed=1))
-    cyclist.bind_trajectory(track)
-    assert cyclist.trajectory is not track
-    assert cyclist.get_states() == []
-    assert track.frames == [0, 100, 200]
+    actor.reset(first)
+    actor.add_state(last)
+    assert actor.current_state is last
+    incomplete = Trajectory(0, fps=10)
+    incomplete.add_state(State(0))
+    incomplete.add_state(State(100, x=0.1))
+    with pytest.raises(RuntimeError, match="Invalid trajectory"):
+        actor.bind_trajectory(incomplete)

@@ -5,11 +5,11 @@
 
 
 import math
-from typing import Optional, Tuple, Union
+from typing import Tuple, Union
 
 from tactics2d.participant.trajectory import State
 
-from .single_track_model_base import SingleTrackModelBase, SingleTrackStep
+from .single_track_model_base import SingleTrackModelBase, SingleTrackStep, VehicleControl
 
 
 class SingleTrackDynamics(SingleTrackModelBase[SingleTrackStep]):
@@ -110,7 +110,15 @@ class SingleTrackDynamics(SingleTrackModelBase[SingleTrackStep]):
 
         self._configure_single_track(steer_range, speed_range, accel_range, interval, delta_t)
 
-    def _step(self, state: State, accel: float, delta: float, interval: int) -> State:
+    def step(
+        self, state: State, control: VehicleControl, *, interval: int | None = None
+    ) -> SingleTrackStep:
+        """Advance the state over `interval` ms or the model's default.
+
+        Return the next state and the applied control after clipping.
+        """
+        control, interval = self._step_inputs(control, interval)
+        delta, accel = control
         dts = self._integration_steps(interval)
 
         factor_f = (self._G * self.lr - accel * self.mass_height) / self.wheel_base
@@ -233,15 +241,4 @@ class SingleTrackDynamics(SingleTrackModelBase[SingleTrackStep]):
             slip_angle=beta,
         )
 
-        return state
-
-    def step(
-        self, state: State, accel: float, delta: float, interval: Optional[int] = None
-    ) -> SingleTrackStep:
-        """Advance the state by the given interval in ms or the model's default.
-
-        Supply longitudinal acceleration in m/s² and steering in radians.
-        Return the next state and the applied controls after clipping.
-        """
-        accel, delta, interval = self._step_inputs(accel, delta, interval)
-        return SingleTrackStep(self._step(state, accel, delta, interval), accel, delta)
+        return SingleTrackStep(state, control)

@@ -65,14 +65,14 @@ to select a scenario directly.
 ## Send Live Frames from Python
 
 With `tactics2d start` running, send sensor data through
-[FrontendRenderer](../api/display.md#tactics2d.display.FrontendRenderer).
+[FrontendRenderer](../api/display.md#tactics2d.display.renderers.web.FrontendRenderer).
 For a custom simulation, use the map and participant data from `BEVCamera.update`.
 
 <!-- --8<-- [start:live] -->
 ```python
 from contextlib import closing
 
-from tactics2d.display import FrontendRenderer
+from tactics2d.display.renderers.web import FrontendRenderer
 
 
 def stream(renderer):
@@ -95,14 +95,14 @@ with closing(FrontendRenderer(max_fps=30)) as renderer:
 <!-- --8<-- [end:live] -->
 
 For a script that starts and stops its own server, use
-[FrontendServer](../api/display.md#tactics2d.display.FrontendServer) with the same
+[FrontendServer](../api/display.md#tactics2d.display.renderers.web.FrontendServer) with the same
 `stream` function. Give this server its own port and PID file.
 
 <!-- --8<-- [start:renderer] -->
 ```python
 from pathlib import Path
 
-from tactics2d.display import FrontendServer
+from tactics2d.display.renderers.web import FrontendServer
 
 with FrontendServer(port=9001, pid_file=Path("preview-9001.pid"), open_browser=True) as renderer:
     stream(renderer)
@@ -111,7 +111,7 @@ with FrontendServer(port=9001, pid_file=Path("preview-9001.pid"), open_browser=T
 
 ### Replay a native scenario
 
-Use [FrontendRenderer.iter_scenario_frames](../api/display.md#tactics2d.display.FrontendRenderer.iter_scenario_frames)
+Use [FrontendRenderer.iter_scenario_frames](../api/display.md#tactics2d.display.renderers.web.FrontendRenderer.iter_scenario_frames)
 to send synchronized overview and follow views to an existing server.
 The file needs a map and an ego track with headings.
 
@@ -119,7 +119,7 @@ The file needs a map and an ego track with headings.
 ```python
 from contextlib import closing
 
-from tactics2d.display import FrontendRenderer
+from tactics2d.display.renderers.web import FrontendRenderer
 from tactics2d.scenario import Scenario
 
 sample = Scenario.load("clip.tactics")

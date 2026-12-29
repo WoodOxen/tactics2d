@@ -10,10 +10,16 @@ def lazy_exports(namespace, sources: dict[str, str], *, submodules=()):
     """Return module hooks for lazy attribute access and discovery.
 
     Pass the module's globals, a mapping from exported names to source modules,
-    and any child modules reachable as attributes. Resolving a name caches the
-    object in that namespace. Listing names with `dir()` does not import them.
+    and any extra child modules reachable as attributes. Direct source modules
+    are discovered automatically. Resolved objects are cached in the namespace.
+    Listing names with `dir()` does not import them.
     """
     package = namespace["__name__"]
+    # Preserve package.child access when replacing eager imports of child modules.
+    submodules = set(submodules)
+    submodules.update(
+        path[1:] for path in sources.values() if path.startswith(".") and path.count(".") == 1
+    )
 
     def resolve(name: str):
         if name in submodules:

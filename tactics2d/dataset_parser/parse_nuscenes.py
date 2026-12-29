@@ -19,7 +19,7 @@ from scipy.spatial.transform import Rotation
 from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 from tactics2d.participant.trajectory.sampling import integer, sample_poses_us
-from tactics2d.scenario import Scenario
+from tactics2d.scenario import Scenario, ScenarioBuilder
 from tactics2d.scenario.sampling import _sampled_actor
 
 from .participant_spec import ParticipantSpec
@@ -172,14 +172,14 @@ class NuScenesRecording:
             ego_poses=ego_poses,
             samples=samples,
         )
-        return Scenario(
-            id_=f"{self.name}:{start}:{stop}",
+        return ScenarioBuilder._assemble(
+            self.name,
             participants=participants,
             map_=None,
             time_range=(start, stop),
             fps=rate,
             ego_id="ego",
-            metadata=dict(recording_id=self.name, location=self.location, source=source),
+            metadata=dict(location=self.location, source=source),
             interpolated_frames=interpolated,
         )
 

@@ -12,7 +12,7 @@ from gymnasium.error import InvalidAction, ResetNeeded
 from shapely.geometry import LineString, box
 
 from tactics2d.behavior import LimSimBehaviorModel, LimSimConfig
-from tactics2d.display import FrontendRenderer
+from tactics2d.display.renderers.web import FrontendRenderer
 from tactics2d.envs import ScenarioEnv
 from tactics2d.map.element import Area, Lane, Map
 from tactics2d.participant.element import Obstacle, Vehicle

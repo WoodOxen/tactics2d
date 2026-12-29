@@ -17,13 +17,7 @@ from tactics2d.dataset_parser import (
     NuPlanParser,
     WOMDParser,
 )
-from tactics2d.map.map_config import (
-    EXID_MAP_CONFIG,
-    HIGHD_MAP_CONFIG,
-    IND_MAP_CONFIG,
-    INTERACTION_MAP_CONFIG,
-    ROUND_MAP_CONFIG,
-)
+from tactics2d.map.map_config import INTERACTION_MAP_CONFIG
 from tactics2d.map.parser import OSMParser
 from tactics2d.scenario import MapFilter, Region, Scenario, ScenarioBuilder
 
@@ -37,13 +31,13 @@ def sample(root, pattern):
     return path
 
 
-# Recording ID, participants in the first 10 seconds, optional map configuration.
+# Recording ID, participants in the first 10 seconds.
 LEVELX_RECORDINGS = {
-    "highD": (1, 20, HIGHD_MAP_CONFIG),
-    "inD": (0, 10, IND_MAP_CONFIG),
-    "rounD": (0, 12, ROUND_MAP_CONFIG),
-    "exiD": (1, 38, EXID_MAP_CONFIG),
-    "uniD": (0, 47, None),
+    "highD": (1, 20),
+    "inD": (0, 10),
+    "rounD": (0, 12),
+    "exiD": (1, 38),
+    "uniD": (0, 47),
 }
 
 
@@ -56,16 +50,17 @@ def recording(dataset, base):
         actors, times = parser.parse_trajectory(path.name, path.parent)
         map_ = parser.parse_map(sample(path.parent, "*.json").name, path.parent)
     elif dataset in LEVELX_RECORDINGS:
-        index, expected, maps = LEVELX_RECORDINGS[dataset]
+        index, expected = LEVELX_RECORDINGS[dataset]
         folder = sample(base, f"{dataset}/data/{index:02d}_tracks.csv").parent
         parser = LevelXParser(dataset)
-        actors, times = parser.parse_trajectory(index, str(folder), (0, 10000))
+        actors, times = parser.parse_trajectory(index, folder, (0, 10000))
         assert len(actors) == expected
         assert 0 <= times[0] <= times[1] <= 10000
-        if maps is not None:
-            name = f"{dataset}_{int(parser.get_location(index, str(folder)))}"
-            osm = sample(base.parent, f"map/{dataset}/{name}.osm")
-            map_ = OSMParser(lanelet2=True).parse(str(osm), maps[name])
+        # Use the recording's own calibration. Some locations have no matching OSM file.
+        config = parser.parse_recording(index, folder)["map_config"]
+        if "osm_file" in config:
+            osm = sample(base.parent, f"map/{dataset}/{config['osm_file']}")
+            map_ = OSMParser(lanelet2=True).parse(str(osm), config)
     elif dataset == "NuPlan":
         # All six logs are checked by test_nuplan_parser. Use one for scene serialization.
         db = sample(base, "NuPlan/data/cache/train_boston/*.db")

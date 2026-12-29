@@ -4,22 +4,19 @@
 """Read LevelX recording metadata and 25 Hz trajectories."""
 
 
-import re
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import polars as pl
-from pyproj import Proj
 
-from tactics2d.map.map_config import _levelx_map_config
+from tactics2d.map.map_config import _highd_transform, _levelx_map_config
 from tactics2d.participant.element import Cyclist, Pedestrian, Vehicle
 
+from . import LEVELX_DATASETS
 from .participant_spec import ParticipantSpec, is_measured_dimension
-from .trajectory_assembly import assemble_trajectories, observation_range
+from .trajectory_assembly import _get_file_id, assemble_trajectories, observation_range
 from .trajectory_parse_result import TrajectoryParseResult
-
-LEVELX_DATASETS = ("highD", "inD", "rounD", "exiD", "uniD")
 
 
 class LevelXParser:
@@ -54,15 +51,6 @@ class LevelXParser:
         "pedestrian": ParticipantSpec(Pedestrian, "pedestrian"),
     }
 
-    _HIGHD_BOUNDS = {
-        1: [-0.00025899967, 0],
-        2: [-0.00018397412, 0],
-        3: [-0.00021942279, 0],
-        4: [-0.00024320481, 0],
-        5: [-0.00018558951, 0],
-        6: [-0.00024051251, 0.0000336538],
-    }
-
     def __init__(self, dataset: str):
         """Initialize the parser.
 
@@ -79,8 +67,6 @@ class LevelXParser:
         self.id_key = "id" if self.dataset == "highd" else "trackId"
         self.key_length = "width" if self.dataset == "highd" else "length"
         self.key_width = "height" if self.dataset == "highd" else "width"
-        self.highd_projector = Proj(proj="utm", ellps="WGS84", zone=31, datum="WGS84")
-        self.highd_origin = [0.01, 0]
         self._metadata_cache = None
 
     def _recording_meta(self, file_id, folder):
@@ -95,34 +81,13 @@ class LevelXParser:
         self._metadata_cache = key, row
         return row
 
-    def _get_calibrate_params(self, recording: pd.Series):
-        location = int(recording["locationId"])
-        _, lower_bound = self.highd_projector(0, self._HIGHD_BOUNDS[location][0])
-        _, upper_bound = self.highd_projector(0, self._HIGHD_BOUNDS[location][1])
-        local_upper = float(recording["upperLaneMarkings"].split(";")[0])
-        local_lower = float(recording["lowerLaneMarkings"].split(";")[-1])
-        if not np.isfinite(local_lower - local_upper) or local_lower <= local_upper:
-            raise ValueError(f"Invalid outer markings for highD location {location}")
-
-        k = (upper_bound - lower_bound) / (local_upper - local_lower)
-        b = upper_bound - k * local_upper
-
-        return k, b
-
-    def _get_file_id(self, file: int | str) -> int:
-        if isinstance(file, str):
-            return int(re.findall(r"\d+", file)[0])
-        if isinstance(file, int):
-            return file
-        raise TypeError("The input file must be an integer or a string.")
-
     def get_location(self, file: int | str, folder: str | Path) -> int:
         """Return the location ID for a recording number or CSV filename."""
-        return int(self._recording_meta(self._get_file_id(file), folder)["locationId"])
+        return int(self._recording_meta(_get_file_id(file), folder)["locationId"])
 
     def get_time_range(self, file: int | str, folder: str | Path) -> tuple[int, int]:
         """Return the inclusive first and last track timestamps in milliseconds."""
-        file_id = self._get_file_id(file)
+        file_id = _get_file_id(file)
         tracks = pd.read_csv(Path(folder) / f"{file_id:02d}_tracksMeta.csv")
         return int(tracks["initialFrame"].min() * 40), int(tracks["finalFrame"].max() * 40)
 
@@ -130,32 +95,25 @@ class LevelXParser:
         """Read only the recording metadata for a recording number or CSV filename.
 
         Returns:
-            The location ID (`location`), frame rate in Hz (`fps`), independent
-            Lanelet2 `map_config` and `velocity_y_scale`. Multiply recorded y
-            velocities by this scale once to use the map axis. For highD it is
-            the slope of the same affine transform used for y positions.
+            Location ID, frame rate in Hz and an independent Lanelet2 map_config.
 
         Raises:
-            ValueError: Unsupported frame rate, incomplete UTM origin or invalid markings.
+            ValueError: Unsupported frame rate or incomplete UTM origin.
             KeyError: The recording location has no registered map.
         """
-        file_id = self._get_file_id(file)
+        file_id = _get_file_id(file)
         row = self._recording_meta(file_id, folder)
         location, fps = int(row["locationId"]), float(row["frameRate"])
         if fps != 25:
             raise ValueError(f"Expected 25 Hz for recording {file_id}, got {fps} Hz")
         dataset = self._REGISTERED_DATASET[self.dataset]
-        scale = 1.0
         origin = None
-        if self.dataset == "highd":
-            scale, _ = self._get_calibrate_params(row)
-        elif "xUtmOrigin" in row or "yUtmOrigin" in row:
+        if self.dataset != "highd" and ("xUtmOrigin" in row or "yUtmOrigin" in row):
             origin = (row.get("xUtmOrigin", np.nan), row.get("yUtmOrigin", np.nan))
         return {
             "location": location,
             "fps": fps,
             "map_config": _levelx_map_config(dataset, location, origin),
-            "velocity_y_scale": scale,
         }
 
     def parse_trajectory(
@@ -178,9 +136,10 @@ class LevelXParser:
             Participants by integer ID and inclusive millisecond bounds. Each
             participant retains its original `category` and `source_dimensions`
             (length, width in metres, with missing measurements set to None).
-            Velocities and accelerations retain the source axes.
+            Positions, headings and motion vectors use the map axes. For highD,
+            source_vy (m/s) and source_ay (m/s²) retain the original y components.
         """
-        file_id = self._get_file_id(file)
+        file_id = _get_file_id(file)
         folder = Path(folder)
         metadata = pd.read_csv(folder / f"{file_id:02d}_tracksMeta.csv")
         if ids is not None:
@@ -201,15 +160,23 @@ class LevelXParser:
         if time_range is not None:
             tracks = tracks.filter(pl.col("frame").is_between(*time_range))
 
+        y_scale = None
         if self.dataset == "highd":
-            k, b = self._get_calibrate_params(self._recording_meta(file_id, folder))
+            recording = self._recording_meta(file_id, folder)
+            y_scale, offset = _highd_transform(
+                int(recording["locationId"]),
+                float(str(recording["upperLaneMarkings"]).split(";")[0]),
+                float(str(recording["lowerLaneMarkings"]).split(";")[-1]),
+            )
             # highD uses a downward y-axis and an upper-left box origin.
             vx, vy = pl.col("xVelocity"), pl.col("yVelocity")
-            theta = (vy / vx).arctan().round(5)
+            theta = pl.when((vx == 0) & (vy == 0)).then(0.0).otherwise((vy / vx).arctan().round(5))
             length, width = pl.col(self.key_length), pl.col(self.key_width)
             x = pl.col("x") + length * theta.cos() / 2 - width * theta.sin() / 2
-            y = (pl.col("y") + length * theta.sin() / 2 + width * theta.cos() / 2) * k + b
-            heading = pl.arctan2(-vy, vx).round(5)
+            y = (
+                pl.col("y") + length * theta.sin() / 2 + width * theta.cos() / 2
+            ) * y_scale + offset
+            heading = pl.arctan2(vy * y_scale, vx)
         else:
             x, y = pl.col("xCenter"), pl.col("yCenter")
             heading = pl.col("heading") * 2 * np.pi / 360
@@ -225,7 +192,7 @@ class LevelXParser:
             pl.col("xAcceleration").alias("ax"),
             pl.col("yAcceleration").alias("ay"),
         ).collect()
-        trajectories = assemble_trajectories(rows, fps=25.0)
+        trajectories = assemble_trajectories(rows, fps=25.0, y_scale=y_scale)
         participants = {}
         fields = [self.id_key, "class", self.key_length, self.key_width]
         for track_id, kind, length, width in metadata[fields].itertuples(index=False, name=None):

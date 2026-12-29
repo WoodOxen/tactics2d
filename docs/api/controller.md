@@ -2,7 +2,8 @@
 
 # Vehicle controllers
 
-Controllers use the vehicle state and a target speed, path or lead vehicle to compute steering and acceleration.
+Each controller's `step()` returns [`VehicleControl(steering, acceleration)`](physics.md#tactics2d.physics.VehicleControl).
+Pass it directly to a single-track model's `step(state, control)`. Use `leading_state` for car following.
 
 [Follow a racing line with pure pursuit](../tutorial/racing_pure_pursuit_demo.ipynb)
 

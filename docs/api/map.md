@@ -2,7 +2,8 @@
 
 # Maps and lanes
 
-Import [OSM](#tactics2d.map.parser.OSMParser){#imported-geometry}, [SUMO](#tactics2d.map.parser.NetXMLParser){#routing-on-sumo-networks} or [OpenDRIVE](#tactics2d.map.parser.XODRParser){#routing-on-opendrive-networks} maps, or generate a road network.
+Call `parse()` on the [OSM](#tactics2d.map.parser.OSMParser){#imported-geometry}, [SUMO](#tactics2d.map.parser.NetXMLParser){#routing-on-sumo-networks} or [OpenDRIVE](#tactics2d.map.parser.XODRParser){#routing-on-opendrive-networks} parser to load a map.
+To build a network, import road generators from [tactics2d.map.generator](#tactics2d.map.generator).
 Use [lane centerlines](#tactics2d.map.element.Lane.centerline){#lane-centerlines} and connections for [routing](routing.md).
 
 - Lanelet2 speeds use m/s. An explicit lane limit takes precedence over the first valid linked rule in document order.

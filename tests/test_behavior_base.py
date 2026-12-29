@@ -45,7 +45,9 @@ class BlockTorch:
         return None
 
 sys.meta_path.insert(0, BlockTorch())
+import pydoc
 import tactics2d.behavior
+pydoc.render_doc(tactics2d.behavior)
 from tactics2d.behavior import BehaviorModelBase, BitsConfig, SmartConfig
 assert 'torch' not in sys.modules
 assert BehaviorModelBase.__name__ == 'BehaviorModelBase'

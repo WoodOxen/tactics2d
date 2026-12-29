@@ -37,7 +37,7 @@ __getattr__, __dir__ = lazy_exports(
         "extract_lane_sequence": ".route_extractor",
         "extract_all_lane_sequences": ".route_extractor",
     },
-    submodules=("algorithm_adapter", "graph_builder", "route_extractor", "router"),
+    submodules=("algorithm_adapter", "graph_builder"),
 )
 
 __all__ = [

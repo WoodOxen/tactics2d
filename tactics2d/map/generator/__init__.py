@@ -6,18 +6,16 @@
 from .generate_grid_map import GridMapGenerator
 from .generate_parking_lot import ParkingLotGenerator
 from .generate_racing_track import RacingTrackGenerator
-from .road_segment import (
-    EntranceRamp,
-    ExitRamp,
-    Fork,
-    Intersection,
-    Merge,
-    Road,
+from .road_segment.branch.generator import Fork, Merge
+from .road_segment.interface import attach_lanes_to_interface
+from .road_segment.intersection.generator import Intersection
+from .road_segment.ramp.generator import EntranceRamp, ExitRamp
+from .road_segment.road import Road
+from .road_segment.roundabout.generator import Roundabout
+from .road_segment.transition.generator import (
     RoadTransition,
-    Roundabout,
     TransitionSearchError,
     TransitionSearchResult,
-    attach_lanes_to_interface,
 )
 from .rules import get_standard, set_standard
 

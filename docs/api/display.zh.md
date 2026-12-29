@@ -17,3 +17,9 @@ Matplotlib 按地图坐标（米）绘制 LiDAR 点云，导出 PNG 时也使用
 
 ::: tactics2d.display
     options: {toc_label: 可视化 API}
+
+::: tactics2d.display.renderers
+    options: {toc_label: 渲染器}
+
+::: tactics2d.display.renderers.web
+    options: {toc_label: 浏览器 API}

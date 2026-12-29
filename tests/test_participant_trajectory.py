@@ -66,21 +66,20 @@ def test_bind_trajectory_verification(kind):
         def verify_states(self, track):
             return len(track) > 0
 
-    actor = kind(1)
-    actor.physics_model = Model()
     track = Trajectory(2)
-    actor.bind_trajectory(track)
-    assert actor.trajectory is track
+    actor = kind(1, verify=True, physics_model=Model())
+    original = actor.trajectory
     with pytest.raises(TypeError, match="The trajectory must be an instance of Trajectory"):
         actor.bind_trajectory(None)
-    assert actor.trajectory is track
-    actor.verify = True
-    actor.bind_trajectory(track)
-    assert actor.trajectory is not track
-    assert actor.trajectory.id_ == 1 and len(actor.trajectory) == 0
+    with pytest.raises(RuntimeError, match="Invalid trajectory"):
+        actor.bind_trajectory(track)
+    assert actor.trajectory is original
+    with pytest.raises(RuntimeError, match="Invalid trajectory"):
+        kind(1, trajectory=track, verify=True, physics_model=Model())
     track.add_state(State(0))
     actor.bind_trajectory(track)
     assert actor.trajectory is track
+    assert kind(1, trajectory=track, verify=True, physics_model=Model()).trajectory is track
 
 
 def test_vehicle_binding_invalidates_cached_pose():

@@ -12,18 +12,16 @@
 
 ## 单步输入和结果
 
-首个参数为 `state`，最后一个可选参数 `interval` 的单位为毫秒。加速度用米每二次方秒，
-转向角用弧度，车轮角速度用弧度每秒。单轨模型返回具名元组，控制量为限幅后实际施加的值。
+单轨模型接收控制器返回的 `VehicleControl(steering, acceleration)`，转向角用弧度，纵向加速度用米每二次方秒。
+可用关键字 `interval` 指定步长（毫秒）。`result.next_state` 是下一状态，`result.control` 是限幅后的实际控制量。
 
-| 模型 | 按顺序传入的物理量 | 返回值 |
+| 模型 | 调用方式 | 返回值 |
 |---|---|---|
-| `PointMass` | `accel=(ax, ay)` | `State` |
-| `SingleTrackKinematics`、`SingleTrackDynamics` | `accel, delta` | `SingleTrackStep(next_state, accel, delta)` |
-| `SingleTrackDrift` | `omega_wf, omega_wr, accel, delta` | `DriftStep(next_state, next_omega_wf, next_omega_wr, accel, delta)` |
+| `PointMass` | `step(state, accel=(ax, ay))` | `State` |
+| `SingleTrackKinematics`、`SingleTrackDynamics` | `step(state, control)` | `SingleTrackStep` |
+| `SingleTrackDrift` | `step(state, control, omega_wf=front, omega_wr=rear)` | `DriftStep` |
 
-例如，运动学模型可用 `result.next_state` 读取下一状态，也可继续用
-`next_state, accel, delta = result` 解包。漂移模型将 `result.next_omega_wf` 和
-`result.next_omega_wr` 分别作为下一步的前、后轮角速度输入。
+漂移模型用 `result.next_omega_wf` 和 `result.next_omega_wr` 作为下一步的前、后轮角速度（弧度每秒）。
 
 ::: tactics2d.physics
     options: {toc_label: 动力学 API}

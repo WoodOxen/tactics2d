@@ -18,6 +18,7 @@ from tactics2d.map.generator import (
     Road,
     RoadTransition,
     Roundabout,
+    TransitionSearchError,
     attach_lanes_to_interface,
 )
 from tactics2d.map.generator.road_segment.interface import (
@@ -31,7 +32,6 @@ from tactics2d.map.generator.road_segment.intersection.layout import (
     build_arm_section,
     try_build_intersection_on_references,
 )
-from tactics2d.map.generator.road_segment.transition import TransitionSearchError
 from tactics2d.map.validation import inspect_lane_geometry, inspect_map_connections
 
 

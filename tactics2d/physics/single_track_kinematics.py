@@ -5,11 +5,11 @@
 
 
 import math
-from typing import Optional, Tuple, Union
+from typing import Tuple, Union
 
 from tactics2d.participant.trajectory import State
 
-from .single_track_model_base import SingleTrackModelBase, SingleTrackStep
+from .single_track_model_base import SingleTrackModelBase, SingleTrackStep, VehicleControl
 
 
 class SingleTrackKinematics(SingleTrackModelBase[SingleTrackStep]):
@@ -95,7 +95,15 @@ class SingleTrackKinematics(SingleTrackModelBase[SingleTrackStep]):
 
         self._configure_single_track(steer_range, speed_range, accel_range, interval, delta_t)
 
-    def _step(self, state: State, accel: float, delta: float, interval: int) -> State:
+    def step(
+        self, state: State, control: VehicleControl, *, interval: int | None = None
+    ) -> SingleTrackStep:
+        """Advance the state over `interval` ms or the model's default.
+
+        Return the next state and the applied control after clipping.
+        """
+        control, interval = self._step_inputs(control, interval)
+        delta, accel = control
         tan_delta = math.tan(delta)
         beta = math.atan(self.lr / self.wheel_base * tan_delta)  # slip angle
         dts = self._integration_steps(interval)
@@ -178,18 +186,7 @@ class SingleTrackKinematics(SingleTrackModelBase[SingleTrackStep]):
             accel=accel,
         )
 
-        return state
-
-    def step(
-        self, state: State, accel: float, delta: float, interval: Optional[int] = None
-    ) -> SingleTrackStep:
-        """Advance the state by the given interval in ms or the model's default.
-
-        Supply longitudinal acceleration in m/s² and steering in radians.
-        Return the next state and the applied controls after clipping.
-        """
-        accel, delta, interval = self._step_inputs(accel, delta, interval)
-        return SingleTrackStep(self._step(state, accel, delta, interval), accel, delta)
+        return SingleTrackStep(state, control)
 
     def verify_state(self, state: State, last_state: State, interval: int = None) -> bool:
         """This function provides a very rough check for the state transition.

@@ -2,7 +2,8 @@
 
 # 车辆控制器 {#vehicle-controllers}
 
-控制器根据车辆状态和目标速度、参考路径或前车状态，计算转向角和加速度。
+控制器的 `step()` 返回 [`VehicleControl(steering, acceleration)`](physics.zh.md#tactics2d.physics.VehicleControl)，
+可直接传给单轨模型的 `step(state, control)`。跟车时用 `leading_state` 指定前车状态。
 
 [用纯追踪控制器沿赛道行驶](../tutorial/racing_pure_pursuit_demo.ipynb)
 

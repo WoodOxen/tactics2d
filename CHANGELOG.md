@@ -8,16 +8,17 @@
 
 - Build standalone traffic clips with `ScenarioBuilder`, `Map.extract()` and `Trajectory.resample()`. Export non-overlapping windows to `.tactics` or `.pt` and audit batch manifests. A `Scenario` can also contain just a map.
 - Use saved scenarios for prediction, closed-loop rollout, replay or ego tracking in `ScenarioEnv`. Stream or record synchronized browser views with `FrontendRenderer.iter_scenario_frames()`.
-- LevelX trajectories retain source labels and measured dimensions. `LevelXParser.parse_recording()` reads recording metadata and map calibration. The highD velocity scale uses the same transform as positions.
+- LevelX trajectories retain source labels and measured dimensions. `LevelXParser.parse_recording()` reads recording metadata and map calibration. highD positions, headings, velocities and accelerations use the map axes. Measured states retain `source_vy` and `source_ay`.
 - Read nuScenes with `NuScenesParser` and `NuScenesMapParser`. Offline scenario export preserves microsecond observations, instance IDs and gaps.
 - Import directed lane links, turns and access rules from SUMO and OpenDRIVE. Supply travel-oriented centerlines with `Lane(centerline=...)` or `lane.set_centerline()` and infer missing Lanelet2 links with `Map.build_lane_topology()`. Repair recoverable boundaries on an export copy with `repair_lanelet_map()`.
 - Restrict routes by lane access with `Router(participant=...)` or enable `respect_lane_access=True` in InterSim and LimSim. `Router.plan_many()` reuses one graph and returns routes in request order.
 - Compose roads and junctions through named `DraftMap` interfaces. Fit approaches, guide turns through intermediate sections, style lane boundaries independently and inspect lane geometry and connectivity before committing a map.
 - Compute centerlines from paired boundaries, curvature, normals and offsets with `geometry.polyline`. Evaluate Bézier curves in batches. Check pavement coverage with `SurfaceIndex` and track progress on looping routes with `project_route_progress()`.
-- Read vehicle step results by name with `SingleTrackStep` and `DriftStep`. Three- and five-value unpacking still work.
 
 ### Changed
 
+- Controllers return `VehicleControl(steering, acceleration)`. Pass it to `model.step(state, control)` and read `.next_state` and `.control`. Pass drift wheel speeds by keyword. Use `leading_state` for car following. PID rejects conflicting or invalid targets before updating either channel.
+- `RacingEnv.reset()` and `step()` return a single image as the observation. Read the ego state from `info["state"]`.
 - Trajectory parsers return an unpackable `TrajectoryParseResult(participants, time_range)`. Bounds are inclusive milliseconds or `(inf, -inf)` for empty selections. Use milliseconds for NGSIM filters and replace DriveInsightD's `stamp_range` with `time_range`.
 - DLP uses source tokens for participant and trajectory IDs and preserves static obstacle lifetimes. Repeated reads of a recording return independent states.
 - Eight spatial planners now return `SearchResult` with `path`, `total_cost` and `structure` and use one `SearchEvent` callback. The Router and MCTS interfaces are unchanged.
@@ -25,7 +26,7 @@
 - `RoadTransition` replaces `LaneAdapter` and `JunctionApproach`. Set direction on the generator and call `build()` in place of `build_between()`.
 - Curve evaluators take a keyword-only sample count including both endpoints. Vehicle-path planners now expose `get_all_paths()` and paths expose `sample()`.
 - BITS, InterSim, LimSim and SMART share a rollout API that reports the time window, completed steps and termination reason. New metadata arguments are keyword-only.
-- Import route extraction from `tactics2d.routing`. Existing dataset parser imports still work. Headless runs can use `NullBackend` without loading graphical backends or dataset integrations.
+- Import route extraction from `tactics2d.routing` and road generators from `tactics2d.map.generator`. Import `FrontendRenderer` from `tactics2d.display.renderers.web` and call `preview_dataset()` for any supported dataset.
 - Map imports use batched spatial updates, WOMD loads scenarios on demand and behavior models reuse unchanged inputs within a rollout.
 
 ### Fixed
@@ -38,13 +39,14 @@
 - Map matching resolves ties in lane insertion order. Route extraction selects the correct visit to a repeated lane at takeover.
 - Grid paths preserve fractional coordinates. Failed RRT and RRT* searches return an empty path and expose the explored branch in `partial_path`.
 - BEV and LiDAR skip missing states (#216). BEV accepts mixed string and integer IDs and vehicles without measured dimensions. Matplotlib places LiDAR returns in map coordinates, and the web camera holds its last pose during gaps.
-- Verified vehicles accept their first state and reject infeasible transitions without changing the trajectory. Participant templates preserve explicit types, dimensions and motion limits.
+- `verify=True` requires a physics model. Both `add_state()` and `bind_trajectory()` reject infeasible transitions with `RuntimeError` and preserve the original trajectory. Vehicle models use `max_decel` for braking before and after template changes. Point-mass checks accept speed and heading.
 - `ParkingEnv` accepts discrete actions 0 through 4. `RacingEnv` reports `OFF_LANE` and avoids false lap counts. Both environments clear pose history and sensor bindings on reset.
 - SMART, BITS and LimSim handle missing controlled predictions without extrapolation. LimSim respects gaps in background traffic and accepts stop signs as coordinate pairs or Shapely points. Restored LimSim imports and replay in Python 3.9 source checkouts.
 
 ### Removed
 
-- Removed the unused `LevelXParser.parse_map()` stub. Read LevelX Lanelet2 maps with `OSMParser(lanelet2=True).parse(...)`.
+- Use `InteractionParser.parse_trajectory()` for vehicles, pedestrians or both. Removed the separate track readers.
+- Removed `LevelXParser.parse_map()` and internal GIS, SUMO and OpenDRIVE parsing helpers from the public API. Read LevelX maps with `OSMParser(lanelet2=True).parse(...)`.
 
 ## [0.1.9] - 2026-09-24
 

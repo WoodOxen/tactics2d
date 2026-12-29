@@ -333,25 +333,35 @@ BUS_MODEL = {
 }
 
 
+_TEMPLATE_HEADERS = {
+    "length": "Length (m)",
+    "width": "Width (m)",
+    "height": "Height (m)",
+    "wheel_base": "Wheel Base (m)",
+    "front_overhang": "Front Overhang (m)",
+    "rear_overhang": "Rear Overhang (m)",
+    "kerb_weight": "Kerb Weight (kg)",
+    "max_speed": "Max Speed (m/s)",
+    "0_100_km/h": "0-100 km/h (s)",
+    "driven_mode": "Driven Mode",
+    "max_steer": "Max Steer (rad)",
+    "max_accel": "Max Acceleration (m/s^2)",
+    "max_decel": "Max Deceleration (m/s^2)",
+}
+
+
+def _list_templates(label, templates, *fields):
+    keys = ("length", "width", "height", *fields)
+    headers = [label, *(_TEMPLATE_HEADERS[key] for key in keys)]
+    rows = [[name, *(values[key] for key in keys)] for name, values in templates.items()]
+    print(tabulate(rows, headers=headers))
+
+
 def list_vehicle_templates():
-    """This function prints the default vehicle templates in a table."""
-    headers = [
+    """Print the default vehicle templates."""
+    _list_templates(
         "Vehicle Type",
-        "Length (m)",
-        "Width (m)",
-        "Height (m)",
-        "Wheel Base (m)",
-        "Front Overhang (m)",
-        "Rear Overhang (m)",
-        "Kerb Weight (kg)",
-        "Max Speed (km/h)",
-        "0-100 km/h (s)",
-        "Driven Mode",
-    ]
-    keys = [
-        "length",
-        "width",
-        "height",
+        VEHICLE_TEMPLATE,
         "wheel_base",
         "front_overhang",
         "rear_overhang",
@@ -359,56 +369,16 @@ def list_vehicle_templates():
         "max_speed",
         "0_100_km/h",
         "driven_mode",
-    ]
-    table_data = []
-    for key, value in VEHICLE_TEMPLATE.items():
-        line = [key]
-        for key in keys:
-            line.append(value[key])
-        table_data.append(line)
-
-    print(tabulate(table_data, headers=headers))
+    )
 
 
 def list_cyclist_templates():
-    """This function prints the default cyclist templates in a table."""
-    headers = [
-        "Cyclist Type",
-        "Length (m)",
-        "Width (m)",
-        "Height (m)",
-        "Max Speed (km/h)",
-        "Max Steer (rad)",
-        "Max Acceleration (m/s^2)",
-        "Max Deceleration (m/s&2)",
-    ]
-    keys = ["length", "width", "height", "max_steer", "max_speed", "max_accel", "max_decel"]
-    table_data = []
-    for key, value in CYCLIST_TEMPLATE.items():
-        line = [key]
-        for key in keys:
-            line.append(value[key])
-        table_data.append(line)
-
-    print(tabulate(table_data, headers=headers))
+    """Print the default cyclist templates."""
+    _list_templates(
+        "Cyclist Type", CYCLIST_TEMPLATE, "max_speed", "max_steer", "max_accel", "max_decel"
+    )
 
 
 def list_pedestrian_templates():
-    """This function prints the default pedestrian templates in a table."""
-    headers = [
-        "Pedestrian Type",
-        "Length (m)",
-        "Width (m)",
-        "Height (m)",
-        "Max Speed (km/h)",
-        "Max Acceleration (m/s^2)",
-    ]
-    keys = ["length", "width", "height", "max_speed", "max_accel"]
-    table_data = []
-    for key, value in PEDESTRIAN_TEMPLATE.items():
-        line = [key]
-        for key in keys[1:]:
-            line.append(value[key])
-        table_data.append(line)
-
-    print(tabulate(table_data, headers=headers))
+    """Print the default pedestrian templates."""
+    _list_templates("Pedestrian Type", PEDESTRIAN_TEMPLATE, "max_speed", "max_accel")

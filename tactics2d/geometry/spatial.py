@@ -111,16 +111,19 @@ def oriented_box(x: float, y: float, heading: float, length: float, width: float
     """
     length = max(float(length), 0.1)
     width = max(float(width), 0.1)
-    bbox = LinearRing(
-        [
-            [0.5 * length, -0.5 * width],
-            [0.5 * length, 0.5 * width],
-            [-0.5 * length, 0.5 * width],
-            [-0.5 * length, -0.5 * width],
-        ]
-    )
-    transform = [np.cos(heading), -np.sin(heading), np.sin(heading), np.cos(heading), x, y]
-    return Polygon(affine_transform(bbox, transform))
+    return Polygon(_place_outline(_box_outline(length, width), x, y, heading))
+
+
+def _box_outline(length: float, width: float) -> LinearRing:
+    """Local corners in metres, starting at the front right, without size clamping."""
+    x, y = 0.5 * length, 0.5 * width
+    return LinearRing([(x, -y), (x, y), (-x, y), (-x, -y)])
+
+
+def _place_outline(outline: LinearRing, x: float, y: float, heading: float) -> LinearRing:
+    """Rotate a local outline by the heading in radians and translate it in metres."""
+    cos, sin = np.cos(heading), np.sin(heading)
+    return affine_transform(outline, [cos, -sin, sin, cos, x, y])
 
 
 def boxes_overlap(box_a, box_b, margin: float = 1.0) -> bool:

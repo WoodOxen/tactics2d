@@ -199,6 +199,8 @@ def test_native_window_uses_right_endpoint_and_survives_reload(recordings, tmp_p
         category_prefixes=("vehicle.",),
     )
     assert scene.map_ is None
+    assert scene.id_ == f"{record.name}:{START_MS}:{START_MS + 520}"
+    assert scene.metadata["recording_id"] == record.name
     assert scene.time_range == (START_MS, START_MS + 520)
     assert scene.frames[-1] == START_MS + 480
     assert set(scene.participants) == {"ego", CAR, BUS, "bike"}

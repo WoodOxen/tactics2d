@@ -3,12 +3,8 @@
 
 """Tests for vehicle controllers."""
 
-import sys
-
-sys.path.append(".")
-sys.path.append("..")
-
 import pytest
+from shapely.geometry import LineString
 
 from tactics2d.controller import (
     AccelerationController,
@@ -17,39 +13,66 @@ from tactics2d.controller import (
     PIDController,
     PurePursuitController,
 )
-from tactics2d.participant.trajectory.state import State
+from tactics2d.participant.trajectory import State
+from tactics2d.physics import SingleTrackKinematics, VehicleControl
 
 
-class TestControllerBase:
-    """Test ControllerBase abstract class."""
+@pytest.mark.controller
+@pytest.mark.parametrize(
+    "controller_type", [AccelerationController, IDMController, PurePursuitController, PIDController]
+)
+def test_controller_output_drives_single_track_model(controller_type):
+    controller = controller_type()
+    ego = State(frame=0, x=0, y=0, heading=0, speed=5.0, accel=0.0)
+    lead = State(frame=0, x=3, y=0, heading=0, speed=4.0, accel=0.0)
+    if controller_type is PIDController:
+        inputs = dict(target_heading=0.1, target_speed=4.0)
+    else:
+        inputs = dict(leading_state=lead)
+        if controller_type is PurePursuitController:
+            inputs["waypoints"] = LineString([(0, 0), (50, 5)])
 
-    def test_abstract_methods(self):
-        """Test that ControllerBase has required abstract methods."""
-        # Should not be able to instantiate abstract class
-        with pytest.raises(TypeError):
-            ControllerBase()
+    control = controller.step(ego, **inputs)
+    assert isinstance(control, VehicleControl)
+    # All four inputs call for braking. Only the two lateral controllers should
+    # turn left, so interchanging steering and acceleration would fail this check.
+    assert control.acceleration < 0
+    if controller_type in (PurePursuitController, PIDController):
+        assert control.steering > 0
+    else:
+        assert control.steering == 0
+    result = SingleTrackKinematics(1.2, 1.4).step(ego, control, interval=100)
+    assert result.control == control
+    assert result.next_state.speed == pytest.approx(ego.speed + control.acceleration * 0.1)
 
-    def test_create_style_interpolator(self):
-        """Test create_style_interpolator static method."""
+    with pytest.raises(TypeError, match="front_state"):
+        controller.step(ego, front_state=lead, **inputs)
 
-        # Use a concrete subclass to test the static method
-        class ConcreteController(ControllerBase):
-            def step(self, ego_state: State, **kwargs):
-                return 0.0, 0.0
 
-        controller = ConcreteController()
-        interpolator = controller.create_style_interpolator(1.0, 2.0)
+@pytest.mark.controller
+def test_controller_requires_step():
+    with pytest.raises(TypeError):
+        ControllerBase()
 
-        # Test interpolation at bounds
-        assert interpolator(-1.0) == 1.0
-        assert interpolator(1.0) == 2.0
 
-        # Test interpolation in middle
-        assert interpolator(0.0) == 1.5
-
-        # Test extrapolation
-        assert interpolator(-2.0) == 1.0  # Clamped to left value
-        assert interpolator(2.0) == 2.0  # Clamped to right value
+@pytest.mark.controller
+@pytest.mark.parametrize(
+    "controller_type, parameter, expected",
+    [
+        (AccelerationController, "kp", (4.5, 3.5, 2.5)),
+        (PurePursuitController, "interval", (2.0, 1.5, 1.0)),
+        (PIDController, "kp_lat", (1.0, 1.5, 2.0)),
+    ],
+)
+def test_style_interpolates_and_clamps(controller_type, parameter, expected):
+    controller = controller_type()
+    # ±2 exercise clamping beyond the conservative (-1) and aggressive (+1)
+    # endpoints. A style of zero should give the midpoint of each parameter range.
+    for style_id, value in zip((-2, 0.0, 2), expected):
+        controller.update_driving_style(style_id)
+        assert getattr(controller, parameter) == pytest.approx(value)
+    with pytest.raises(TypeError, match="style_id"):
+        controller.update_driving_style("fast")
 
 
 @pytest.mark.controller
@@ -79,8 +102,8 @@ class TestAccelerationController:
 
         # Conservative style
         controller.update_driving_style(-1.0)
-        assert controller.kp == 4.5  # From interpolator (4.5, 2.5)
-        assert controller.speed_factor == 0.8  # From interpolator (0.8, 1.2)
+        assert controller.kp == 4.5
+        assert controller.speed_factor == 0.8
 
         # Aggressive style
         controller.update_driving_style(1.0)
@@ -88,34 +111,18 @@ class TestAccelerationController:
         assert controller.speed_factor == 1.2
 
     def test_step_cruise_control(self):
-        """Test step method with cruise control (no leading vehicle)."""
         controller = AccelerationController(target_speed=10.0)
         ego_state = State(frame=0, x=0, y=0, heading=0, speed=5.0, accel=0.0)
+        # With a clear road the ego vehicle should accelerate toward its target speed.
+        command = controller.step(ego_state)
+        assert command.steering == 0.0
+        assert 0 < command.acceleration <= controller.max_accel
 
-        steering, acceleration = controller.step(ego_state)
-
-        # AccelerationController should output zero steering
-        assert steering == 0.0
-
-        # Acceleration should be within limits
-        assert controller.min_accel <= acceleration <= controller.max_accel
-
-        # Should accelerate to reach target speed
-        assert acceleration > 0.0
-
-    def test_step_adaptive_cruise_control(self):
-        """Test step method with adaptive cruise control (with leading vehicle)."""
-        controller = AccelerationController(target_speed=10.0)
-        ego_state = State(frame=0, x=0, y=0, heading=0, speed=5.0, accel=0.0)
-        front_state = State(frame=0, x=10.0, y=0, heading=0, speed=4.0, accel=0.0)
-
-        steering, acceleration = controller.step(ego_state, front_state=front_state)
-
-        assert steering == 0.0
-        assert controller.min_accel <= acceleration <= controller.max_accel
-
-        # With leading vehicle slower and ahead, should decelerate
-        assert acceleration < 0.0
+        # The desired gap is 5 m/s × 2 s + 5 m = 15 m. A slower lead vehicle
+        # only 10 m ahead should trigger braking despite the higher cruise target.
+        lead = State(frame=0, x=10.0, y=0, heading=0, speed=4.0, accel=0.0)
+        following = controller.step(ego_state, leading_state=lead)
+        assert controller.min_accel <= following.acceleration < 0
 
 
 @pytest.mark.controller
@@ -168,23 +175,22 @@ class TestIDMController:
         assert acceleration == 0.0  # At desired speed, acceleration should be zero
 
     def test_step_car_following(self):
-        """Test step method with car following."""
         controller = IDMController(desired_speed=10.0)
-
-        # Leading vehicle ahead at safe distance
         ego_state = State(frame=0, x=0, y=0, heading=0, speed=5.0)
-        leading_state = State(frame=0, x=20.0, y=0, heading=0, speed=6.0)
+        lead = State(frame=0, x=20.0, y=0, heading=0, speed=6.0)
 
-        steering, acceleration = controller.step(ego_state, leading_state)
+        control = controller.step(ego_state, leading_state=lead)
+        assert control.steering == 0.0
+        assert (
+            -controller.comfortable_deceleration
+            <= control.acceleration
+            <= controller.max_acceleration
+        )
 
-        assert steering == 0.0
-        assert -controller.comfortable_deceleration <= acceleration <= controller.max_acceleration
-
-        # Leading vehicle too close
-        leading_state = State(frame=0, x=3.0, y=0, heading=0, speed=6.0)
-        steering, acceleration = controller.step(ego_state, leading_state)
-
-        assert acceleration < 0.0  # Should decelerate
+        # Keep both speeds fixed and reduce the gap from 20 m to 3 m. Even with
+        # the lead vehicle pulling away, this gap is too small to maintain speed.
+        close_lead = State(frame=0, x=3.0, y=0, heading=0, speed=6.0)
+        assert controller.step(ego_state, leading_state=close_lead).acceleration < 0
 
     def test_configure(self):
         """Test configure method."""
@@ -194,9 +200,9 @@ class TestIDMController:
         assert controller.desired_speed == 12.0
         assert controller.max_acceleration == 1.5
 
-        # Test invalid parameter
         with pytest.raises(AttributeError, match="has no parameter"):
-            controller.configure(invalid_param=1.0)
+            controller.configure(desired_speed=1.0, step=42)
+        assert controller.desired_speed == 12.0 and callable(controller.step)
 
 
 @pytest.mark.controller
@@ -227,15 +233,13 @@ class TestPurePursuitController:
         controller = PurePursuitController()
 
         controller.update_driving_style(-1.0)
-        assert controller.interval == 2.0  # From interpolator (2.0, 1.0)
+        assert controller.interval == 2.0
 
         controller.update_driving_style(1.0)
         assert controller.interval == 1.0
 
     def test_step(self):
         """Test step method with waypoints."""
-        from shapely.geometry import LineString
-
         controller = PurePursuitController(target_speed=10.0)
         ego_state = State(frame=0, x=0, y=0, heading=0, speed=5.0, accel=0.0)
 
@@ -292,7 +296,7 @@ class TestPIDController:
         assert controller.control_mode == "lateral"
         assert controller.kp_lat == 2.0
         assert controller.max_steering == 0.4
-        assert controller._derivative_filter_alpha == 0.2
+        assert controller.derivative_filter_alpha == 0.2
 
         # Invalid initialization
         with pytest.raises(ValueError, match="control_mode must be one of"):
@@ -310,11 +314,11 @@ class TestPIDController:
 
         # Conservative style
         controller.update_driving_style(-1.0)
-        assert controller.kp_lat == 1.0  # From interpolator (1.0, 2.0)
-        assert controller.kp_lon == 1.5  # From interpolator (1.5, 2.5)
-        assert controller.max_steering == 0.4  # From interpolator (0.4, 0.6)
-        assert controller.max_accel == 2.5  # From interpolator (2.5, 3.5)
-        assert controller.min_accel == -4.0  # From interpolator (-4.0, -6.0)
+        assert controller.kp_lat == 1.0
+        assert controller.kp_lon == 1.5
+        assert controller.max_steering == 0.4
+        assert controller.max_accel == 2.5
+        assert controller.min_accel == -4.0
 
         # Aggressive style
         controller.update_driving_style(1.0)
@@ -342,6 +346,22 @@ class TestPIDController:
 
         assert -controller.max_steering <= steering <= controller.max_steering
         assert controller.min_accel <= acceleration <= controller.max_accel
+
+    def test_combined_validates_targets_before_updating_history(self):
+        controller = PIDController()
+        ego = State(frame=0, heading=0, speed=5.0)
+        with pytest.raises(TypeError, match="target_speed"):
+            controller.step(ego, target_heading=0.1, target_speed="fast")
+        with pytest.raises(ValueError, match="finite"):
+            controller.step(ego, target_heading=float("nan"))
+        with pytest.raises(ValueError, match="only one"):
+            controller.step(ego, target_heading=0.1, cross_track_error=1.0)
+        with pytest.raises(ValueError, match="wheel_base"):
+            controller.step(ego, cross_track_error=1.0, wheel_base=0)
+        control = controller.step(ego, target_heading=0.01)
+        assert control == PIDController().step(ego, target_heading=0.01)
+        assert control.acceleration == 0
+        assert controller.step(ego, target_speed=6).steering == 0
 
     def test_step_lateral_only(self):
         """Test step method with lateral-only control."""
@@ -392,7 +412,7 @@ class TestPIDController:
         assert controller.max_steering == 0.4
 
         controller.configure(derivative_filter_alpha=0.3)
-        assert controller._derivative_filter_alpha == 0.3
+        assert controller.derivative_filter_alpha == 0.3
 
         # Test invalid parameter
         with pytest.raises(AttributeError, match="has no parameter"):

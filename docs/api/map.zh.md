@@ -2,7 +2,8 @@
 
 # 地图与车道 {#maps-and-lanes}
 
-导入 [OSM](#tactics2d.map.parser.OSMParser){#_2}、[SUMO](#tactics2d.map.parser.NetXMLParser){#sumo} 或 [OpenDRIVE](#tactics2d.map.parser.XODRParser){#opendrive} 地图，或生成路网。
+调用 [OSM](#tactics2d.map.parser.OSMParser){#_2}、[SUMO](#tactics2d.map.parser.NetXMLParser){#sumo} 或 [OpenDRIVE](#tactics2d.map.parser.XODRParser){#opendrive} 解析器的 `parse()` 方法读取地图。
+自行构建路网时，从 [tactics2d.map.generator](#tactics2d.map.generator) 导入道路生成器。
 利用[车道中心线](#tactics2d.map.element.Lane.centerline){#_1}和连接关系[规划路线](routing.zh.md)。
 
 - Lanelet2 限速以米每秒存储。车道显式限速优先，其次取文档顺序中首条有效关联规则。

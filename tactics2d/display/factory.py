@@ -27,15 +27,10 @@ def create_display_backend(render_mode: str, **kwargs: Any) -> DisplayBackend:
     """
     mode = (render_mode or "none").lower()
 
-    if mode in ("human", "pygame"):
+    if mode in ("human", "pygame", "rgb_array"):
         from .backends.pygame import PygameBackend
 
-        return PygameBackend(off_screen=False, **kwargs)
-
-    elif mode == "rgb_array":
-        from .backends.pygame import PygameBackend
-
-        return PygameBackend(off_screen=True, **kwargs)
+        return PygameBackend(off_screen=mode == "rgb_array", **kwargs)
 
     elif mode == "browser":
         from .backends.web import BrowserBackend

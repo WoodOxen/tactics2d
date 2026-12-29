@@ -7,10 +7,11 @@
 import numpy as np
 from shapely.geometry import LineString, Point
 
-from tactics2d.participant.trajectory.state import State
+from tactics2d.participant.trajectory import State
+from tactics2d.physics import VehicleControl
 
 from .acceleration_controller import AccelerationController
-from .controller_base import ControllerBase
+from .controller_base import ControllerBase, _style_value
 
 
 class PurePursuitController(ControllerBase):
@@ -33,22 +34,12 @@ class PurePursuitController(ControllerBase):
         if target_speed < 0:
             raise ValueError("target_speed must be non-negative")
         self.min_pre_aiming_distance = min_pre_aiming_distance
-
-        self._interval_interpolator = self.create_style_interpolator(2.0, 1.0)
-
         self._longitudinal_control = AccelerationController(target_speed)
 
-    def update_driving_style(self, style_id: float):
-        """This method allows to adopt the controller's behavior by adjusting the internal parameters.
-
-        Args:
-            style_id (float): The driving style index, typically in range [-1.0, 1.0].
-                Values outside this range will be clamped via extrapolation.
-        """
-        if not isinstance(style_id, (int, float)):
-            raise TypeError("style_id must be int or float")
+    def update_driving_style(self, style_id: float) -> None:
+        """Adjust look-ahead and cruise control, clamping the style to [-1, 1]."""
         self._longitudinal_control.update_driving_style(style_id)
-        self.interval = self._interval_interpolator(style_id)
+        self.interval = _style_value(style_id, 2.0, 1.0)
 
     def _lateral_control(self, ego_state: State, pre_aiming_point: Point, wheel_base: float):
         """Compute steering command using pure pursuit algorithm.
@@ -73,26 +64,27 @@ class PurePursuitController(ControllerBase):
 
         return steering
 
-    def step(self, ego_state: State, waypoints: LineString, wheel_base: float = 2.637, **kwargs):
-        """This method outputs the acceleration and steering command based on the current state of the ego vehicle.
+    def step(
+        self,
+        ego_state: State,
+        waypoints: LineString,
+        wheel_base: float = 2.637,  # Wheelbase of the medium_car template in metres.
+        *,
+        leading_state: State | None = None,
+    ) -> VehicleControl:
+        """Track a path with pure pursuit and optionally follow a leading vehicle.
 
         Args:
-            ego_state (State): Current state of the ego vehicle.
-            waypoints (LineString): Path to follow as a Shapely LineString.
-            wheel_base (float, optional): The wheelbase of the ego vehicle in meters.
-                Defaults to 2.637 (medium car).
-            **kwargs (dict): Additional inputs passed to the longitudinal controller.
-                May include front_state (State) for adaptive cruise control.
-
-        Returns:
-            steering (float): The steering command for the ego vehicle in radians.
-            accel (float): The acceleration command for the ego vehicle in m/s².
+            ego_state: Current state of the vehicle.
+            waypoints: Reference path in metres.
+            wheel_base: Distance between axles in metres.
+            leading_state: Vehicle to follow. Omit to track the target speed.
         """
         # TODO: set an automatic reference point catcher
         pre_aiming_distance = ego_state.speed * self.interval
         pre_aiming_distance = np.max([pre_aiming_distance, self.min_pre_aiming_distance])
         pre_aiming_point = waypoints.interpolate(pre_aiming_distance)
 
-        _, accel = self._longitudinal_control.step(ego_state, **kwargs)
+        control = self._longitudinal_control.step(ego_state, leading_state=leading_state)
         steering = self._lateral_control(ego_state, pre_aiming_point, wheel_base)
-        return steering, accel
+        return VehicleControl(steering, control.acceleration)

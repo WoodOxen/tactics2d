@@ -376,7 +376,9 @@ def test_map_diagnostics_and_signal_isolation(tmp_path, eight_second_recording):
     assert scene.external_links[1]["successors"] == {"missing"}
     assert not scene.map_.lanes[1].geometry.is_valid
     states = scene.map_.regulations["signal"].custom_tags["states"]
-    assert [s["time_ms"] for s in states] == [4000]  # 7999 ms is past the last observation.
+    # The signal at 7999 ms lies inside the requested window [4000, 8000),
+    # but the final observation in this 10 Hz recording is at 7900 ms.
+    assert [s["time_ms"] for s in states] == [4000]
     states.append({"time_ms": 3999})
     with pytest.raises(ValueError, match="Out-of-window"):
         scene.validate()

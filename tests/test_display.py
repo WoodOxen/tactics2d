@@ -16,40 +16,35 @@ import tactics2d.display.renderers as renderers
 import tactics2d.display.renderers.web as web
 from tactics2d import display
 from tactics2d.display import (
-    BrowserBackend,
     CameraMetadata,
     DisplayBackend,
     FrameCollector,
     FrameExporter,
     GifRecorder,
-    MatplotlibBackend,
     NullBackend,
     ParticipantElement,
     PointCloudElement,
-    PygameBackend,
     RoadElement,
     SceneSnapshot,
     TrafficLightState,
     create_display_backend,
 )
+from tactics2d.display.backends.matplotlib import MatplotlibBackend
+from tactics2d.display.backends.pygame import PygameBackend
+from tactics2d.display.backends.web import BrowserBackend
 
 pytestmark = pytest.mark.display
 
 
 @pytest.mark.smoke
 def test_display_exports_are_discoverable_and_cached():
-    from tactics2d.dataset_parser import LEVELX_DATASETS
-
     for package in (display, renderers, web):
         assert set(package.__all__) <= set(dir(package))
         for name in package.__all__:
             assert getattr(package, name) is vars(package)[name]
         with pytest.raises(AttributeError):
             getattr(package, "MissingRenderer")
-    assert display.FrontendRenderer is web.FrontendRenderer
-    assert display.MatplotlibRenderer is renderers.MatplotlibRenderer
-    assert display.RenderManager is renderers.RenderManager
-    assert web.preview.LEVELX_DATASETS is LEVELX_DATASETS
+    assert set(display.__all__).isdisjoint(renderers.__all__ + web.__all__)
 
 
 @pytest.mark.parametrize(
@@ -58,19 +53,25 @@ def test_display_exports_are_discoverable_and_cached():
         ("assert isinstance(display.create_display_backend(None), display.NullBackend)", ()),
         ("assert display.SceneSnapshotConverter and display.FrameCollector", ()),
         (
-            "assert display.BrowserBackend and display.FrontendRenderer.iter_scenario_frames",
+            "from tactics2d.display.backends.web import BrowserBackend\n"
+            "assert display.renderers.web.FrontendRenderer.iter_scenario_frames",
             ("web.renderer",),
         ),
         (
-            "assert display.build_map_preview_sensor and display.ensure_frontend_server",
+            "from tactics2d.display.renderers.web.preview import load_dataset_preview_scene",
             ("web.preview",),
         ),
-        ("assert display.MatplotlibBackend", ("matplotlib",)),
-        ("assert display.PygameBackend", ("pygame",)),
-        ("assert display.run_server", ("web.server", "fastapi")),
+        ("from tactics2d.display.backends.matplotlib import MatplotlibBackend", ("matplotlib",)),
+        ("from tactics2d.display.backends.pygame import PygameBackend", ("pygame",)),
+        ("assert display.renderers.web.run_server", ("web.server", "fastapi")),
+        (
+            "from tactics2d import cli\nassert cli.parse_args(['status']).port == 8765",
+            ("web.preview", "tactics2d.dataset_parser"),
+        ),
+        ("from tactics2d.map.parser import NuScenesMapParser", ()),
     ],
 )
-def test_display_imports_only_the_requested_backend(statement, allowed):
+def test_display_and_preview_load_only_requested_dependencies(statement, allowed):
     """Run each selection in a fresh interpreter, independent of collection order."""
     code = f"""
 import sys
@@ -79,7 +80,9 @@ assert set(display.__all__) <= set(dir(display))
 assert "tactics2d.display.renderers" not in sys.modules
 {statement}
 modules = {{"matplotlib", "pygame", "fastapi", "tactics2d.dataset_parser",
-           "web.server", "web.preview", "web.renderer", "web.recording"}}
+           "tactics2d.dataset_parser.parse_levelx", "tactics2d.dataset_parser.parse_womd",
+           "tactics2d.map.parser.parse_gis", "web.server", "web.preview", "web.renderer",
+           "web.recording"}}
 for name in modules.difference({allowed!r}):
     module = "tactics2d.display.renderers." + name if name.startswith("web.") else name
     assert module not in sys.modules, module
@@ -202,6 +205,11 @@ class TestNullBackend:
         backend.close()
 
 
+# ---------------------------------------------------------------------------
+# Backend factory
+# ---------------------------------------------------------------------------
+
+
 @pytest.mark.parametrize(
     "mode, backend_type, name",
     [
@@ -220,6 +228,11 @@ def test_create_display_backend(mode, backend_type, name):
 def test_unknown_render_mode_raises():
     with pytest.raises(ValueError, match="unknown_mode"):
         create_display_backend("unknown_mode")
+
+
+# ---------------------------------------------------------------------------
+# Recorder tests with a mock RGB backend
+# ---------------------------------------------------------------------------
 
 
 class _MockBackend(DisplayBackend):
@@ -245,6 +258,7 @@ class _MockBackend(DisplayBackend):
 
 class TestFrameCollector:
     def test_non_array_not_recorded(self):
+        # NullBackend returns None. Rendering without pixels must leave the buffer empty.
         collector = FrameCollector(NullBackend(), "test_output")
         assert collector.render(SceneSnapshot()) is None
         assert len(collector) == 0
@@ -368,8 +382,14 @@ class TestMatplotlibBackend:
         backend.close()
 
 
+# ---------------------------------------------------------------------------
+# PygameBackend (mode selection and lifecycle only)
+# ---------------------------------------------------------------------------
+
+
 @pytest.mark.parametrize("mode, off_screen", [("human", False), ("rgb_array", True)])
 def test_pygame_render_modes(mode, off_screen, monkeypatch):
+    # SDL's dummy driver lets CI exercise human mode without opening a window.
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     with closing(create_display_backend(mode)) as backend:
         assert isinstance(backend, PygameBackend)

@@ -6,7 +6,7 @@
 import json
 import logging
 from itertools import islice
-from math import inf, pi
+from math import atan2, inf, pi
 from pathlib import Path
 
 import pandas as pd
@@ -304,7 +304,7 @@ def test_levelx_recording_uses_exact_utm_origin_without_track_files(tmp_path):
     parser = LevelXParser("inD")
     meta = parser.parse_recording("01_tracks.csv", tmp_path)
     assert meta["location"] == parser.get_location(1, tmp_path) == 2
-    assert meta["fps"] == 25 and meta["velocity_y_scale"] == 1
+    assert meta["fps"] == 25
     config = meta["map_config"]
     assert config["osm_file"] == "inD_2.osm"
     projection = Proj(**config["project_rule"])
@@ -329,21 +329,33 @@ def test_highd_position_and_velocity_use_the_same_scale(tmp_path):
     )
     (tmp_path / "02_tracks.csv").write_text(
         "id,frame,x,y,width,height,xVelocity,yVelocity,xAcceleration,yAcceleration\n"
-        "7,1,1,2,4.5,2,3,4,0,0\n7,2,1,3,4.5,2,3,4,0,0\n"
+        "7,1,1,2,4.5,2,3,4,0,2\n7,2,1,3,4.5,2,3,4,0,\n"
     )
     parser = LevelXParser("highD")
-    scale = parser.parse_recording(2, tmp_path)["velocity_y_scale"]
-    actor = parser.parse_trajectory(2, tmp_path, ids=["7"]).participants[7]
+    actors, times = parser.parse_trajectory(2, tmp_path, ids=["7"])
+    actor = actors[7]
     assert (actor.category, actor.source_dimensions) == ("Car", (4.5, 2.0))
-    assert actor.get_state(40).velocity == (3, 4)
+    state, last = actor.get_states()
+    scale = last.y - state.y
     assert scale < 0
-    assert actor.get_state(80).y - actor.get_state(40).y == pytest.approx(scale)
+    assert state.velocity == pytest.approx((3, 4 * scale))
+    assert state.acceleration == pytest.approx((0, 2 * scale))
+    assert state.heading == pytest.approx(atan2(4 * scale, 3))
+    assert last.ay is None and last.source_ay is None
+    scene = ScenarioBuilder(actors, time_range=times).build(
+        start_time_ms=40, duration_s=0.08, fps=25, ego_id=7
+    )
+    path = tmp_path / "highd.tactics"
+    scene.save(path)
+    restored = Scenario.load(path).ego.get_state(40)
+    assert (restored.source_vy, restored.source_ay) == (4, 2)
+    assert restored.velocity == state.velocity
 
     (tmp_path / "02_recordingMeta.csv").write_text(
         "locationId,frameRate,upperLaneMarkings,lowerLaneMarkings\n2,25,5;12,18;5\n"
     )
     with pytest.raises(ValueError, match="outer markings"):
-        parser.parse_recording(2, tmp_path)
+        parser.parse_trajectory(2, tmp_path)
 
 
 def test_citysim_filters_before_measuring_first_box(tmp_path):
@@ -440,7 +452,8 @@ def test_interaction_pedestrian_ids_follow_source_order(tmp_path):
     parser = InteractionParser()
     path = tmp_path / "pedestrian_tracks_000.csv"
     path.write_text("track_id,timestamp_ms,x,y,vx,vy\nP8,100,1,1,1,0\nP4,100,2,3,0,1\n")
-    actors, times = parser.parse_pedestrians({}, path)
+    actors, times = parser.parse_trajectory(path.name, tmp_path)
+    assert times == parser.get_time_range(0, tmp_path) == (100, 100)
     assert [(pid, p.source_id) for pid, p in actors.items()] == [(0, "P8"), (1, "P4")]
     scene = ScenarioBuilder(actors, time_range=times).build(
         start_time_ms=100, duration_s=0.1, fps=10, ego_id=0

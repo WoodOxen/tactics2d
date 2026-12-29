@@ -12,9 +12,10 @@ from tactics2d.participant.trajectory import State, Trajectory
 
 
 class ParticipantBase(ABC):
-    """This class defines the essential interfaces required to describe a dynamic traffic participant.
+    """Common state, trajectory and geometry interface for traffic participants.
 
-    Please feel free to inherent this class to implement your own traffic participant.
+    With verification enabled a physics model must be supplied or inferred.
+    Rejected updates leave the current trajectory unchanged.
 
     !!! note
         Given that the attributes of this class are commonly utilized across various applications, their types will be verified upon assignment. Whenever feasible, they will be converted to the appropriate type.
@@ -41,6 +42,9 @@ class ParticipantBase(ABC):
         "verify": bool,
     }
     _default_color = (0, 0, 0, 255)
+    # Template reloads may replace only the model we created. Comparing by identity
+    # also protects a custom model assigned after construction.
+    _auto_physics = None
 
     def __init__(self, id_: Any, type_: str, trajectory: Trajectory = None, **kwargs):
         """Initialize the traffic participant.
@@ -69,12 +73,18 @@ class ParticipantBase(ABC):
 
         self.type_ = type_
         self.verify = False if self.verify is None else self.verify
-        self.physics_model = None
+        self.physics_model = kwargs.get("physics_model")
+        self._configure_motion()
+        if self.verify and self.physics_model is None:
+            raise ValueError(f"Participant {self.id_} requires a physics model for verification.")
 
         if trajectory is not None:
             self.bind_trajectory(trajectory)
         else:
             self.trajectory = Trajectory(id_=self.id_)
+
+    def _configure_motion(self):
+        """Set up motion limits and the default model before binding an initial trajectory."""
 
     def __setattr__(self, __name: str, __value: Any):
         if __name in self.__annotations__:
@@ -104,51 +114,18 @@ class ParticipantBase(ABC):
         else:
             super().__setattr__(__name, __value)
 
-    def _verify_state(self, state: State) -> bool:
-        """This function verifies whether the input state is feasible considering the traffic participant's dynamics.
+    def bind_trajectory(self, trajectory: Trajectory):
+        """Replace the current trajectory after successful verification.
 
-        Args:
-            state (State): The state to be verified.
-
-        Returns:
-            bool: True if the state is valid, False otherwise.
+        Raises:
+            TypeError: If the input is not a Trajectory.
+            RuntimeError: If the physics model rejects the track.
         """
-        if not self.verify or self.physics_model is None:
-            return True
-        previous = self.current_state
-        return previous is None or self.physics_model.verify_state(state, previous)
-
-    def _verify_trajectory(self, trajectory: Trajectory) -> bool:
-        """This function verifies the trajectory of the traffic participant.
-
-        Args:
-            trajectory (Trajectory): The trajectory of the traffic participant.
-
-        Returns:
-            bool: True if the trajectory is valid, False otherwise.
-        """
-        if self.verify:
-            return self.physics_model.verify_states(trajectory)
-        return True
-
-    def _bind_trajectory(self, trajectory: Trajectory, participant_name: str):
-        """Bind an accepted trajectory or clear the track after failed verification."""
         if not isinstance(trajectory, Trajectory):
             raise TypeError("The trajectory must be an instance of Trajectory.")
-
-        verify = self.verify
-        if verify and not self._verify_trajectory(trajectory):
-            self.trajectory = Trajectory(self.id_)
-            logging.warning(
-                f"The trajectory is invalid. {participant_name} {self.id_} is not bound to the trajectory."
-            )
-            return
-
+        if self.verify and not self.physics_model.verify_states(trajectory):
+            raise RuntimeError(f"Invalid trajectory for participant {self.id_}.")
         self.trajectory = trajectory
-        if not verify:
-            logging.debug(
-                f"{participant_name} {self.id_} is bound to a trajectory without verification."
-            )
 
     @property
     @abstractmethod
@@ -158,14 +135,6 @@ class ParticipantBase(ABC):
     @property
     def current_state(self) -> State:
         return self.trajectory.get_state()
-
-    @abstractmethod
-    def bind_trajectory(self, trajectory: Trajectory = None):
-        """This function binds a trajectory to the traffic participant. *It should be overridden in implementation.*
-
-        Args:
-            trajectory (Trajectory): A trajectory to be bound to the traffic participant.
-        """
 
     @abstractmethod
     def get_pose(self, frame: int = None):
@@ -194,11 +163,14 @@ class ParticipantBase(ABC):
         return frame is None or self.trajectory.has_state(frame)
 
     def add_state(self, state: State):
-        """This function wraps the `add_state` method of the trajectory. It does some class-specific checks before adding the state to the trajectory.
+        """Accept the initial state and verify subsequent transitions when enabled.
 
-        Args:
-            state (State): The state to be added to the trajectory.
+        Raises:
+            RuntimeError: If the physics model rejects the transition. History stays unchanged.
         """
+        if self.verify and self.current_state is not None:
+            if not self.physics_model.verify_state(state, self.current_state):
+                raise RuntimeError(f"Invalid state for participant {self.id_} at {state.frame} ms.")
         self.trajectory.add_state(state)
 
     def get_state(self, frame: int = None) -> State:
@@ -213,11 +185,7 @@ class ParticipantBase(ABC):
         Raises:
             KeyError: The requested frame is not found in the trajectory.
         """
-        if frame is None:
-            return self.current_state
-        if frame not in self.trajectory.history_states:
-            raise KeyError(f"Time stamp {frame} is not found in the trajectory {self.id_}.")
-        return self.trajectory.history_states[frame]
+        return self.trajectory.get_state(frame)
 
     def get_states(self, frame_range: Tuple[int] = None, frames: List[int] = None) -> List[State]:
         """Get the traffic participant's states within the requested frame range.
@@ -234,21 +202,13 @@ class ParticipantBase(ABC):
             KeyError: Any requested frame in `frames` is not found in the trajectory.
         """
 
-        if frame_range is None and frames is None:
-            return [self.trajectory.get_state(frame) for frame in self.trajectory.frames]
-        elif frame_range is not None:
-            if len(frame_range) == 2:
-                start_frame, end_frame = frame_range
-                return [
-                    self.trajectory.get_state(frame)
-                    for frame in self.trajectory.frames
-                    if frame >= start_frame and frame <= end_frame
-                ]
-            else:
-                raise ValueError("The frame range must be a tuple with two elements.")
-        elif frames is not None:
+        if frame_range is not None and len(frame_range) != 2:
+            raise ValueError("The frame range must be a tuple with two elements.")
+        if frame_range is not None or frames is None:
+            frames = self.trajectory._frames_in_range(frame_range)
+        else:
             frames = sorted(frames)
-            return [self.trajectory.get_state(frame) for frame in frames]
+        return [self.trajectory.get_state(frame) for frame in frames]
 
     def reset(self, state: State = None, keep_history: bool = False):
         """Reset the object to a requested state. If the initial state is not specified, the object will be reset to the same initial state as previous.

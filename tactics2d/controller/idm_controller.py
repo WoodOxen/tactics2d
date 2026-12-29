@@ -4,11 +4,10 @@
 """IDM controller implementation."""
 
 
-from typing import Tuple
-
 import numpy as np
 
-from tactics2d.participant.trajectory.state import State
+from tactics2d.participant.trajectory import State
+from tactics2d.physics import VehicleControl
 
 from .controller_base import ControllerBase
 
@@ -56,19 +55,10 @@ class IDMController(ControllerBase):
         self.comfortable_deceleration = comfortable_deceleration
         self.delta = delta
 
-    def step(self, ego_state: State, leading_state: State = None, **kwargs) -> Tuple[float, float]:
-        """Compute control commands using IDM.
+    def step(self, ego_state: State, *, leading_state: State | None = None) -> VehicleControl:
+        """Return zero steering and IDM acceleration.
 
-        Args:
-            ego_state: Current state of the ego vehicle.
-            leading_state: State of the leading vehicle (optional). If None,
-                free-flow acceleration is used.
-            **kwargs (dict): Extra controller inputs are ignored.
-
-        Returns:
-            Tuple[float, float]: (steering, acceleration) commands.
-                steering is always 0.0 (pure longitudinal control).
-                acceleration is computed by IDM (m/s²).
+        Supply `leading_state` to follow a vehicle, or omit it for free-flow acceleration.
         """
         if leading_state is None:
             # Free-flow acceleration: a_max * [1 - (v/v_des)^δ]
@@ -78,17 +68,19 @@ class IDMController(ControllerBase):
                     1.0 - (speed / self.desired_speed) ** self.delta
                 )
             else:
-                # If desired speed is zero, accelerate to stop
+                # With a zero target speed the free-flow ratio is undefined. Brake to rest.
                 acceleration = -self.comfortable_deceleration if speed > 0 else 0.0
         else:
-            # Car-following acceleration
+            if not isinstance(leading_state, State):
+                raise TypeError("leading_state must be a State instance")
+            # Car following adds the gap penalty to the free-flow calculation.
             acceleration = self._idm_acceleration(ego_state, leading_state)
 
         # Clip acceleration to physical limits
         acceleration = np.clip(acceleration, -self.comfortable_deceleration, self.max_acceleration)
 
-        # IDM is purely longitudinal, no steering control
-        return 0.0, acceleration
+        # IDM controls longitudinal motion only, so the steering command stays at zero.
+        return VehicleControl(0.0, acceleration)
 
     def _idm_acceleration(self, ego_state: State, leading_state: State) -> float:
         """Compute IDM acceleration given ego and leading vehicle states.
@@ -139,17 +131,3 @@ class IDMController(ControllerBase):
             acceleration = -self.comfortable_deceleration
 
         return acceleration
-
-    def configure(self, **kwargs) -> None:
-        """Configure IDM parameters.
-
-        Args:
-            **kwargs (dict): Parameter names and values to update.
-                Supported parameters: desired_speed, time_headway, min_spacing,
-                max_acceleration, comfortable_deceleration, delta.
-        """
-        for key, value in kwargs.items():
-            if hasattr(self, key):
-                setattr(self, key, value)
-            else:
-                raise AttributeError(f"IDMController has no parameter '{key}'")

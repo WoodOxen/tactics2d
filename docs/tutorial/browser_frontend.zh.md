@@ -50,19 +50,19 @@ Python 端用 `FrontendRenderer(host=..., port=...)` 连接。
 
 ## 从 Python 实时发送帧
 
-执行 `tactics2d start` 后，用 [FrontendRenderer](../api/display.zh.md#tactics2d.display.FrontendRenderer)
+执行 `tactics2d start` 后，用 [FrontendRenderer](../api/display.zh.md#tactics2d.display.renderers.web.FrontendRenderer)
 推送传感器数据。自定义仿真可直接使用 `BEVCamera.update` 返回的地图和参与者数据。
 
 --8<-- "docs/tutorial/browser_frontend.md:live"
 
-脚本自行启停服务时，可用 [FrontendServer](../api/display.zh.md#tactics2d.display.FrontendServer)
+脚本自行启停服务时，可用 [FrontendServer](../api/display.zh.md#tactics2d.display.renderers.web.FrontendServer)
 复用上面的 `stream` 函数。为该服务单独指定端口和 PID 文件。
 
 --8<-- "docs/tutorial/browser_frontend.md:renderer"
 
 ### 回放原生场景 <span id="replay-a-native-scenario"></span>
 
-用 [FrontendRenderer.iter_scenario_frames](../api/display.zh.md#tactics2d.display.FrontendRenderer.iter_scenario_frames)
+用 [FrontendRenderer.iter_scenario_frames](../api/display.zh.md#tactics2d.display.renderers.web.FrontendRenderer.iter_scenario_frames)
 向已有服务同步推送俯视和跟车画面。文件需包含地图和带航向的自车轨迹。
 
 --8<-- "docs/tutorial/browser_frontend.md:replay"
