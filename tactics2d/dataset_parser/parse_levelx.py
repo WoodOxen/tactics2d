@@ -1,27 +1,31 @@
 # Copyright (C) 2024, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Levelx datasets parser implementation."""
+"""Read LevelX recording metadata and 25 Hz trajectories."""
 
 
 import re
 from pathlib import Path
-from typing import Tuple, Union
 
 import numpy as np
 import pandas as pd
 import polars as pl
 from pyproj import Proj
 
+from tactics2d.map.map_config import _levelx_map_config
 from tactics2d.participant.element import Cyclist, Pedestrian, Vehicle
 
-from .participant_spec import ParticipantSpec
+from .participant_spec import ParticipantSpec, is_measured_dimension
 from .trajectory_assembly import assemble_trajectories, observation_range
 from .trajectory_parse_result import TrajectoryParseResult
+
+LEVELX_DATASETS = ("highD", "inD", "rounD", "exiD", "uniD")
 
 
 class LevelXParser:
     """This class implements a parser for the series of datasets collected by the Institute for Automotive Engineering (ika) of RWTH Aachen University. Because the commercial version of the datasets are held by LevelXData, we call this series of datasets LevelX-series datasets. The datasets include: highD, inD, rounD, exiD, uniD.
+
+    Read the accompanying Lanelet2 maps with `OSMParser(lanelet2=True)`.
 
     !!! quote "Reference"
         Krajewski, Robert, et al. "The highd dataset: A drone dataset of naturalistic vehicle trajectories on german highways for validation of highly automated driving systems." 2018 21st international conference on intelligent transportation systems (ITSC). IEEE, 2018.
@@ -33,7 +37,7 @@ class LevelXParser:
         Moers, Tobias, et al. "The exiD dataset: A real-world trajectory dataset of highly interactive highway scenarios in Germany." 2022 IEEE Intelligent Vehicles Symposium (IV). IEEE, 2022.
     """
 
-    _REGISTERED_DATASET = ["highd", "ind", "round", "exid", "unid"]
+    _REGISTERED_DATASET = {name.lower(): name for name in LEVELX_DATASETS}
 
     _PARTICIPANT_SPECS = {
         "car": ParticipantSpec(Vehicle, "car"),
@@ -69,7 +73,7 @@ class LevelXParser:
 
         if self.dataset not in self._REGISTERED_DATASET:
             raise KeyError(
-                f"{dataset} is not an available LevelX-series dataset. The available datasets are {self._REGISTERED_DATASET}."
+                f"{dataset} is not an available LevelX-series dataset. Choose from {LEVELX_DATASETS}."
             )
 
         self.id_key = "id" if self.dataset == "highd" else "trackId"
@@ -77,78 +81,104 @@ class LevelXParser:
         self.key_width = "height" if self.dataset == "highd" else "width"
         self.highd_projector = Proj(proj="utm", ellps="WGS84", zone=31, datum="WGS84")
         self.highd_origin = [0.01, 0]
+        self._metadata_cache = None
 
-    def _get_calibrate_params(self, df_meta: pd.DataFrame):
-        location = int(df_meta.iloc[0]["locationId"])
+    def _recording_meta(self, file_id, folder):
+        # Location, projection and highD coordinates use the same CSV row.
+        path = Path(folder) / f"{file_id:02d}_recordingMeta.csv"
+        stat = path.stat()
+        key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        cached = self._metadata_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        row = pd.read_csv(path, nrows=1).iloc[0]
+        self._metadata_cache = key, row
+        return row
+
+    def _get_calibrate_params(self, recording: pd.Series):
+        location = int(recording["locationId"])
         _, lower_bound = self.highd_projector(0, self._HIGHD_BOUNDS[location][0])
         _, upper_bound = self.highd_projector(0, self._HIGHD_BOUNDS[location][1])
-        lower_lane_markings = [float(x) for x in df_meta.iloc[0]["lowerLaneMarkings"].split(";")]
-        upper_lane_markings = [float(x) for x in df_meta.iloc[0]["upperLaneMarkings"].split(";")]
-        local_lower = lower_lane_markings[-1]
-        local_upper = upper_lane_markings[0]
+        local_upper = float(recording["upperLaneMarkings"].split(";")[0])
+        local_lower = float(recording["lowerLaneMarkings"].split(";")[-1])
+        if not np.isfinite(local_lower - local_upper) or local_lower <= local_upper:
+            raise ValueError(f"Invalid outer markings for highD location {location}")
 
         k = (upper_bound - lower_bound) / (local_upper - local_lower)
         b = upper_bound - k * local_upper
 
         return k, b
 
-    def _get_file_id(self, file: Union[int, str]):
+    def _get_file_id(self, file: int | str) -> int:
         if isinstance(file, str):
-            file_id = int(re.findall(r"\d+", file)[0])
-        elif isinstance(file, int):
-            file_id = file
-        else:
-            raise TypeError("The input file must be an integer or a string.")
+            return int(re.findall(r"\d+", file)[0])
+        if isinstance(file, int):
+            return file
+        raise TypeError("The input file must be an integer or a string.")
 
-        return file_id
+    def get_location(self, file: int | str, folder: str | Path) -> int:
+        """Return the location ID for a recording number or CSV filename."""
+        return int(self._recording_meta(self._get_file_id(file), folder)["locationId"])
 
-    def get_location(self, file: str, folder: str) -> int:
-        """This function retrieves the location from which a trajectory data file is obtained.
+    def get_time_range(self, file: int | str, folder: str | Path) -> tuple[int, int]:
+        """Return the inclusive first and last track timestamps in milliseconds."""
+        file_id = self._get_file_id(file)
+        tracks = pd.read_csv(Path(folder) / f"{file_id:02d}_tracksMeta.csv")
+        return int(tracks["initialFrame"].min() * 40), int(tracks["finalFrame"].max() * 40)
 
-        Args:
-            file (str): The name of the trajectory file or the id as a string. The parser will extract the integer id from the string and parse the trajectory data from the following files: `%02d_recordingMeta.csv % file_id`.
-            folder (str): The path to the folder containing the trajectory data.
+    def parse_recording(self, file: int | str, folder: str | Path) -> dict:
+        """Read only the recording metadata for a recording number or CSV filename.
 
         Returns:
-            location_id (int): The id of the location.
+            The location ID (`location`), frame rate in Hz (`fps`), independent
+            Lanelet2 `map_config` and `velocity_y_scale`. Multiply recorded y
+            velocities by this scale once to use the map axis. For highD it is
+            the slope of the same affine transform used for y positions.
+
+        Raises:
+            ValueError: Unsupported frame rate, incomplete UTM origin or invalid markings.
+            KeyError: The recording location has no registered map.
         """
         file_id = self._get_file_id(file)
-        df_meta = pd.read_csv(Path(folder) / ("%02d_recordingMeta.csv" % file_id))
-
-        return df_meta.iloc[0]["locationId"]
-
-    def get_time_range(self, file: str, folder: str) -> Tuple[int, int]:
-        """This function gets the time range of a single trajectory data file.
-
-        Args:
-            file (str): The name of the trajectory file or the id as a string. The parser will extract the integer id from the string and parse the trajectory data from the following files: `%02d_tracksMeta.csv % file_id`.
-            folder (str): The path to the folder containing the trajectory data.
-
-        Returns:
-            actual_time_range (Tuple[int, int]): The time range of the trajectory data. The first element is the start time. The second element is the end time. The unit of time stamp is millisecond.
-        """
-        file_id = self._get_file_id(file)
-        df_track_meta = pd.read_csv(Path(folder) / ("%02d_tracksMeta.csv" % file_id))
-        start_frame = int(min(df_track_meta["initialFrame"]) * 40)
-        end_frame = int(max(df_track_meta["finalFrame"]) * 40)
-
-        actual_time_range = (start_frame, end_frame)
-        return actual_time_range
+        row = self._recording_meta(file_id, folder)
+        location, fps = int(row["locationId"]), float(row["frameRate"])
+        if fps != 25:
+            raise ValueError(f"Expected 25 Hz for recording {file_id}, got {fps} Hz")
+        dataset = self._REGISTERED_DATASET[self.dataset]
+        scale = 1.0
+        origin = None
+        if self.dataset == "highd":
+            scale, _ = self._get_calibrate_params(row)
+        elif "xUtmOrigin" in row or "yUtmOrigin" in row:
+            origin = (row.get("xUtmOrigin", np.nan), row.get("yUtmOrigin", np.nan))
+        return {
+            "location": location,
+            "fps": fps,
+            "map_config": _levelx_map_config(dataset, location, origin),
+            "velocity_y_scale": scale,
+        }
 
     def parse_trajectory(
-        self, file: str, folder: str, time_range: Tuple[int, int] = None, ids: list = None
+        self,
+        file: int | str,
+        folder: str | Path,
+        time_range: tuple[int, int] | None = None,
+        ids: list | None = None,
     ) -> TrajectoryParseResult:
-        """This function parses the trajectory data of LevelX-series datasets. The states were collected at 25Hz.
+        """Read measured LevelX trajectories at 25 Hz.
 
         Args:
-            file (str): The name of the trajectory file or the id as a string. The parser will extract the integer id from the string and parse the trajectory data from the following files: `%02d_tracks.csv % file_id` and `%02d_tracksMeta.csv % file_id`.
-            folder (str): The path to the folder containing the trajectory data.
-            time_range (Tuple[int, int], optional): The time range of the trajectory data to parse. The unit of time stamp is millisecond. If the time range is not given, the parser will parse the whole trajectory data. Defaults to None.
-            ids (list): The list of trajectory ids that needs to parse. If this value is not specified, the parser will parse all the trajectories within the time range. Defaults to None.
+            file: Recording number or CSV filename.
+            folder: Directory containing the tracks and tracksMeta CSVs. highD
+                also requires recordingMeta for the position transform.
+            time_range: Optional inclusive observation bounds in milliseconds.
+            ids: Optional track IDs to include.
 
         Returns:
-            participants (dict): A dictionary of participants. The keys are the ids of the participants. The values are the participants.
-            time_range: Inclusive bounds in milliseconds or (inf, -inf) for no observations.
+            Participants by integer ID and inclusive millisecond bounds. Each
+            participant retains its original `category` and `source_dimensions`
+            (length, width in metres, with missing measurements set to None).
+            Velocities and accelerations retain the source axes.
         """
         file_id = self._get_file_id(file)
         folder = Path(folder)
@@ -172,8 +202,7 @@ class LevelXParser:
             tracks = tracks.filter(pl.col("frame").is_between(*time_range))
 
         if self.dataset == "highd":
-            recording = pd.read_csv(folder / f"{file_id:02d}_recordingMeta.csv")
-            k, b = self._get_calibrate_params(recording)
+            k, b = self._get_calibrate_params(self._recording_meta(file_id, folder))
             # highD uses a downward y-axis and an upper-left box origin.
             vx, vy = pl.col("xVelocity"), pl.col("yVelocity")
             theta = (vy / vx).arctan().round(5)
@@ -202,11 +231,13 @@ class LevelXParser:
         for track_id, kind, length, width in metadata[fields].itertuples(index=False, name=None):
             # A metadata interval can straddle a window with no observations.
             if track_id in trajectories:
-                participants[track_id] = self._PARTICIPANT_SPECS[kind].build(
+                actor = self._PARTICIPANT_SPECS[kind].build(
                     trajectories[track_id], participant_id=track_id, length=length, width=width
                 )
+                actor.category = kind
+                actor.source_dimensions = (
+                    float(length) if is_measured_dimension(length) else None,
+                    float(width) if is_measured_dimension(width) else None,
+                )
+                participants[track_id] = actor
         return TrajectoryParseResult(participants, observation_range(rows["frame"]))
-
-    def parse_map(self, **kwargs):
-        """TODO: provide an API similar to other parsers to parse the map data. At present the map data are self-built and can be parsed by the Lanelet2Parser."""
-        return

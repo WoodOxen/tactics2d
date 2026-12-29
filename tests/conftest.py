@@ -16,6 +16,8 @@ from tactics2d.participant.element import Vehicle
 # Set environment variables before test modules import model and rendering code.
 os.environ["MPLBACKEND"] = "Agg"
 os.environ["PYTHON_SKIP_TKINTER"] = "1"
+# Pygame probes audio devices on every initialization, even for headless rendering.
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 # The default test suite is device-independent and must exercise the CPU path
 # even on developer machines or self-hosted runners that expose a GPU.  Tests
 # that explicitly validate CUDA can opt in from a separate process.

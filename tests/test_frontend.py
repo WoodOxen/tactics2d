@@ -26,12 +26,17 @@ import tactics2d.display.sensor as sensor_module
 import tactics2d.map.parser as map_parser
 
 
-def test_frontend_app_health_endpoint():
+@pytest.fixture
+def client():
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
-    client = TestClient(server_module.create_app())
+    with TestClient(server_module.create_app()) as client:
+        yield client
+
+
+def test_frontend_app_health_endpoint(client):
     response = client.get("/health")
 
     assert response.status_code == 200
@@ -44,12 +49,7 @@ def test_frontend_app_health_endpoint():
     assert client.get("/health").json()["last_ack"] == 3
 
 
-def test_frontend_frame_drop_when_browser_is_busy():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
+def test_frontend_frame_drop_when_browser_is_busy(client):
     with client.websocket_connect("/ws") as websocket:
         assert websocket.receive_json()["type"] == "client.count"
 
@@ -72,11 +72,7 @@ def test_frontend_frame_drop_when_browser_is_busy():
     assert health["render_busy"] is False
 
 
-def test_concurrent_streams_ack_by_sequence_and_merge_snapshots():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_concurrent_streams_ack_by_sequence_and_merge_snapshots(client):
     def stream_frame(sensor_id, frame):
         return {
             "frame": frame,
@@ -84,7 +80,6 @@ def test_concurrent_streams_ack_by_sequence_and_merge_snapshots():
             "remove_missing_sensors": False,
         }
 
-    client = TestClient(server_module.create_app())
     with client.websocket_connect("/ws") as websocket:
         assert websocket.receive_json()["type"] == "client.count"
 
@@ -118,12 +113,7 @@ def test_concurrent_streams_ack_by_sequence_and_merge_snapshots():
     assert sensor_ids == {"env-a", "env-b"}
 
 
-def test_frontend_replays_latest_frame_to_new_browser():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
+def test_frontend_replays_latest_frame_to_new_browser(client):
     response = client.post("/api/frame", json={"frame": 15, "sensors": []})
     assert response.json()["delivered"] == 0
 
@@ -135,11 +125,7 @@ def test_frontend_replays_latest_frame_to_new_browser():
     assert cached_frame["frame_id"] == 15
 
 
-def test_frontend_replays_snapshot_to_new_browser():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_frontend_replays_snapshot_to_new_browser(client):
     first_frame = {
         "frame": 1,
         "sensors": [
@@ -184,7 +170,6 @@ def test_frontend_replays_snapshot_to_new_browser():
         ],
     }
 
-    client = TestClient(server_module.create_app())
     client.post("/api/frame", json=first_frame)
     client.post("/api/frame", json=next_frame)
 
@@ -198,17 +183,12 @@ def test_frontend_replays_snapshot_to_new_browser():
     assert sensor["participant_data"]["participants"][0]["position"] == [1, 0]
 
 
-def test_preview_options_endpoint_derives_defaults_from_discovery(monkeypatch, tmp_path):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_preview_options_endpoint_derives_defaults_from_discovery(client, monkeypatch, tmp_path):
     folder = tmp_path / "rounD" / "data"
     folder.mkdir(parents=True)
     (folder / "00_tracks.csv").touch()
     monkeypatch.setenv(preview.DATA_ROOT_ENV, str(tmp_path))
 
-    client = TestClient(server_module.create_app())
     response = client.get("/api/preview/options")
 
     assert response.status_code == 200
@@ -263,13 +243,8 @@ def test_discover_levelx_datasets_supports_flat_layout(monkeypatch, tmp_path):
     assert entry["files"] == [3]
 
 
-def test_record_endpoints_write_jsonl(monkeypatch, tmp_path):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_record_endpoints_write_jsonl(client, monkeypatch, tmp_path):
     monkeypatch.setenv("TACTICS2D_RECORD_DIR", str(tmp_path))
-    client = TestClient(server_module.create_app())
 
     response = client.post("/api/record/start", json={"name": "test-rec"})
     assert response.status_code == 200
@@ -293,29 +268,27 @@ def test_record_endpoints_write_jsonl(monkeypatch, tmp_path):
     assert any(item["name"] == "test-rec" for item in response.json()["recordings"])
 
 
-def test_record_start_twice_returns_conflict(monkeypatch, tmp_path):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_record_start_twice_returns_conflict(client, monkeypatch, tmp_path):
     monkeypatch.setenv("TACTICS2D_RECORD_DIR", str(tmp_path))
-    client = TestClient(server_module.create_app())
 
     assert client.post("/api/record/start", json={"name": "first"}).status_code == 200
     response = client.post("/api/record/start", json={"name": "second"})
     assert response.status_code == 409
     assert response.json()["name"] == "first"
+    assert client.post("/api/record/stop").json()["name"] == "first"
 
 
-def test_record_export_transcodes_to_mp4(tmp_path):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    ffmpeg = server_module._find_ffmpeg()
-    if ffmpeg is None:
+@pytest.fixture
+def ffmpeg():
+    executable = server_module._find_ffmpeg()
+    if executable is None:
         pytest.skip("ffmpeg is not available")
+    return executable
 
+
+@pytest.mark.parametrize("size, expected", [("64x64", (64, 64)), ("62x30", (64, 32))])
+def test_record_export_transcodes_to_aligned_mp4(client, ffmpeg, tmp_path, size, expected):
+    """Some hardware H.264 decoders require dimensions divisible by four."""
     source = tmp_path / "input.mp4"
     subprocess.run(
         [
@@ -326,13 +299,12 @@ def test_record_export_transcodes_to_mp4(tmp_path):
             "-f",
             "lavfi",
             "-i",
-            "testsrc=duration=0.4:size=64x64:rate=10",
+            f"testsrc=duration=0.4:size={size}:rate=10",
             str(source),
         ],
         check=True,
     )
 
-    client = TestClient(server_module.create_app())
     response = client.post(
         "/api/record/export", content=source.read_bytes(), headers={"Content-Type": "video/mp4"}
     )
@@ -340,6 +312,15 @@ def test_record_export_transcodes_to_mp4(tmp_path):
     assert response.status_code == 200
     assert response.headers["content-type"] == "video/mp4"
     assert response.content[4:8] == b"ftyp"
+
+    output = tmp_path / "output.mp4"
+    output.write_bytes(response.content)
+    probe = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", str(output)], capture_output=True, text=True
+    )
+    match = re.search(r" (\d{2,5})x(\d{2,5})[ ,]", probe.stderr)
+    assert match is not None, probe.stderr
+    assert tuple(map(int, match.groups())) == expected
 
 
 def test_publish_frame_serializes_numpy_payload(tmp_path):
@@ -368,59 +349,8 @@ def test_publish_frame_serializes_numpy_payload(tmp_path):
     assert sensor["participant_data"]["participants"][0]["position"] == [1.0, 2.0]
 
 
-def test_record_export_pads_to_aligned_dimensions(tmp_path):
-    """Widths that are not a multiple of 4 crash buggy hardware H.264 decoders."""
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    ffmpeg = server_module._find_ffmpeg()
-    if ffmpeg is None:
-        pytest.skip("ffmpeg is not available")
-
-    source = tmp_path / "input.mp4"
-    subprocess.run(
-        [
-            ffmpeg,
-            "-y",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc=duration=0.4:size=62x30:rate=10",
-            str(source),
-        ],
-        check=True,
-    )
-
-    client = TestClient(server_module.create_app())
-    response = client.post(
-        "/api/record/export", content=source.read_bytes(), headers={"Content-Type": "video/mp4"}
-    )
-    assert response.status_code == 200
-
-    output = tmp_path / "output.mp4"
-    output.write_bytes(response.content)
-    probe = subprocess.run(
-        [ffmpeg, "-hide_banner", "-i", str(output)], capture_output=True, text=True
-    )
-    match = re.search(r" (\d{2,5})x(\d{2,5})[ ,]", probe.stderr)
-    assert match is not None, probe.stderr
-    width, height = int(match.group(1)), int(match.group(2))
-    assert width % 4 == 0 and height % 4 == 0
-    assert (width, height) == (64, 32)
-
-
-def test_record_export_rejects_invalid_video():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    if server_module._find_ffmpeg() is None:
-        pytest.skip("ffmpeg is not available")
-
-    client = TestClient(server_module.create_app())
+@pytest.mark.usefixtures("ffmpeg")
+def test_record_export_rejects_invalid_video(client):
     response = client.post(
         "/api/record/export", content=b"not a video", headers={"Content-Type": "video/mp4"}
     )
@@ -428,13 +358,8 @@ def test_record_export_rejects_invalid_video():
     assert response.status_code == 400
 
 
-def test_replay_endpoint_requires_name(monkeypatch, tmp_path):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_replay_endpoint_requires_name(client, monkeypatch, tmp_path):
     monkeypatch.setenv("TACTICS2D_RECORD_DIR", str(tmp_path))
-    client = TestClient(server_module.create_app())
 
     response = client.post("/api/preview/replay", json={})
     assert response.status_code == 400
@@ -645,12 +570,7 @@ def test_discover_maps_includes_scanned_osm_files(monkeypatch, tmp_path):
     assert entry["name"] == "custom/my_map.osm"
 
 
-def test_preview_map_endpoint_publishes_frame():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
+def test_preview_map_endpoint_publishes_frame(client):
     response = client.post(
         "/api/preview/map", json={"osm_path": "tests/cases/OsmSamples/cross.osm", "lanelet2": True}
     )
@@ -660,13 +580,7 @@ def test_preview_map_endpoint_publishes_frame():
     assert client.get("/health").json()["last_frame_id"] == 0
 
 
-def test_preview_pause_and_resume_endpoints():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
-
+def test_preview_pause_and_resume_endpoints(client):
     response = client.post("/api/preview/pause", json={})
     assert response.status_code == 200
     assert response.json()["status"] == "paused"
@@ -678,12 +592,7 @@ def test_preview_pause_and_resume_endpoints():
     assert response.json()["paused"] is False
 
 
-def test_live_preview_endpoint_sets_live_status():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
+def test_live_preview_endpoint_sets_live_status(client):
     response = client.post("/api/preview/live", json={})
 
     assert response.status_code == 200
@@ -692,11 +601,7 @@ def test_live_preview_endpoint_sets_live_status():
     assert client.get("/api/preview/status").json()["source"] == "live"
 
 
-def test_live_preview_endpoint_preserves_existing_live_snapshot():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_live_preview_endpoint_preserves_existing_live_snapshot(client):
     frame = {
         "frame": 7,
         "sensors": [
@@ -723,7 +628,6 @@ def test_live_preview_endpoint_preserves_existing_live_snapshot():
         ],
     }
 
-    client = TestClient(server_module.create_app())
     client.post("/api/frame", json=frame)
     response = client.post("/api/preview/live", json={})
 
@@ -738,12 +642,7 @@ def test_live_preview_endpoint_preserves_existing_live_snapshot():
     assert sensor["map_data"]["road_elements"][0]["id"] == 10
 
 
-def test_frame_endpoint_marks_programmatic_stream_as_live():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
+def test_frame_endpoint_marks_programmatic_stream_as_live(client):
     response = client.post("/api/frame", json={"frame": 42, "sensors": [{"id": "camera"}]})
 
     assert response.status_code == 200
@@ -754,12 +653,7 @@ def test_frame_endpoint_marks_programmatic_stream_as_live():
     assert status["sensor_count"] == 1
 
 
-def test_paused_live_preview_drops_programmatic_frames():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
+def test_paused_live_preview_drops_programmatic_frames(client):
     client.post("/api/preview/live", json={})
     client.post("/api/preview/pause", json={})
     response = client.post("/api/frame", json={"frame": 43, "sensors": [{"id": "camera"}]})
@@ -2282,16 +2176,11 @@ def test_server_helper_parsers_and_map_config_errors(monkeypatch):
         server_module._map_config_from_name("missing")
 
 
-def test_server_preview_control_endpoints(monkeypatch):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_server_preview_control_endpoints(client, monkeypatch):
     async def fake_run_dataset_preview(manager, status, payload, pause_event):
         status.update({"status": "complete", "source": "dataset", "payload_file": payload["file"]})
 
     monkeypatch.setattr(server_module, "_run_dataset_preview", fake_run_dataset_preview)
-    client = TestClient(server_module.create_app())
 
     assert client.get("/").status_code == 200
     assert client.post("/api/layout", json={"layout": "focus"}).json()["layout"] == "focus"

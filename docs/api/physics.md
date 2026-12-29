@@ -9,9 +9,6 @@ Advance a [participant's state](participant.md#tactics2d.participant.trajectory.
 The default `verify_states()` checks each consecutive pair of observations using their
 actual timestamp difference in milliseconds. This covers missing frames and uneven grid spacing.
 
-Use `PhysicsModelBase` for the general motion and trajectory checks. `PointMass` derives
-directly from it. `SingleTrackModelBase` shares steering, speed and acceleration limits,
-integration timing and reachability checks across the kinematic, dynamic and drift models.
 The kinematic model also limits heading changes when tire grip is specified.
 
 ## Step inputs and results

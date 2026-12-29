@@ -16,27 +16,21 @@ LimSim also checks the target lane and the marking at the crossing before a lane
 
 ## Predict or roll out a scenario
 
+<!-- --8<-- [start:scenario] -->
 ```python
 predictions = model.predict_scenario(scene, frame=2000)
 result = model.rollout_scenario(scene, start_frame=2000)
 ```
+<!-- --8<-- [end:scenario] -->
 
-Use absolute milliseconds. Prediction requires a grid point. Explicit `agent_ids` override
-the sample targets, with the model's selection as fallback. Rollout uses the annotated
-ego or a supplied `ego_id`. Choose `controlled_ids` separately. The model still determines
-warmup, step length and horizon. See [scenario export](../tutorial/scenario_export.md).
-
-For multi-frame prediction, `predict_batch` reads `agent_ids` once and uses the same IDs
-for every frame, including when you pass a generator.
-
-When constructing a rollout result, pass replay metadata such as `start_frame`
-and `completed_steps` by keyword. LimSim's `trajectory` and `plans` still follow
-`metrics` as positional arguments. The same convention applies when running
-LimSim from a Python 3.9 source checkout with compatible dependencies.
+Use absolute milliseconds on the [scenario grid](../tutorial/scenario_export.md).
+Prediction defaults to the sample targets. Rollout uses the annotated ego or `ego_id`.
+Choose `controlled_ids` independently of the prediction targets.
 
 ::: tactics2d.behavior
     options: {toc_label: Behavior API}
 
+<!-- --8<-- [start:members] -->
 ::: tactics2d.behavior.limsim.config.LimSimConfig
     options: {heading_level: 3, show_root_full_path: false}
 
@@ -60,3 +54,4 @@ LimSim from a Python 3.9 source checkout with compatible dependencies.
 
 ::: tactics2d.behavior.smart.model.SmartBehaviorModel
     options: {heading_level: 3, show_root_full_path: false}
+<!-- --8<-- [end:members] -->

@@ -16,44 +16,12 @@ LimSim 换道前还会检查目标车道和换道位置的标线。
 
 ## 场景预测与闭环仿真
 
-```python
-predictions = model.predict_scenario(scene, frame=2000)
-result = model.rollout_scenario(scene, start_frame=2000)
-```
+--8<-- "docs/api/behavior.md:scenario"
 
-时间使用绝对毫秒。预测时刻必须位于场景网格，优先使用显式 `agent_ids`，其次使用场景目标，两者均未指定时由模型选择。
-闭环仿真默认使用已标注的主车，可通过 `ego_id` 覆盖。受控参与者由 `controlled_ids` 单独指定，预热、步长和时域沿用模型设置。
-样本构建见[场景导出教程](../tutorial/scenario_export.zh.md)。
-
-批量预测时，`predict_batch` 仅读取一次 `agent_ids`。即使传入生成器，每帧也会使用同一组 ID。
-
-构造回放结果时，`start_frame`、`completed_steps` 等回放信息须用关键字传入。
-LimSim 的 `trajectory` 和 `plans` 仍可作为位置参数依次放在 `metrics` 后面。
-在已安装兼容依赖的 Python 3.9 环境中从源码运行 LimSim 时，调用方式相同。
+时间使用[场景网格](../tutorial/scenario_export.zh.md)上的绝对毫秒。
+预测默认使用样本目标。闭环仿真使用标注的主车或指定的 `ego_id`，受控参与者由 `controlled_ids` 单独指定。
 
 ::: tactics2d.behavior
     options: {toc_label: 行为模型 API}
 
-::: tactics2d.behavior.limsim.config.LimSimConfig
-    options: {heading_level: 3, show_root_full_path: false}
-
-::: tactics2d.behavior.limsim.model.LimSimBehaviorModel
-    options: {heading_level: 3, show_root_full_path: false}
-
-::: tactics2d.behavior.bits.config.BitsConfig
-    options: {heading_level: 3, show_root_full_path: false}
-
-::: tactics2d.behavior.bits.model.BitsBehaviorModel
-    options: {heading_level: 3, show_root_full_path: false}
-
-::: tactics2d.behavior.intersim.config.InterSimConfig
-    options: {heading_level: 3, show_root_full_path: false}
-
-::: tactics2d.behavior.intersim.model.InterSimBehaviorModel
-    options: {heading_level: 3, show_root_full_path: false}
-
-::: tactics2d.behavior.smart.config.SmartConfig
-    options: {heading_level: 3, show_root_full_path: false}
-
-::: tactics2d.behavior.smart.model.SmartBehaviorModel
-    options: {heading_level: 3, show_root_full_path: false}
+--8<-- "docs/api/behavior.md:members"

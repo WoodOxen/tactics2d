@@ -8,10 +8,13 @@ import json
 from pathlib import Path
 
 import pytest
-from shapely.geometry import GeometryCollection, LineString, Point, box
+from shapely import make_valid
+from shapely.geometry import GeometryCollection, LineString, Point, Polygon, box
 
-from tactics2d.map.element import Junction, Lane, Map, Regulatory
+from tactics2d.map import repair_lanelet_map
+from tactics2d.map.element import Area, Junction, Lane, Map, Regulatory, RoadLine
 from tactics2d.map.element.lane import link_lanes
+from tactics2d.map.extraction import validate_map
 from tactics2d.map.extraction.topology import Movements
 from tactics2d.map.parser import NetXMLParser, XODRParser
 from tactics2d.map.query import SemanticMapQuery
@@ -93,6 +96,119 @@ def test_centerline_only_roundtrip(tmp_path, roi):
     local = roundtrip(source, roi, tmp_path)
     assert local.match_lane(1, 0, 0) == "line"
     assert local.boundary == pytest.approx((0, 50, 0, 0))
+
+
+def _lanelet_map(left, right):
+    road = Map()
+    lane = Lane(
+        33,
+        LineString(left),
+        LineString(right),
+        line_ids={"left": [11], "right": [12]},
+        regulatory_ids=set(),
+        subtype="road",
+    )
+    road.add_roadline(RoadLine(11, lane.left_side))
+    road.add_roadline(RoadLine(12, lane.right_side))
+    road.add_lane(lane)
+    return road
+
+
+def test_lanelet_backtrack_preserves_marks_and_extent():
+    road = _lanelet_map([(0, 2), (-5, 2), (0, 2), (9, 2)], [(0, 0), (9, 0)])
+    road.set_boundary((-100, 100, -200, 200))
+    assert 33 in road.query_point((-5, 2))
+    fixed, (change,) = repair_lanelet_map(road)
+    assert not Polygon(road.lanes[33].geometry).is_valid
+    assert fixed.roadlines[11].geometry == road.roadlines[11].geometry
+    assert fixed.boundary == road.boundary
+    assert 33 not in fixed.query_point((-5, 2))
+    assert 33 in road.query_point((-5, 2))
+    assert change["area_ids"] == [] and change["surface_area_m2"] == 18
+    assert Polygon(fixed.lanes[33].geometry).equals(box(0, 0, 9, 2))
+    assert repair_lanelet_map(fixed)[1] == []
+
+
+def test_lanelet_split_preserves_topology_and_both_surfaces(tmp_path):
+    road = _lanelet_map([(0, 2), (4, 2), (9, 2)], [(-6, -3), (-5, 0), (9, 0)])
+    road.add_lane(Lane(34, LineString([(9, 2), (11, 2)]), LineString([(9, 0), (11, 0)])))
+    lane = road.lanes[33]
+    link_lanes(lane, road.lanes[34])
+    fixed, (change,) = repair_lanelet_map(road)
+    json.dumps(change, allow_nan=False)
+    ring = change["original_ring"]
+    n = change["left_count"]
+    assert ring[:n] == list(lane.left_side.coords)
+    assert ring[n : n + change["right_count"]][::-1] == list(lane.right_side.coords)
+
+    path = tmp_path / "repaired.tactics"
+    Scenario("repaired", {}, fixed, (0, 40), fps=25).save(path)
+    loaded = Scenario.load(path).map_
+    assert validate_map(loaded) == []
+    assert loaded.lanes.keys() == road.lanes.keys()
+    assert loaded.lanes[33].successors == {34}
+    assert loaded.lanes[34].predecessors == {33}
+    assert loaded.lanes[33].line_ids == lane.line_ids
+    assert loaded.lanes[33].right_side.coords[0] == pytest.approx((-2.4, 0))
+    (key,) = change["area_ids"]
+    assert key == "lanelet:lane:33:part:0"
+    extra = loaded.areas[key]
+    assert extra.custom_tags["source_lane_id"] == 33 and extra.subtype == lane.subtype
+    assert extra.geometry.area == pytest.approx(3.9)
+    full = Polygon(loaded.lanes[33].geometry).union(extra.geometry)
+    assert full.equals(make_valid(Polygon(lane.geometry)))
+    assert not road.areas
+
+    road.add_area(Area(key, box(0, 0, 1, 1)))
+    with pytest.raises(ValueError, match="Duplicate derived map ID"):
+        repair_lanelet_map(road)
+
+
+def test_crossing_lanelet_sides_are_ambiguous():
+    road = _lanelet_map([(0, 0), (4, 3)], [(0, 3), (4, 0)])
+    with pytest.raises(ValueError, match="Ambiguous"):
+        repair_lanelet_map(road)
+
+
+def test_lanelet_unreferenced_right_of_way_preserves_dangling_roles():
+    road = _lanelet_map([(0, 2), (9, 2)], [(0, 0), (9, 0)])
+    rule = Regulatory(
+        88,
+        ways={11: "ref_line"},
+        relations={91: "yield", 92: "right_of_way"},
+        subtype="right_of_way",
+        custom_tags={"region": "de"},
+    )
+    road.add_regulatory(rule)
+    fixed, changes = repair_lanelet_map(road)
+    assert not changes and validate_map(fixed) == []
+    restored = fixed.regulations[88]
+    assert restored.ways == rule.ways and not restored.relations
+    assert restored.custom_tags == {"region": "de", "unresolved_relations": rule.relations}
+    assert rule.custom_tags == {"region": "de"} and len(rule.relations) == 2
+    road.lanes[33].regulatory_ids.add(88)
+    with pytest.raises(ValueError, match="Rule 88"):
+        repair_lanelet_map(road)
+    road.lanes[33].regulatory_ids.clear()
+    rule.relations[33] = "yield"
+    with pytest.raises(ValueError, match="Rule 88"):
+        repair_lanelet_map(road)
+
+
+@pytest.mark.parametrize("yield_id, priority_id", [(33, 11), (11, 33)])
+def test_lanelet_right_of_way_rejects_roadline_as_lane(yield_id, priority_id):
+    road = _lanelet_map([(0, 2), (9, 2)], [(0, 0), (9, 0)])
+    rule = Regulatory(
+        88,
+        ways={12: "ref_line"},
+        relations={yield_id: "yield", priority_id: "right_of_way"},
+        subtype="right_of_way",
+    )
+    road.add_regulatory(rule)
+    with pytest.raises(ValueError, match="Rule 88.*11"):
+        validate_map(road)
+    with pytest.raises(ValueError, match="Rule 88.*11"):
+        repair_lanelet_map(road)
 
 
 def test_reverse_native_contact_and_repeated_section_numbers():

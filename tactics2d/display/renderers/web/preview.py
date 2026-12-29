@@ -37,11 +37,7 @@ _TRACKS_FILE_PATTERN = re.compile(r"^(\d+)_tracks\.csv$")
 _MAX_DISCOVERED_MAPS = 200
 
 _MAP_CONFIG_NAMES = (
-    "HIGHD_MAP_CONFIG",
-    "IND_MAP_CONFIG",
-    "ROUND_MAP_CONFIG",
-    "EXID_MAP_CONFIG",
-    "UNID_MAP_CONFIG",
+    "LEVELX_MAP_CONFIG",
     "NUPLAN_MAP_CONFIG",
     "INTERACTION_MAP_CONFIG",
     "DLP_MAP_CONFIG",
@@ -1604,10 +1600,20 @@ def load_levelx_preview_scene(
     dataset_name = canonical_levelx_dataset(dataset)
     file_id = extract_levelx_file_id(file)
     folder = folder.expanduser().resolve()
-    config_name, configs = resolve_levelx_map_config(dataset_name, file_id, map_config, osm_path)
+    dataset_parser = LevelXParser(dataset_name)
+    if (
+        map_config is None
+        and osm_path is None
+        and (folder / f"{file_id:02d}_recordingMeta.csv").is_file()
+    ):
+        meta = dataset_parser.parse_recording(file_id, folder)
+        config_name, configs = f"{dataset_name}_{meta['location']}", meta["map_config"]
+    else:
+        config_name, configs = resolve_levelx_map_config(
+            dataset_name, file_id, map_config, osm_path
+        )
     osm_path = resolve_levelx_osm_path(dataset_name, folder, configs, osm_path)
 
-    dataset_parser = LevelXParser(dataset_name)
     full_time_range = dataset_parser.get_time_range(file_id, str(folder))
     start = full_time_range[0] if start_time_ms is None else max(start_time_ms, full_time_range[0])
     end = min(full_time_range[1], start + (max(1, frames) - 1) * LEVELX_FRAME_STEP_MS)
