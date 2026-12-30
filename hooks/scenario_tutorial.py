@@ -10,7 +10,7 @@ from textwrap import dedent
 
 TUTORIAL = Path(__file__).resolve().parents[1] / "docs/tutorial"
 EXPORT_SCRIPT = TUTORIAL / "scenario_export.py"
-REPLAY_SCRIPT = TUTORIAL / "scenario_examples.py"
+REPLAY_SCRIPT = TUTORIAL / "scenario_replay.py"
 EXAMPLES = {
     "build-a-window": "quickstart",
     "parse-a-recording": "parse_av2",
