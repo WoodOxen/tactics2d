@@ -7,17 +7,19 @@ participants, trajectories, annotations and an optional map. Reading a file need
 
 ## Build and read one window
 
-Use the participant dictionary and inclusive time range from the [parser](dataset_parser.md)
-as `people, times`. Pass `None` for a missing map. This Argoverse 2 example uses ego ID `"AV"`.
+Pass `people, times` from the [parser](dataset_parser.md) to [ScenarioBuilder](#tactics2d.scenario.ScenarioBuilder).
+Use `None` for a missing map. For a map without traffic, construct a [Scenario](#tactics2d.scenario.Scenario) directly.
 
+<!-- --8<-- [start:window] -->
 ```python
 from tactics2d.scenario import Scenario, ScenarioBuilder, validate_manifests
 
-builder = ScenarioBuilder(people, map_, times, recording_id="av2/recording-01")
-scene = builder.build(start_time_ms=times[0], duration_s=4, fps=10, ego_id="AV")
+builder = ScenarioBuilder(people, map_, times)
+scene = builder.build(start_time_ms=times[0], duration_s=4, fps=10)
 scene.save("example.tactics")
 sample = Scenario.load("example.tactics")
 ```
+<!-- --8<-- [end:window] -->
 
 The [export tutorial](../tutorial/scenario_export.md) covers batches, `export_config`,
 annotations and replay.
@@ -67,12 +69,14 @@ interpolated states, divided by `fps`.
 Pass the filter to `ScenarioBuilder` for independent window copies. To filter an
 already sampled window directly, call `ParticipantFilter.select` on its participants.
 
+<!-- --8<-- [start:select] -->
 ```python
 from tactics2d.scenario import ParticipantFilter
 
 policy = ParticipantFilter(types=("vehicle",))
 selected = policy.select(scene.participants, region=None, required=set(), fps=scene.fps)
 ```
+<!-- --8<-- [end:select] -->
 
 Use a polygon or multipolygon for `region`, or `None` to skip spatial filtering.
 Pass mandatory IDs as a set (`set()` for none) and the window's positive sampling
@@ -80,10 +84,10 @@ rate in Hz. The new dictionary and `custom_filter` share the input participants.
 Treat these objects as read-only.
 Positions use metres and headings use radians. Keep callbacks thread-safe during export.
 
-`MapFilter` follows the [map extraction rules](map.md). The default `select` keeps whole
+[MapFilter](map.md#tactics2d.map.extraction.MapFilter) follows the [map extraction rules](map.md). The default `select` keeps whole
 features. Use `clip` for simple contiguous cuts. Windows share the source index and restrict
 signal states to the window and recording bounds. Removed lane relations appear in
-`external_links`. Call `validate()` for gaps, map bounds and topology diagnostics.
+`external_links`. Call [`validate()`](#tactics2d.scenario.Scenario.validate) for gaps, map bounds and topology diagnostics.
 
 ## File formats
 

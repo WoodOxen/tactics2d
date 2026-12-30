@@ -2,7 +2,8 @@
 
 # 地图与车道 {#maps-and-lanes}
 
-导入 [OSM](#tactics2d.map.parser.OSMParser){#_2}、[SUMO](#tactics2d.map.parser.NetXMLParser){#sumo} 或 [OpenDRIVE](#tactics2d.map.parser.XODRParser){#opendrive} 地图，或生成路网。
+调用 [OSM](#tactics2d.map.parser.OSMParser){#_2}、[SUMO](#tactics2d.map.parser.NetXMLParser){#sumo} 或 [OpenDRIVE](#tactics2d.map.parser.XODRParser){#opendrive} 解析器的 `parse()` 方法读取地图。
+自行构建路网时，从 [tactics2d.map.generator](#tactics2d.map.generator) 导入道路生成器。
 利用[车道中心线](#tactics2d.map.element.Lane.centerline){#_1}和连接关系[规划路线](routing.zh.md)。
 
 `Map.match_lane()` 先应用候选限制和路线偏好，最终得分完全相同时选择最先加入地图的车道。
@@ -15,7 +16,7 @@
 `Lane.get_width()` 返回[两侧边界配对距离](geometry.zh.md)的平均值（米）。任一侧缺失或长度为零时，返回调用方给定的默认值。
 OpenDRIVE 导出时，每条道路在参考线右侧放置一条车道，因此 `XodrWriter.reference_line_points(lane)`
 沿左边界采样。宽度多项式使用 20 对采样点拟合，缺少右边界时采用 3.5 米的固定宽度。
-`XodrWriter.build()` 要求提供左边界，仅有中心线无法确定导出所需的参考线。
+[`XodrWriter.build()`](#tactics2d.map.writer.XodrWriter.build) 要求提供左边界，仅有中心线无法确定导出所需的参考线。
 已提供的每一侧边界长度都必须有限且至少为 1 微米，否则抛出包含车道 ID 的 `ValueError`。
 
 用 [`DraftMap.copy()`](#tactics2d.map.DraftMap.copy) 创建可独立编辑的路网副本。副本保留元素 ID、命名接口及其别名，首次空间查询时再建立索引。
@@ -26,18 +27,17 @@ OpenDRIVE 导出时，每条道路在参考线右侧放置一条车道，因此 
 若尖端两侧边界重叠且常规拟合均失败，生成器保留直行车道的朝向，只在紧邻尖端的采样点恢复渐变车道的宽度。
 修复后的边界仍须通过原有横断面检查。
 
+## Lanelet2 修复 {#lanelet2-repairs}
+
+车道轮廓自交时，先检查 [repair_lanelet_map](#tactics2d.map.repair_lanelet_map) 返回的修复记录，再导出地图。
+拆出的区域保留 `source_lane_id`。
+
 ## 提取局部地图
 
-```python
-from shapely.geometry import box
-from tactics2d.map.extraction import validate_map
-
-local, external = map_.extract(region=box(0, -5, 80, 5), mode="select", topology_depth=1)
-warnings = validate_map(local)
-```
+--8<-- "docs/api/map.md:extract"
 
 两个返回值分别是独立的地图副本和被移除的车道关系。坐标沿用原图，单位为米。
-默认的 `select` 保留完整要素，支持仅有中心线的车道。移除端点后，连接车道仍沿用源图推断出的通行权限。
+默认的 [`select`](#tactics2d.map.element.Map.extract) 保留完整要素，支持仅有中心线的车道。移除端点后，连接车道仍沿用源图推断出的通行权限。
 OSM 转向限制需要保留全部成员。SUMO 转向必须沿后继关系从入口经过指定途经车道和后续内部车道到达出口。
 
 使用 `mode="clip"` 时，拓扑扩展深度必须为零，裁剪结果需连续。切开车道需要成对的左右边界，只有中心线时请使用 `select`。
@@ -48,9 +48,9 @@ OSM 转向限制需要保留全部成员。SUMO 转向必须沿后继关系从�
 若保留的 Lanelet2 规则依赖裁剪范围外的标线，请用 `select` 保留完整规则。
 仅裁到一条标线时，不会引入其他道路上缺少必要成员的规则。
 
-反复查询同一份未修改的地图时，先创建 `index = MapIndex(map_)`，再向 `MapFilter.extract` 传入 `index=index`。
-编辑地图后需重新创建该索引。对于没有轮廓的车道，`Map` 自身的空间查询会跟随 `Lane.set_centerline()` 更新。
-两者均可从 `tactics2d.map.extraction` 导入。可用毫秒半开区间 `time_range=(start, stop)` 筛选信号历史。
+反复查询同一份未修改的地图时，先创建 `index = MapIndex(map_)`，再向 [`MapFilter.extract`](#tactics2d.map.extraction.MapFilter.extract) 传入 `index=index`。
+`MapIndex` 和 `MapFilter` 均可从 `tactics2d.map.extraction` 导入。编辑地图后需重新创建该索引。对于没有轮廓的车道，`Map` 自身的空间查询会跟随 `Lane.set_centerline()` 更新。
+可用毫秒半开区间 `time_range=(start, stop)` 筛选信号历史。
 OpenDRIVE 中未能解析的车道对可通过 `Junction.custom_tags["unresolved_lane_links"]` 追溯。
 
 ::: tactics2d.map.extraction
@@ -68,6 +68,9 @@ OpenDRIVE 中未能解析的车道对可通过 `Junction.custom_tags["unresolved
 ::: tactics2d.map.parser
     options: {toc_label: 地图解析}
 
+::: tactics2d.map.writer.XodrWriter
+    options: {show_root_full_path: false, members: [build, reference_line_points]}
+
 ::: tactics2d.map.converter
     options: {toc_label: 格式转换}
 
@@ -80,23 +83,10 @@ OpenDRIVE 中未能解析的车道对可通过 `Junction.custom_tags["unresolved
 `road_station(line, width, distance, cache)` 的 `width` 表示道路**半宽**。
 函数依次返回截面以内的道路面、从右向左的横截线和截面以外的保留道路面。同一次布局搜索可共用一个可写缓存。
 
-::: tactics2d.map.generator.road_surface
-    options: {heading_level: 3, show_root_full_path: false, members: [sample_interface_frame, road_cross_section, road_station, plan_region_surface, bridge_region_turns]}
-
-::: tactics2d.map.generator.road_segment.interface
-    options: {heading_level: 3, show_root_full_path: false, members: [fit_road_approach, iter_approach_segments, build_region_interfaces]}
-
-::: tactics2d.map.generator.road_segment.lane_geometry
-    options: {heading_level: 3, show_root_full_path: false, members: [pin_lane_centerline, pinned_lane_boundaries, lane_polygons]}
-
 匝道和环岛连接线使用 `build_lane_with_markings`，按左标线、右标线、车道的顺序分配 ID。
 各生成器分别决定标线样式和连接几何。环道弧段仍先分配外边界 ID。
 
-::: tactics2d.map.generator.road_segment.elements
-    options: {heading_level: 3, show_root_full_path: false, members: [build_lane_with_markings]}
-
-::: tactics2d.map.generator.road_segment.boundary
-    options: {heading_level: 3, show_root_full_path: false, members: [build_road_boundaries, build_road_boundaries_with_controls]}
+--8<-- "docs/api/map.md:members"
 
 ### 选择路口布局 {#choosing-an-intersection-layout}
 
@@ -115,9 +105,6 @@ OpenDRIVE 中未能解析的车道对可通过 `Junction.custom_tags["unresolved
 
 ::: tactics2d.map.generator.road_segment.intersection.movement
     options: {heading_level: 3, show_root_full_path: false, members: [pair_movement_lanes]}
-
-`connector` 负责候选曲线的尝试顺序和停止条件，`connector_validation` 检查车道边界、曲率和铺装覆盖。
-原有的 `ConnectorSurface` 和车道面检查函数仍可从 `connector` 导入。
 
 `iter_connector_templates` 依次尝试圆弧倒角和 Bezier 曲线，逐个返回车道面有效的 `ConnectorSurface`。
 选用前仍需检查曲率超限量 `curvature_excess` 和铺装覆盖。两种模板都不可用时，迭代结果为空。
@@ -151,6 +138,3 @@ OpenDRIVE 中未能解析的车道对可通过 `Junction.custom_tags["unresolved
 
 ::: tactics2d.map.generator.road_segment.intersection.surface
     options: {heading_level: 3, show_root_full_path: false, members: [movement_pavement, plan_region_movements, guided_movement_geometries, build_movement_lane, assemble_lane_paths, build_region_movement_geometries, build_intersection_in_region, IntersectionMovementError]}
-
-::: tactics2d.map.generator.road_segment.elements
-    options: {heading_level: 3, show_root_full_path: false, members: [build_lane_with_virtual_boundaries, build_parallel_lanes]}

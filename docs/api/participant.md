@@ -15,15 +15,17 @@ from their templates. For a dataset track, measured dimensions in metres take
 precedence over dataset defaults, followed by the participant template.
 The bicycle footprint uses length and width. The pedestrian radius is half the width.
 
-With verification enabled and a physics model available, `Vehicle.add_state`
-accepts the initial state, then checks each transition. A rejected transition
-raises `RuntimeError` and leaves the trajectory and current pose unchanged.
+With `verify=True`, construction raises `ValueError` if a physics model is neither
+supplied nor available from the participant's parameters. Both `add_state()` and
+`bind_trajectory()` raise `RuntimeError` on an infeasible transition and preserve the original trajectory.
 
 ## Sample one trajectory
 
+<!-- --8<-- [start:resample] -->
 ```python
 track = trajectory.resample(time_range=(0, 4000), fps=10, max_gap_ms=100)
 ```
+<!-- --8<-- [end:resample] -->
 
 The independent result contains only supported observations on the grid returned by
 `frame_grid(0, 4000, 10)`, in absolute milliseconds. The stop is exclusive. Interpolation

@@ -9,11 +9,12 @@ from .point_mass import PointMass
 from .single_track_drift import DriftStep, SingleTrackDrift
 from .single_track_dynamics import SingleTrackDynamics
 from .single_track_kinematics import SingleTrackKinematics
-from .single_track_model_base import SingleTrackModelBase, SingleTrackStep
+from .single_track_model_base import SingleTrackModelBase, SingleTrackStep, VehicleControl
 
 __all__ = [
     "PhysicsModelBase",
     "PointMass",
+    "VehicleControl",
     "SingleTrackModelBase",
     "SingleTrackStep",
     "DriftStep",

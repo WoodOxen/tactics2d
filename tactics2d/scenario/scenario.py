@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from math import isfinite
 
@@ -63,6 +64,8 @@ class Scenario:
     timestamp is frames[-1].
     IDs retain their integer or string types. fps is the output grid rate in Hz.
     Actors may be absent on some frames. Positions are map metres and headings radians.
+    For a map-only sample, pass an empty participant dictionary and a map with
+    at least one registered element. The same frame grid and map checks apply.
     """
 
     id_: str
@@ -125,7 +128,9 @@ class Scenario:
 
     def validate(self):
         """Return nonfatal diagnostics. Raise ValueError for invalid IDs, frames or geometry."""
-        if not self.participants:
+        if not isinstance(self.participants, Mapping):
+            raise ValueError("Expected a participant dictionary")
+        if not self.participants and (self.map_ is None or not self.map_.ids):
             raise ValueError("Empty scenario")
         if self.ego_id is not None:
             checked_ids([self.ego_id], self.participants)

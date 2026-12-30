@@ -23,6 +23,7 @@ from tactics2d.physics import (
     SingleTrackKinematics,
     SingleTrackModelBase,
     SingleTrackStep,
+    VehicleControl,
 )
 
 pytestmark = pytest.mark.physics
@@ -41,17 +42,16 @@ PEDESTRIAN_ACTION_LIST = [
     ((1, 1), 500), ((2, 2), 500), ((-2, -2), 2000), ((-1, 2), 500), ((2, -1), 500)
 ]
 
-# Vehicle actions for kinematic/dynamic/drift model testing
-# Format: ((acceleration, steering), duration_ms)
-# Acceleration in m/s², steering in radians, duration in milliseconds
+# The kinematic, dynamic and drift models share the same manoeuvres.
+# Each entry pairs VehicleControl(steering in radians, acceleration in m/s²) with duration in ms.
 VEHICLE_ACTION_LIST = [
-    ((0, 0), 1000),
-    ((1, 0), 1000), ((-1, 0), 1000),
-    ((4, 0), 1000), ((-4, 0), 1000),
-    ((15, 0), 2000), ((-15, 0), 500),
-    ((1, 0), 1000),
-    ((0.1, 0.3), 5000), ((0.1, -0.3), 5000),
-    ((0.1, 0.6), 5000), ((0.1, -0.6), 5000),
+    (VehicleControl(0, 0), 1000),
+    (VehicleControl(0, 1), 1000), (VehicleControl(0, -1), 1000),
+    (VehicleControl(0, 4), 1000), (VehicleControl(0, -4), 1000),
+    (VehicleControl(0, 15), 2000), (VehicleControl(0, -15), 500),
+    (VehicleControl(0, 1), 1000),
+    (VehicleControl(0.3, 0.1), 5000), (VehicleControl(-0.3, 0.1), 5000),
+    (VehicleControl(0.6, 0.1), 5000), (VehicleControl(-0.6, 0.1), 5000),
 ]
 # fmt: on
 
@@ -103,7 +103,7 @@ def test_step_size_insensitivity():
                 if isinstance(model, PointMass):
                     state = model.step(state, action, 100)
                 else:
-                    state, _, _ = model.step(state, action[0], action[1], 100)
+                    state = model.step(state, action, interval=100).next_state
                 trajectory.append((state.x, state.y))
         return state, trajectory
 
@@ -147,14 +147,14 @@ def test_interval_invariance():
     lf = vehicle.length / 2 - vehicle.front_overhang
     lr = vehicle.length / 2 - vehicle.rear_overhang
     total_ms = 600
-    accel, delta = 2.0, 0.4
+    control = VehicleControl(steering=0.4, acceleration=2.0)
 
     def simulate(interval):
         model = SingleTrackKinematics(lf=lf, lr=lr, interval=interval, delta_t=5)
         state = State(frame=0, x=0, y=0, heading=0, speed=5.0)
         t = 0
         while t < total_ms:
-            state, _, _ = model.step(state, accel, delta, interval)
+            state = model.step(state, control, interval=interval).next_state
             t += interval
         return state
 
@@ -190,10 +190,11 @@ def test_drift_converges_at_fine_step():
         )
         state = State(frame=0, x=0, y=0, heading=0, speed=10.0, vx=10.0, vy=0)
         omega_wf = omega_wr = 10.0 / model.radius
-        t = 0
-        while t < 5000:
-            state, omega_wf, omega_wr, _, _ = model.step(state, omega_wf, omega_wr, 1.0, 0.2, 100)
-            t += 100
+        control = VehicleControl(steering=0.2, acceleration=1.0)
+        for _ in range(50):
+            result = model.step(state, control, omega_wf=omega_wf, omega_wr=omega_wr)
+            state = result.next_state
+            omega_wf, omega_wr = result.next_omega_wf, result.next_omega_wr
         return state
 
     ref = simulate(1)
@@ -235,25 +236,20 @@ def test_single_track_smoke(model_cls):
 
     state = State(frame=0, x=10, y=10, heading=0, speed=0)
     frame = state.frame
-    omega_wf = omega_wr = 0
-    for action, duration in VEHICLE_ACTION_LIST:
-        for _ in np.arange(0, duration, 100):
-            if isinstance(model, SingleTrackDrift):
-                state, omega_wf, omega_wr, _, _ = model.step(
-                    state, omega_wf, omega_wr, action[0], action[1], 100
-                )
-            else:
-                state, _, _ = model.step(state, action[0], action[1], 100)
+    wheels = dict(omega_wf=0, omega_wr=0) if isinstance(model, SingleTrackDrift) else {}
+    for control, duration in VEHICLE_ACTION_LIST:
+        for _ in range(0, duration, 100):
+            result = model.step(state, control, interval=100, **wheels)
+            if isinstance(result, DriftStep):
+                wheels = dict(omega_wf=result.next_omega_wf, omega_wr=result.next_omega_wr)
+            state = result.next_state
             assert state.frame == frame + 100
             assert math.isfinite(state.x) and math.isfinite(state.y)
             assert math.isfinite(state.speed) and math.isfinite(state.heading)
             frame = state.frame
 
-    # Remainder sub-step path (5 ms sub-steps plus a 4 ms leftover for interval=9).
-    if isinstance(model, SingleTrackDrift):
-        state, omega_wf, omega_wr, _, _ = model.step(state, omega_wf, omega_wr, 1.0, 0.1, 9)
-    else:
-        state, _, _ = model.step(state, 1.0, 0.1, 9)
+    # A 5 ms sub-step plus the remaining 4 ms.
+    state = model.step(state, VehicleControl(0.1, 1.0), interval=9, **wheels).next_state
     assert state.frame == frame + 9
     assert math.isfinite(state.x) and math.isfinite(state.y) and math.isfinite(state.speed)
 
@@ -280,16 +276,17 @@ def test_verify_state_rejects_out_of_range(model_cls):
     last = State(frame=0, x=10, y=10, heading=0, speed=5.0, vx=5.0, vy=0)
 
     # Steering far beyond max_steer (pi/6 ~= 0.52 rad) must be rejected by verify_state.
-    bad, _, _ = free.step(last, 0.0, 1.2, 100)
+    bad = free.step(last, VehicleControl(1.2, 0.0), interval=100).next_state
     assert constrained.verify_state(bad, last) is False
 
     # Regression: an accelerating near-straight step at speed used to be rejected because the
     # reachability box paired the max speed with the extreme steering angle. With a straight
     # travel bound (Euclidean displacement <= arc length) it is accepted.
     fast_last = State(frame=0, x=0, y=0, heading=0, speed=10.0, vx=10.0, vy=0)
-    good, real_accel, real_steer = constrained.step(fast_last, 1.0, 0.1, 100)
-    assert real_accel == 1.0 and real_steer == 0.1
-    assert constrained.verify_state(good, fast_last) is True
+    control = VehicleControl(0.1, 1.0)
+    good = constrained.step(fast_last, control, interval=100)
+    assert good.control == control
+    assert constrained.verify_state(good.next_state, fast_last) is True
 
     # A teleport far beyond one step of travel is still rejected by the distance bound.
     teleport = State(
@@ -330,7 +327,7 @@ def test_grip_cap():
         max_yaw = 0.0
         for _ in range(int(seconds * 1000 / 100)):
             prev = state.heading
-            state, _, _ = model.step(state, accel, steer, 100)
+            state = model.step(state, VehicleControl(steer, accel), interval=100).next_state
             dh = (state.heading - prev + math.pi) % (2 * math.pi) - math.pi
             max_yaw = max(max_yaw, abs(dh) / 0.1)
         return state, max_yaw
@@ -389,7 +386,7 @@ def test_friction_ellipse():
         model = make_model(flag)
         state = State(frame=0, x=0, y=0, heading=0, speed=20.0, vx=20.0, vy=0)
         for _ in range(int(seconds * 1000 / 100)):
-            state, _, _ = model.step(state, accel, steer, 100)
+            state = model.step(state, VehicleControl(steer, accel), interval=100).next_state
         return state
 
     # accel = 0: the ellipse reduces mu_lat to mu, so the flag must not change the trajectory.
@@ -448,7 +445,7 @@ def test_build_physics_model():
 def test_braking_respects_the_reverse_speed_limit():
     model = SingleTrackKinematics(1.2, 1.4, speed_range=(-2, 4))
     state = State(frame=0, heading=0, speed=-2)
-    result = model.step(state, accel=-1, delta=0, interval=100)
+    result = model.step(state, VehicleControl(0, -1), interval=100)
     assert result.next_state.speed == pytest.approx(-2)
 
 
@@ -472,29 +469,40 @@ def test_point_mass_step_returns_a_state_for_vector_acceleration():
 @pytest.mark.parametrize(
     "model", [SingleTrackKinematics(1.2, 1.4), SingleTrackDynamics(1.2, 1.4, 1500, 0.6)]
 )
-def test_single_track_step_supports_fields_and_three_value_unpacking(model):
-    result = model.step(State(frame=10, speed=3.0), accel=1.0, delta=0.05, interval=20)
+def test_single_track_step_reports_applied_control(model):
+    start = State(frame=10, speed=3.0)
+    command = VehicleControl(steering=0.05, acceleration=1.0)
+    result = model.step(start, command, interval=20)
     assert get_type_hints(model.step)["return"] is SingleTrackStep
     assert isinstance(result, SingleTrackStep)
-    state, accel, delta = result
+    state, control = result
     assert result.next_state is state and state.frame == 30
-    assert result.accel == accel == 1.0
-    assert result.delta == delta == 0.05
+    assert isinstance(result.control, VehicleControl)
+    assert result.control == control == command
+    assert state.speed == pytest.approx(3.02)
+    assert state.heading > 0
+    with pytest.raises(TypeError, match="VehicleControl"):
+        model.step(start, tuple(command))
+    with pytest.raises(TypeError):
+        model.step(start, command, 20)
 
 
 @pytest.mark.smoke
 def test_drift_step_keeps_wheel_order_and_reports_applied_controls():
     model = SingleTrackDrift(1.2, 1.4, 1500, 0.6, steer_range=0.1, accel_range=2.0)
-    result = model.step(
-        State(frame=10, speed=4.0), omega_wf=12, omega_wr=13, accel=3.0, delta=0.2, interval=20
-    )
+    start = State(frame=10, speed=4.0)
+    command = VehicleControl(steering=0.2, acceleration=3.0)
+    result = model.step(start, command, omega_wf=12, omega_wr=13, interval=20)
     assert get_type_hints(model.step)["return"] is DriftStep
     assert isinstance(result, DriftStep)
-    state, front, rear, accel, delta = result
+    state, control, front, rear = result
     assert result.next_state is state and state.frame == 30
     assert (result.next_omega_wf, result.next_omega_wr) == (front, rear)
-    assert result.accel == accel == 2.0
-    assert result.delta == delta == 0.1
+    assert result.control == control == VehicleControl(steering=0.1, acceleration=2.0)
+    with pytest.raises(TypeError):
+        model.step(start, command, 12, 13)
+    with pytest.raises(TypeError, match="omega_wr"):
+        model.step(start, command, omega_wf=12)
 
 
 @pytest.mark.parametrize(
@@ -532,16 +540,23 @@ def test_single_track_remainder_with_speed_limit(model, args):
         *args, interval=12, delta_t=5, speed_range=4.0, accel_range=2.0, steer_range=0.1
     )
     start = State(frame=100, speed=4.0)
-    wheels = (4.0 / vehicle.radius,) * 2 if model is SingleTrackDrift else ()
-    whole, *outputs = vehicle.step(start, *wheels, accel=3.0, delta=0.2)
+    control = VehicleControl(steering=0.2, acceleration=3.0)
+    wheels = {}
+    if model is SingleTrackDrift:
+        omega = 4.0 / vehicle.radius
+        wheels = dict(omega_wf=omega, omega_wr=omega)
+    result = vehicle.step(start, control, **wheels)
+    whole = result.next_state
     assert whole.frame == 112
-    assert outputs[-2:] == [2.0, 0.1]
+    assert result.control == VehicleControl(steering=0.1, acceleration=2.0)
     assert whole.speed <= 4.0
 
     split = start
     for interval in (5, 5, 2):
-        split, *outputs = vehicle.step(split, *wheels, accel=3.0, delta=0.2, interval=interval)
-        wheels = outputs[:-2]
+        result = vehicle.step(split, control, interval=interval, **wheels)
+        split = result.next_state
+        if isinstance(result, DriftStep):
+            wheels = dict(omega_wf=result.next_omega_wf, omega_wr=result.next_omega_wr)
     # The split run stores the intermediate state between integration steps.
     assert whole.location == pytest.approx(split.location, abs=1e-12)
     assert whole.speed == pytest.approx(split.speed, abs=1e-12)

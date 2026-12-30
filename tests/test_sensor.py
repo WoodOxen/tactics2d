@@ -9,13 +9,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from PIL import Image
-from shapely.geometry import Point
+from shapely.geometry import Point, box
 
 from tactics2d.dataset_parser.parse_argoverse2 import Argoverse2Parser
 from tactics2d.display.renderers import MatplotlibRenderer
 from tactics2d.display.sensor.camera import BEVCamera
 from tactics2d.display.sensor.lidar import SingleLineLidar
-from tactics2d.map.element import Map
+from tactics2d.map.element import Area, Map
 from tactics2d.participant.element import Obstacle, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State
 
@@ -138,11 +138,26 @@ class TestSensorBase:
 # ------------------------------------------------------------------------------
 
 
-def test_camera_tracks_participants_across_missing_frames():
-    """Remove and restore a vehicle and its arrow around a gap."""
+@pytest.fixture
+def camera():
     map_ = Map()
-    map_.set_boundary((-20, 20, -20, 20))
-    camera = BEVCamera(0, map_)
+    map_.add_area(Area("road", box(-20, -20, 20, 20), subtype="road"))
+    return BEVCamera(0, map_)
+
+
+def test_camera_estimates_missing_dimensions_only_for_display(camera):
+    actor = Vehicle("ego", length=5)
+    actor.add_state(State(840, x=1, y=1, heading=math.pi / 2))
+    data, _, _ = camera.update(840, {"ego": actor}, ["ego"])
+    body, arrow = data["participant_data"]["participants"]
+    assert np.ptp(body["geometry"], axis=0) == pytest.approx((5, 1.9))
+    assert body["rotation"] == arrow["rotation"] == math.pi / 2
+    assert body["position"] == arrow["position"] == [1, 1]
+    assert actor.geometry is None and actor.width is None and actor.length == 5
+
+
+def test_camera_tracks_participants_across_missing_frames(camera):
+    """Remove and restore a vehicle and its arrow around a gap."""
     vehicle = Vehicle(1, length=4.0, width=2.0)
     vehicle.add_state(State(frame=0, x=1.0))
     vehicle.add_state(State(frame=200, x=3.0))
@@ -150,17 +165,20 @@ def test_camera_tracks_participants_across_missing_frames():
     pedestrian.add_state(State(frame=100, y=5.0))
     participants = {1: vehicle, 2: pedestrian}
 
-    _, _, visible = camera.update(0, participants, [1, 2])
+    data, roads, visible = camera.update(0, participants, [1, 2])
+    (road,) = data["map_data"]["road_elements"]
+    assert road["type"] == "road" and roads == {road["id"]}
     assert visible == {1, 1.5}
 
-    data, _, visible = camera.update(100, participants, [1, 2], prev_participant_id_set=visible)
+    data, roads, visible = camera.update(100, participants, [1, 2], roads, visible)
+    assert not data["map_data"]["road_elements"] and not data["map_data"]["road_id_to_remove"]
     changes = data["participant_data"]
     assert visible == {2}
     assert [item["id"] for item in changes["participants"]] == [2]
     assert set(changes["participant_id_to_remove"]) == {1, 1.5}
     assert changes["participant_id_to_create"] == [2]
 
-    data, _, visible = camera.update(200, participants, [1, 2], prev_participant_id_set=visible)
+    data, _, visible = camera.update(200, participants, [1, 2], roads, visible)
     changes = data["participant_data"]
     assert visible == {1, 1.5}
     assert changes["participant_id_to_remove"] == [2]
@@ -168,10 +186,7 @@ def test_camera_tracks_participants_across_missing_frames():
     assert [item["position"] for item in changes["participants"]] == [[3.0, 0.0], [3.0, 0.0]]
 
 
-def test_camera_keeps_tokens_distinct_and_removes_inactive_geometry():
-    map_ = Map()
-    map_.set_boundary((-20, 20, -20, 20))
-    camera = BEVCamera(0, map_)
+def test_camera_keeps_tokens_distinct_and_removes_inactive_geometry(camera):
     actors = {}
     for i, pid in enumerate((1, "1", "001", "AV", 2**53 + 1, -1)):
         vehicle = Vehicle(pid, length=4, width=2)
@@ -204,11 +219,8 @@ def test_camera_keeps_tokens_distinct_and_removes_inactive_geometry():
     assert all(pid == actor.id_ for pid, actor in actors.items())
 
 
-def test_camera_uses_current_state_when_frame_is_none():
+def test_camera_uses_current_state_when_frame_is_none(camera):
     """Keep current states visible and skip empty trajectories."""
-    map_ = Map()
-    map_.set_boundary((-20, 20, -20, 20))
-    camera = BEVCamera(0, map_)
     pedestrian = Pedestrian(1)
     pedestrian.add_state(State(frame=100, x=1.0))
     participants = {1: pedestrian, 2: Vehicle(2)}

@@ -4,13 +4,10 @@
 """Parking environment implementation."""
 
 
-import logging
 from typing import Union
 
-import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
-from gymnasium.error import InvalidAction
 from shapely.geometry import Polygon
 
 from tactics2d.display import create_display_backend
@@ -19,7 +16,7 @@ from tactics2d.display.sensor import BEVCamera, SingleLineLidar
 from tactics2d.map.element import Map
 from tactics2d.map.generator import ParkingLotGenerator
 from tactics2d.participant.element import Vehicle
-from tactics2d.physics import SingleTrackKinematics
+from tactics2d.physics import SingleTrackKinematics, VehicleControl
 from tactics2d.traffic import ScenarioManager, ScenarioStatus, TrafficStatus
 from tactics2d.traffic.event_detection import (
     Arrival,
@@ -29,7 +26,7 @@ from tactics2d.traffic.event_detection import (
     TimeExceed,
 )
 
-from .ego_snapshot import build_ego_snapshot
+from .ego_snapshot import _EgoEnv
 from .episode_status import check_scenario_limits, episode_flags
 
 MAX_STEER = 0.524  # 0.75
@@ -46,7 +43,7 @@ def truncate_angle(angle: float):
     return angle
 
 
-class ParkingEnv(gym.Env):
+class ParkingEnv(_EgoEnv):
     """Park a vehicle in a generated bay or parallel parking space.
 
     ## Observation
@@ -78,8 +75,7 @@ class ParkingEnv(gym.Env):
     `terminated`. An abnormal status sets `truncated`.
     """
 
-    _metadata = {"render_modes": ["human", "rgb_array", "browser", "matplotlib", "none"]}
-    _max_fps = 200
+    _perception_range = 20.0
     _max_steer = MAX_STEER
     _max_accel = MAX_ACCEL
     _discrete_actions = ((0, 0), (-0.5, 0), (0.5, 0), (0, 1), (0, -1))
@@ -104,23 +100,7 @@ class ParkingEnv(gym.Env):
         Raises:
             NotImplementedError: If the render mode is not supported.
         """
-        super().__init__()
-
-        if render_mode is None:
-            render_mode = "none"
-
-        if render_mode not in self._metadata["render_modes"]:
-            raise NotImplementedError(f"Render mode {render_mode} is not supported.")
-        self.render_mode = render_mode
-
-        self.render_fps = np.clip(render_fps, 1, self._max_fps)
-        if self.render_fps != render_fps:
-            logging.warning(f"Render FPS {render_fps} is not supported. Set to {self.render_fps}.")
-
-        self.max_step = max_step
-        self.continuous = continuous
-
-        self.observation_space = spaces.Box(0, 255, shape=(200, 200, 3), dtype=np.uint8)
+        super().__init__(render_mode, render_fps, max_step, continuous)
 
         if self.continuous:
             self.action_space = spaces.Box(
@@ -230,14 +210,8 @@ class ParkingEnv(gym.Env):
             truncated (bool): Whether the scenario is truncated. If the scenario status goes abnormal or the traffic status goes abnormal, the scenario is truncated.
             infos (dict): The information of the environment.
         """
-        if not self.action_space.contains(action):
-            raise InvalidAction(f"Action {action} is not in the action space.")
-        if not self.continuous:
-            action = self._discrete_actions[action]
-
-        steering, accel = action
-        observations = self.scenario_manager.update(steering, accel)
-        scenario_status, traffic_status, iou = self.scenario_manager.check_status(action)
+        observations = self.scenario_manager.update(self._control(action))
+        scenario_status, traffic_status, iou = self.scenario_manager.check_status()
 
         terminated, truncated = episode_flags(scenario_status, traffic_status)
 
@@ -248,15 +222,6 @@ class ParkingEnv(gym.Env):
         )
 
         return observations[0], reward, terminated, truncated, infos
-
-    def render(self):
-        if self.render_mode == "human":
-            self.scenario_manager.render()
-        elif self.render_mode == "rgb_array":
-            self.scenario_manager.render()
-            return self.scenario_manager.get_observation()[0]
-        elif self.render_mode in ("browser", "matplotlib"):
-            return self._display.render(self._build_snapshot())
 
     def reset(self, seed: int = None, options: dict = None):
         """This function resets the environment.
@@ -351,16 +316,15 @@ class ParkingEnv(gym.Env):
                 "completed": Arrival(),
             }
 
-        def update(self, steering: float, accel: float):
+        def update(self, action: VehicleControl):
             self.cnt_step += 1
-            current_state = self.agent.current_state
-            next_state, _, _ = self.agent.physics_model.step(current_state, accel, steering)
-            self.agent.add_state(next_state)
+            step = self.agent.physics_model.step(self.agent.current_state, action)
+            self.agent.add_state(step.next_state)
             self.render_manager.update(self.participants, [0], self.agent.current_state.frame)
 
             return self.get_observation()
 
-        def check_status(self, action: np.ndarray):
+        def check_status(self):
             agent_pose = Polygon(self.agent.get_pose())
             self.scenario_status = check_scenario_limits(self.status_checklist, agent_pose)
             self.traffic_status = TrafficStatus.NORMAL
@@ -421,12 +385,3 @@ class ParkingEnv(gym.Env):
                 [wall for wall in self.map_.areas.values() if wall.subtype != "target_area"]
             )
             self.status_checklist["completed"].reset(self.target_area)
-
-    def close(self):
-        """This function closes the environment."""
-        self.scenario_manager.render_manager.close()
-        self._display.close()
-        super().close()
-
-    def _build_snapshot(self) -> "SceneSnapshot":
-        return build_ego_snapshot(self.scenario_manager, perception_range=20.0)

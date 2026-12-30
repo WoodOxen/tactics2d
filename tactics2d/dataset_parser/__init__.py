@@ -3,35 +3,41 @@
 
 """Dataset parser module."""
 
-LEVELX_DATASETS = ("highD", "inD", "rounD", "exiD", "uniD")
+from typing import TYPE_CHECKING
 
-from .citysim_catalog import CitySimCatalog
-from .parse_argoverse2 import Argoverse2Parser
-from .parse_citysim import CitySimParser
-from .parse_dlp import DLPParser
-from .parse_driveinsightd import DriveInsightDParser
-from .parse_interaction import InteractionParser
-from .parse_levelx import LevelXParser
-from .parse_ngsim import NGSIMParser
-from .parse_nuplan import NuPlanParser
-from .parse_womd import WOMDParser
-from .route_extractor import extract_all_lane_sequences, extract_lane_sequence, match_lane_for_state
+from tactics2d.utils.lazy_imports import lazy_exports
+
 from .trajectory_parse_result import TrajectoryParseResult
 
-__all__ = [
-    "Argoverse2Parser",
-    "CitySimCatalog",
-    "CitySimParser",
-    "DLPParser",
-    "InteractionParser",
-    "LevelXParser",
-    "NGSIMParser",
-    "NuPlanParser",
-    "WOMDParser",
-    "DriveInsightDParser",
-    "LEVELX_DATASETS",
-    "TrajectoryParseResult",
-    "extract_lane_sequence",
-    "extract_all_lane_sequences",
-    "match_lane_for_state",
-]
+LEVELX_DATASETS = ("highD", "inD", "rounD", "exiD", "uniD")
+
+if TYPE_CHECKING:
+    from .citysim_catalog import CitySimCatalog
+    from .parse_argoverse2 import Argoverse2Parser
+    from .parse_citysim import CitySimParser
+    from .parse_dlp import DLPParser
+    from .parse_driveinsightd import DriveInsightDParser
+    from .parse_interaction import InteractionParser
+    from .parse_levelx import LevelXParser
+    from .parse_ngsim import NGSIMParser
+    from .parse_nuplan import NuPlanParser
+    from .parse_nuscenes import NuScenesParser, NuScenesRecording
+    from .parse_womd import WOMDParser
+
+_LAZY = {
+    "Argoverse2Parser": ".parse_argoverse2",
+    "CitySimCatalog": ".citysim_catalog",
+    "CitySimParser": ".parse_citysim",
+    "DLPParser": ".parse_dlp",
+    "DriveInsightDParser": ".parse_driveinsightd",
+    "InteractionParser": ".parse_interaction",
+    "LevelXParser": ".parse_levelx",
+    "NGSIMParser": ".parse_ngsim",
+    "NuPlanParser": ".parse_nuplan",
+    "NuScenesParser": ".parse_nuscenes",
+    "NuScenesRecording": ".parse_nuscenes",
+    "WOMDParser": ".parse_womd",
+}
+
+__getattr__, __dir__ = lazy_exports(globals(), _LAZY)
+__all__ = ["LEVELX_DATASETS", "TrajectoryParseResult", *_LAZY]

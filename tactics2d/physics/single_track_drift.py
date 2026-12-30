@@ -5,24 +5,20 @@
 
 
 import math
-from typing import NamedTuple, Optional, Tuple, Union
+from typing import NamedTuple, Tuple, Union
 
 from tactics2d.participant.trajectory import State
 
-from .single_track_model_base import SingleTrackModelBase
+from .single_track_model_base import SingleTrackModelBase, VehicleControl
 
 
 class DriftStep(NamedTuple):
-    """Next state, front and rear wheel speeds (rad/s), and applied controls.
-
-    ``accel`` is longitudinal acceleration in m/s² and ``delta`` is steering in radians.
-    """
+    """Next state, applied control and front and rear wheel angular velocities (rad/s)."""
 
     next_state: State
+    control: VehicleControl
     next_omega_wf: float
     next_omega_wr: float
-    accel: float
-    delta: float
 
 
 class Tire:
@@ -338,14 +334,9 @@ class SingleTrackDrift(SingleTrackModelBase[DriftStep]):
         return F_xf, F_xr, F_yf, F_yr
 
     def _step(
-        self,
-        state: State,
-        omega_wf: float,
-        omega_wr: float,
-        accel: float,
-        delta: float,
-        interval: int,
+        self, state: State, omega_wf: float, omega_wr: float, control: VehicleControl, interval: int
     ) -> Tuple[State, float, float]:
+        delta, accel = control
         # Completely refer to https://gitlab.lrz.de/tum-cps/commonroad-vehicle-models/-/blob/master/MATLAB/vehiclemodels/vehicleDynamics_STD.m . I haven't fully understood the implementation yet.
 
         dts = self._integration_steps(interval)
@@ -505,33 +496,31 @@ class SingleTrackDrift(SingleTrackModelBase[DriftStep]):
     def step(
         self,
         state: State,
+        control: VehicleControl,
+        *,
         omega_wf: float,
         omega_wr: float,
-        accel: float,
-        delta: float,
-        interval: Optional[int] = None,
+        interval: int | None = None,
     ) -> DriftStep:
         """This function updates the state of the traffic participant based on the single-track drift model.
 
         Args:
             state (State): The current state of the traffic participant.
+            control (VehicleControl): Steering angle in radians and longitudinal acceleration in m/s².
             omega_wf (float): The angular velocity of the front wheel. The unit is radian per second (rad/s).
             omega_wr (float): The angular velocity of the rear wheel. The unit is radian per second (rad/s).
-            accel (float): The acceleration of the traffic participant. The unit is meter per second squared (m/s$^2$).
-            delta (float): The steering angle of the traffic participant. The unit is radian.
-            interval (int): The time interval between the current state and the new state. The unit is millisecond.
+            interval (int, optional): Time step in milliseconds. Defaults to the model's interval.
 
         Returns:
             next_state (State): The new state of the traffic participant.
+            control (VehicleControl): The steering angle and acceleration applied after clipping.
             next_omega_wf (float): The new angular velocity of the front wheel. The unit is radian per second (rad/s).
             next_omega_wr (float): The new angular velocity of the rear wheel. The unit is radian per second (rad/s).
-            accel (float): The acceleration that is applied to the traffic participant.
-            delta (float): The steering angle that is applied to the traffic participant.
         """
-        accel, delta, interval = self._step_inputs(accel, delta, interval)
+        control, interval = self._step_inputs(control, interval)
 
         next_state, next_omega_wf, next_omega_wr = self._step(
-            state, omega_wf, omega_wr, accel, delta, interval
+            state, omega_wf, omega_wr, control, interval
         )
 
-        return DriftStep(next_state, next_omega_wf, next_omega_wr, accel, delta)
+        return DriftStep(next_state, control, next_omega_wf, next_omega_wr)

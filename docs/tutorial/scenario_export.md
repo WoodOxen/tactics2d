@@ -2,12 +2,15 @@
 
 ## Export a recording
 
-Use `people, times` from `parse_trajectory()` and the map from `parse_map()` or `None`.
-Use the same unique recording ID and timestamp origin across batches of one recording.
+This example uses Argoverse 2, where the ego ID is `"AV"`. Get `people, times` and `map_`
+from the [parser](../api/dataset_parser.md#tactics2d.dataset_parser.Argoverse2Parser).
+Keep the recording ID and time origin stable across batches. Use a new or empty output directory.
 
+<!-- --8<-- [start:export] -->
 ```python
+from tactics2d.map.extraction import MapFilter
 from tactics2d.scenario import (
-    MapFilter, ParticipantFilter, Region, Scenario, ScenarioBuilder, validate_manifests,
+    ParticipantFilter, Region, Scenario, ScenarioBuilder, validate_manifests,
 )
 
 builder = ScenarioBuilder(people, map_, times, recording_id="av2/recording-01")
@@ -20,20 +23,21 @@ manifest = builder.export(
 )
 print(validate_manifests(manifest))
 ```
+<!-- --8<-- [end:export] -->
 
 Run the [AV2 example](export_scenario.py) from the project root after installation.
 Point `AV2_SCENE` at one directory containing a single trajectory parquet and map JSON.
 
+<!-- --8<-- [start:cli] -->
 ```bash
 python docs/tutorial/export_scenario.py "$AV2_SCENE" samples --workers 2
 ```
+<!-- --8<-- [end:cli] -->
 
-Choose `--format pt` for PyTorch. Use `--config` with a TacticsNet YAML file (requires
-PyYAML) or a research profile JSON. The Python API accepts a mapping via `export_config`.
-Conversion settings read `data_processing.target_FPS` (Hz), `scenario_time_length`,
-optional `stride_ms` and `target_frame_length` (ms). Research profiles use
-`sample_rate_hz` and the sum of `history_steps` and `future_steps`. At 10 Hz, 40 or 80 steps
-give 4 or 8 seconds. Source paths, output paths, model settings and task splits are ignored.
+Use `--format pt` for PyTorch. Pass a TacticsNet YAML file (requires PyYAML) or a research
+profile JSON with `--config`. The Python API accepts a mapping via [`export_config`](../api/scenario.md#tactics2d.scenario.ScenarioBuilder.export_config).
+Research profiles use `sample_rate_hz` and the sum of `history_steps` and `future_steps`.
+At 10 Hz, 40 or 80 steps give 4 or 8 seconds.
 
 ## Choose participants and map coverage
 
@@ -48,6 +52,7 @@ duplicates and upstream leakage require separate checks.
 
 ## Read one file
 
+<!-- --8<-- [start:read] -->
 ```python
 import csv
 
@@ -58,12 +63,13 @@ scene.set_ego("AV")
 scene.set_targets(["AV"])
 scene.add_group("focus", ["AV"])
 print(scene.validate())
-scene.visualize(labels=True)
-scene.save("annotated.pt")  # or annotated.tactics
+scene.save("annotated.tactics")
 ```
+<!-- --8<-- [end:read] -->
 
 ## Replay the first window
 
+<!-- --8<-- [start:replay] -->
 ```python
 from tactics2d.traffic import ScenarioReplay
 
@@ -72,6 +78,7 @@ print(replay.frame, list(replay.get_observation()))
 states = replay.update()
 print(replay.frame, list(states))
 ```
+<!-- --8<-- [end:replay] -->
 
 Continue with [behavior models](../api/behavior.md), [traffic replay](../api/traffic.md)
 or [ego tracking](../api/envs.md). See the [scenario API](../api/scenario.md) for constraints.

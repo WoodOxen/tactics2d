@@ -8,13 +8,12 @@
 
 ## 将解析结果交给场景构造器
 
-`parse_trajectory()` 返回 `TrajectoryParseResult`。可以直接读取 `result.participants` 和
+`parse_trajectory()` 返回 [`TrajectoryParseResult`](#tactics2d.dataset_parser.TrajectoryParseResult)。可以直接读取 `result.participants` 和
 `result.time_range`，也可以用 `people, times = result` 解包，再调用
 [`ScenarioBuilder(people, map_, times)`](scenario.zh.md)。字典键与参与者 ID 一致。
 时间区间使用毫秒，包含首尾时间戳。空窗口返回 `({}, (inf, -inf))`，构建场景前应先检查筛选结果。
 
 支持时间筛选的解析器统一使用 `time_range=(start_ms, end_ms)`，包含两个端点。
-DriveInsightD 调用中的旧关键字 `stamp_range` 请改为 `time_range`。
 Argoverse 2 和 WOMD 整段读取场景。WOMD 可通过 `scenario_id` 选取场景，
 并接受 `dataset` 迭代器或 `file` 和 `folder` 参数。
 
@@ -82,6 +81,20 @@ agents, targets, road = catalog.load_window("RoundaboutB-03.csv", starts[0])
 `python tools/citysim/build_catalog.py site/recording.csv site/citysim.json out`，
 加载窗口时传入 `source="site/recording.csv"`。筛选范围和特定版本的修图方法见
 `tools/citysim/README.md`。
+
+## nuScenes
+
+读取实测位姿用 [parse_trajectory](#tactics2d.dataset_parser.NuScenesParser.parse_trajectory)。
+离线回放用 [parse_scenes](#tactics2d.dataset_parser.NuScenesParser.parse_scenes) 批量读取，每张表只读一次。
+按时间筛选时保留窗口后的下一关键帧，[to_scenario](#tactics2d.dataset_parser.NuScenesRecording.to_scenario)
+可能用它为最后一帧插值和估算速度。
+
+--8<-- "docs/api/dataset_parser.md:nuscenes"
+
+## LevelX 地图
+
+[LevelX 录制元数据](#tactics2d.dataset_parser.LevelXParser.parse_recording)中的 `map_config`
+可直接交给 [OSMParser](map.zh.md#tactics2d.map.parser.OSMParser) 读取 Lanelet2 地图。
 
 ::: tactics2d.dataset_parser
     options: {toc_label: 数据解析 API}

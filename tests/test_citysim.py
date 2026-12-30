@@ -120,17 +120,17 @@ def test_no_samples_on_grid(tmp_path):
 
 
 def test_preview_rejects_empty_grid(tmp_path):
-    from tactics2d.display.renderers.web.preview import load_citysim_preview_scene
+    from tactics2d.display.renderers.web.preview import load_dataset_preview_scene
 
     file = recording(tmp_path, [1, 2])
     (tmp_path / "citysim.json").write_text(json.dumps({"fps": 30, "target_fps": 10}))
     with pytest.raises(ValueError, match="No CitySim frames"):
-        load_citysim_preview_scene(tmp_path, file, frames=2)
+        load_dataset_preview_scene("CitySim", tmp_path, file, frames=2)
 
 
 @pytest.mark.parametrize("projected", [False, True])
 def test_preview_start_collects_only_time_summary(tmp_path, road, monkeypatch, projected):
-    from tactics2d.display.renderers.web.preview import load_citysim_preview_scene
+    from tactics2d.display.renderers.web.preview import load_dataset_preview_scene
 
     options = dict(fps=30, target_fps=10)
     gps = None
@@ -148,7 +148,7 @@ def test_preview_start_collects_only_time_summary(tmp_path, road, monkeypatch, p
         return data
 
     monkeypatch.setattr(pl.LazyFrame, "collect", capture)
-    scene = load_citysim_preview_scene(tmp_path, file, frames=1)
+    scene = load_dataset_preview_scene("CitySim", tmp_path, file, frames=1)
     assert scene.frame_ids == ([100] if projected else [0])
     assert heights[0] == 1
 
@@ -251,13 +251,13 @@ def test_projection_requires_metric_reference_and_gps(tmp_path, road):
 
 def test_preview_uses_sibling_clock_and_calibrated_map(tmp_path, road):
     orjson = pytest.importorskip("orjson")
-    from tactics2d.display.renderers.web.preview import load_citysim_preview_scene
+    from tactics2d.display.renderers.web.preview import load_dataset_preview_scene
 
     file = recording(tmp_path, [3, 6, 9], [(-81, 0)] * 3)
     path = tmp_path / "citysim.json"
     options = dict(fps=30, target_fps=10, xodr_file=road.name, course_axis_deg=0)
     path.write_text(json.dumps(options))
-    scene = load_citysim_preview_scene(tmp_path, file, frames=2)
+    scene = load_dataset_preview_scene("CitySim", tmp_path, file, frames=2)
     assert scene.frame_ids == [100, 200]
     assert scene.map_.lanes
     assert scene.participants[7].get_state(100).heading == pytest.approx(-math.pi / 2)

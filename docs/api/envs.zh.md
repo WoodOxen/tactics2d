@@ -13,15 +13,7 @@
 
 ## 跟踪录制车辆
 
-```python
-import numpy as np
-from tactics2d.envs import ScenarioEnv
-
-env = ScenarioEnv(scene, render_mode="rgb_array")
-observation, info = env.reset()
-observation, reward, terminated, truncated, info = env.step(np.zeros(2, dtype=np.float32))
-env.close()
-```
+--8<-- "docs/api/envs.md:tracking"
 
 选择尺寸、初始航向和速度已知的车辆作为主车，首条观测后至少还需一个网格点。
 仿真从主车首次出现持续到场景最后一个网格点，动作依次是转向角（弧度）和加速度（米每二次方秒）。背景交通按录制回放。

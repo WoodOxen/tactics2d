@@ -352,20 +352,6 @@ def _optional_int(value) -> int | None:
     return int(value)
 
 
-def _optional_path(value) -> Path | None:
-    if value in (None, ""):
-        return None
-    return Path(value)
-
-
-def _parse_ids(value) -> list[int] | None:
-    if value in (None, "", []):
-        return None
-    if isinstance(value, str):
-        return [int(item.strip()) for item in value.split(",") if item.strip()]
-    return [int(item) for item in value]
-
-
 async def _cancel_task(task) -> None:
     if task is None or task.done():
         return
@@ -568,9 +554,9 @@ def _map_config_from_name(name: str | None) -> dict | None:
     if not name:
         return None
 
-    from .preview import iter_map_configs
+    from .preview import _iter_map_configs
 
-    configs = dict(iter_map_configs())
+    configs = dict(_iter_map_configs())
     lower_to_name = {config_name.lower(): config_name for config_name in configs}
     resolved_name = name if name in configs else lower_to_name.get(name.lower())
     if resolved_name is None:
@@ -582,32 +568,19 @@ def _map_config_from_name(name: str | None) -> dict | None:
 async def _load_preview_scene(payload: dict):
     """Load the preview scene matching the payload's dataset family."""
 
-    from .preview import is_stamped_dataset, load_dataset_preview_scene, load_levelx_preview_scene
-
-    if is_stamped_dataset(payload.get("dataset", "")):
-        return await _to_thread(
-            load_dataset_preview_scene,
-            dataset=str(payload["dataset"]),
-            folder=Path(payload["folder"]),
-            file=str(payload["file"]),
-            map_config=payload.get("map_config") or None,
-            frames=int(payload.get("frames", 300)),
-            start_time_ms=_optional_int(payload.get("start_time_ms")),
-            follow_id=_optional_int(payload.get("follow_id")),
-            perception_range=float(payload.get("perception_range", 80.0)),
-        )
+    from .preview import load_dataset_preview_scene
 
     return await _to_thread(
-        load_levelx_preview_scene,
+        load_dataset_preview_scene,
         dataset=payload["dataset"],
         folder=Path(payload["folder"]),
         file=payload["file"],
-        osm_path=_optional_path(payload.get("osm_path")),
+        osm_path=payload.get("osm_path"),
         map_config=payload.get("map_config") or None,
         lanelet2=bool(payload.get("lanelet2", True)),
         frames=int(payload.get("frames", 300)),
         start_time_ms=_optional_int(payload.get("start_time_ms")),
-        ids=_parse_ids(payload.get("ids")),
+        ids=payload.get("ids"),
         follow_id=_optional_int(payload.get("follow_id")),
         perception_range=float(payload.get("perception_range", 80.0)),
     )
@@ -632,9 +605,7 @@ async def _run_dataset_preview(
                 "remove_missing_sensors": True,
             }
 
-        await _play_frames(
-            manager, status, payload, pause_event, scene.iter_frames(), prepare_frame
-        )
+        await _play_frames(manager, status, payload, pause_event, scene.frame_ids, prepare_frame)
 
 
 def _demo_map_data() -> dict:
@@ -840,10 +811,10 @@ def create_app(demo: bool = False, max_fps: int = 30):
         return {"status": "ok", "delivered": delivered, "layout": layout}
 
     @app.get("/api/preview/options")
-    async def preview_options():
-        from .preview import list_levelx_preview_options
+    async def get_preview_options():
+        from .preview import preview_options
 
-        return list_levelx_preview_options()
+        return preview_options()
 
     @app.get("/api/preview/status")
     async def preview_status():
@@ -908,7 +879,7 @@ def create_app(demo: bool = False, max_fps: int = 30):
 
     @app.post("/api/preview/map")
     async def preview_map(request: Request):
-        from .preview import build_map_preview_sensor
+        from .preview import _build_map_preview_sensor
 
         payload = await request.json()
         await _stop_preview_tasks(app)
@@ -918,7 +889,7 @@ def create_app(demo: bool = False, max_fps: int = 30):
                 raise ValueError("osm_path is required")
             configs = _map_config_from_name(payload.get("map_config"))
             sensor = await _to_thread(
-                build_map_preview_sensor,
+                _build_map_preview_sensor,
                 Path(osm_path),
                 bool(payload.get("lanelet2", True)),
                 configs,

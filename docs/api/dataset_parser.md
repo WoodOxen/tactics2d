@@ -8,15 +8,14 @@ Read recorded trajectories and maps, then [match participants to lanes](routing.
 
 ## Build scenarios from parser output
 
-`parse_trajectory()` returns a `TrajectoryParseResult`. Read `result.participants` and
+`parse_trajectory()` returns a [`TrajectoryParseResult`](#tactics2d.dataset_parser.TrajectoryParseResult). Read `result.participants` and
 `result.time_range`, or unpack `people, times = result` and pass them to
 [`ScenarioBuilder(people, map_, times)`](scenario.md). Dictionary keys match participant IDs.
 The range includes the first and last selected timestamps in milliseconds. An empty window
 returns `({}, (inf, -inf))`. Check for an empty selection before building a scenario.
 
 Parsers that support time filtering accept `time_range=(start_ms, end_ms)` with both
-endpoints included. For DriveInsightD, replace the former `stamp_range` keyword with
-`time_range`. Argoverse 2 and WOMD read whole scenarios. WOMD accepts a `scenario_id`
+endpoints included. Argoverse 2 and WOMD read whole scenarios. WOMD accepts a `scenario_id`
 and either a `dataset` iterator or the `file` and `folder` arguments.
 
 - DLP uses the original token for the key, participant and trajectory. Static obstacles carry
@@ -92,6 +91,34 @@ Build a catalog from your own CSV and calibration with
 `python tools/citysim/build_catalog.py site/recording.csv site/citysim.json out`.
 Supply the original CSV via `source="site/recording.csv"` when loading a window.
 See `tools/citysim/README.md` for screening limits and version-specific map repairs.
+
+## nuScenes
+
+Use [parse_trajectory](#tactics2d.dataset_parser.NuScenesParser.parse_trajectory) for measured poses.
+For offline replay, [parse_scenes](#tactics2d.dataset_parser.NuScenesParser.parse_scenes) reads the tables once for a batch.
+Keep the next keyframe when filtering by time. [to_scenario](#tactics2d.dataset_parser.NuScenesRecording.to_scenario)
+can use it to interpolate the last frame and estimate velocity.
+
+<!-- --8<-- [start:nuscenes] -->
+```python
+from tactics2d.dataset_parser import NuScenesParser
+from tactics2d.map.parser import NuScenesMapParser
+
+parser = NuScenesParser()
+root = "data/nuScenes"
+record = parser.parse_scenes([685], root)["scene-0685"]
+scene = record.to_scenario(
+    7, fps=25, frame_count=126, max_ego_gap_us=125_000, max_annotation_gap_us=750_000
+)
+scene.map_ = NuScenesMapParser().parse(record.location, root)
+scene.save("window.tactics")
+```
+<!-- --8<-- [end:nuscenes] -->
+
+## LevelX maps
+
+Pass `map_config` from [LevelX recording metadata](#tactics2d.dataset_parser.LevelXParser.parse_recording)
+to [OSMParser](map.md#tactics2d.map.parser.OSMParser) with `lanelet2=True`.
 
 ::: tactics2d.dataset_parser
     options: {toc_label: Dataset parser API}

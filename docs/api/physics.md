@@ -16,20 +16,18 @@ The kinematic model also limits heading changes when tire grip is specified.
 
 ## Step inputs and results
 
-Pass `state` first and the optional `interval` in milliseconds last. Accelerations
-are in m/s², steering angles in radians and wheel angular velocities in rad/s.
-The single-track results are named tuples. The controls in a result are the
-values actually applied after clipping.
+Single-track models accept a controller's `VehicleControl(steering, acceleration)` in radians and m/s².
+Use the optional `interval` keyword to set the step duration in milliseconds. Read `result.next_state`
+for the updated state and `result.control` for the control applied after clipping.
 
-| Model | Controls and wheel inputs in order | Result |
+| Model | Call | Result |
 |---|---|---|
-| `PointMass` | `accel=(ax, ay)` | `State` |
-| `SingleTrackKinematics`, `SingleTrackDynamics` | `accel, delta` | `SingleTrackStep(next_state, accel, delta)` |
-| `SingleTrackDrift` | `omega_wf, omega_wr, accel, delta` | `DriftStep(next_state, next_omega_wf, next_omega_wr, accel, delta)` |
+| `PointMass` | `step(state, accel=(ax, ay))` | `State` |
+| `SingleTrackKinematics`, `SingleTrackDynamics` | `step(state, control)` | `SingleTrackStep` |
+| `SingleTrackDrift` | `step(state, control, omega_wf=front, omega_wr=rear)` | `DriftStep` |
 
-For example, read `result.next_state` or unpack `next_state, accel, delta = result`
-after a kinematic step. For drift, use `result.next_omega_wf` and
-`result.next_omega_wr` as the front and rear wheel inputs to the following step.
+For drift, use `result.next_omega_wf` and `result.next_omega_wr` as the front and rear wheel
+angular velocities (rad/s) for the next step.
 
 ::: tactics2d.physics
     options: {toc_label: Physics API}

@@ -120,7 +120,7 @@ class NetXMLParser:
         return map_
 
     @staticmethod
-    def parse_shape(shape_str: str) -> list[tuple[float, float]]:
+    def _parse_shape(shape_str: str) -> list[tuple[float, float]]:
         """Parse a SUMO shape string into a list of (x, y) coordinate tuples.
 
         Args:
@@ -128,7 +128,7 @@ class NetXMLParser:
                 e.g. "0.00,1.00 2.00,3.00".
 
         Returns:
-            List of (x, y) tuples parsed from the shape string.
+            List of (x, y) tuples parsed from the shape string. Elevation is ignored.
         """
         points: list[tuple[float, float]] = []
         for pair in shape_str.strip().split():
@@ -138,7 +138,7 @@ class NetXMLParser:
         return points
 
     @staticmethod
-    def offset_line(
+    def _offset_line(
         coords: list[tuple[float, float]], half_width: float
     ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
         """Create left and right boundary polylines by offsetting a centre-line.
@@ -153,7 +153,8 @@ class NetXMLParser:
 
         Returns:
             A tuple (left_coords, right_coords), each a list of (x, y) tuples
-            with the same number of points as the centre-line.
+            with the same number of points as the centre-line. Fewer than two
+            vertices yield two empty boundaries.
         """
         left_coords: list[tuple[float, float]] = []
         right_coords: list[tuple[float, float]] = []
@@ -177,9 +178,11 @@ class NetXMLParser:
 
             seg_len = math.hypot(dx, dy)
             if seg_len < 1e-12:
+                # Keep one boundary pair per centre-line vertex, even at repeated points.
                 nx = last_nx
                 ny = last_ny
             else:
+                # Rotating the tangent by +90° gives the left normal in travel direction.
                 nx = -dy / seg_len
                 ny = dx / seg_len
                 last_nx = nx
@@ -189,17 +192,6 @@ class NetXMLParser:
             right_coords.append((coords[i][0] - nx * half_width, coords[i][1] - ny * half_width))
 
         return left_coords, right_coords
-
-    def get_lane_subtype(self, edge_type: str) -> str:
-        """Map a SUMO edge type string to a Tactics2D lane subtype.
-
-        Args:
-            edge_type: The SUMO edge type attribute string.
-
-        Returns:
-            The corresponding Tactics2D lane subtype. Defaults to 'road'.
-        """
-        return self._LANE_TYPE_DICT.get(edge_type, "road")
 
     def _next_id(self) -> int:
         uid = self._id_counter
@@ -233,7 +225,7 @@ class NetXMLParser:
         """Build a lane and both boundaries from its parsed SUMO centre-line."""
         speed_ms = float(lane_node.attrib.get("speed", "13.89"))
         half_width = self._resolve_half_width(lane_node, lane_width)
-        left_coords, right_coords = self.offset_line(coords, half_width)
+        left_coords, right_coords = self._offset_line(coords, half_width)
 
         left_geom = LineString(left_coords)
         right_geom = LineString(right_coords)
@@ -256,7 +248,7 @@ class NetXMLParser:
             left_side=left_geom,
             right_side=right_geom,
             centerline=LineString(coords),
-            subtype=self.get_lane_subtype(edge_type),
+            subtype=self._LANE_TYPE_DICT.get(edge_type, "road"),
             line_ids={"left": [left_id], "right": [right_id]},
             inferred_participants=_participants(tags.get("allow"), tags.get("disallow")),
             speed_limit=round(speed_ms * 3.6, 3),
@@ -268,7 +260,7 @@ class NetXMLParser:
     def _load_junction(self, junction_node) -> Junction:
         """Parse a SUMO <junction> element into a Junction object."""
         shape_str = junction_node.attrib.get("shape", "")
-        shape_pts = self.parse_shape(shape_str) if shape_str else []
+        shape_pts = self._parse_shape(shape_str) if shape_str else []
         return Junction(
             id_=self._next_id(),
             custom_tags={
@@ -347,7 +339,7 @@ class NetXMLParser:
             shapes = []
             for lane_node in lane_nodes:
                 try:
-                    shapes.append(self.parse_shape(lane_node.get("shape", "")))
+                    shapes.append(self._parse_shape(lane_node.get("shape", "")))
                 except ValueError as exc:
                     logging.warning(
                         "Failed to parse lane %s: %s", lane_node.get("id", "unknown"), exc
@@ -363,7 +355,7 @@ class NetXMLParser:
                     index = int(lane_node.get("index", position))
 
                     # Skip U-turn internal lanes (dir="T" in connections).
-                    # These have extreme curvature that causes offset_line to
+                    # These have extreme curvature that causes _offset_line to
                     # collapse the inner boundary, rendering as a dot.
                     if is_internal and lane_sumo_id in uturn_lanes:
                         continue

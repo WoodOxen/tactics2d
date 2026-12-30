@@ -29,6 +29,7 @@ between a pair can differ from the shortest distance to the opposite line.
 ::: tactics2d.geometry
     options: {toc_label: Geometry API}
 
+<!-- --8<-- [start:members] -->
 ::: tactics2d.geometry.polyline
     options: {heading_level: 3, show_root_full_path: false}
 
@@ -37,3 +38,4 @@ between a pair can differ from the shortest distance to the opposite line.
 
 ::: tactics2d.geometry.spatial
     options: {heading_level: 3, show_root_full_path: false}
+<!-- --8<-- [end:members] -->

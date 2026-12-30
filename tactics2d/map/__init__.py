@@ -4,6 +4,6 @@
 """Map module."""
 
 from .draft import DraftMap
-from .element import Map
+from .repair import repair_lanelet_map
 
-__all__ = ["Map", "DraftMap"]
+__all__ = ["DraftMap", "repair_lanelet_map"]
