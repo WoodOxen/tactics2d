@@ -773,6 +773,13 @@ class MatplotlibRenderer:
                     patch = self._create_circle(participant)
                 else:
                     continue
+                # A participant label such as "bus" can also name a lane. Keep
+                # bodies above the map and leave heading arrows above bodies.
+                if (
+                    not isinstance(participant.get("type"), (int, float))
+                    and patch.get_zorder() < DEFAULT_ORDER["obstacle"]
+                ):
+                    patch.set_zorder(DEFAULT_ORDER["vehicle"])
                 self.participants[id_] = patch
                 self.ax.add_patch(patch)
 

@@ -151,6 +151,13 @@ class PygameRenderer:
         color_str = element.get("color")
         if color_str in COLOR_PALETTE:
             return pygame.Color(COLOR_PALETTE[color_str])
+        # A vehicle's explicit hex color takes precedence over a lane
+        # with the same type label (e.g. "bus").
+        if isinstance(color_str, str) and color_str.startswith("#"):
+            try:
+                return pygame.Color(color_str)
+            except ValueError:
+                pass
 
         # Fallback: look up the element *type* in DEFAULT_COLOR.
         element_type = element.get("type", "")

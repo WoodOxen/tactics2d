@@ -44,8 +44,11 @@ class ScenarioReplay(ScenarioManager):
         """
         self.cnt_step = 0 if start_time_ms is None else self.frames.index(start_time_ms)
         self._participants_by_id = {}
+        origin = self.scenario.grid_origin_ms
+        if origin is None:
+            origin = self.frames[0]
         for key, original in self.scenario.participants.items():
-            track = Trajectory(key, fps=self.scenario.fps)
+            track = Trajectory(key, fps=self.scenario.fps, grid_origin_ms=origin)
             participant = deepcopy(original, {id(original.trajectory): track})
             if hasattr(participant, "_pose_cache"):
                 participant._pose_cache = None

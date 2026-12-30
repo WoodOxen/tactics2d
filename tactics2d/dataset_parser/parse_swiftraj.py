@@ -7,43 +7,46 @@ import json
 import math
 import warnings
 from collections.abc import Iterable
+from fractions import Fraction
 from pathlib import Path
 from zipfile import ZipFile
 
-import numpy as np
 import polars as pl
 from shapely.geometry import shape
 
 from tactics2d.map.element import Area, Map, RoadLine
-from tactics2d.participant.element import Vehicle
-from tactics2d.participant.trajectory import State, Trajectory
+from tactics2d.participant.element import Cyclist, Vehicle
+from tactics2d.participant.trajectory import Trajectory
+from tactics2d.participant.trajectory.state import state_from_observation
 
+from .identifiers import _integer_ids
+from .participant_spec import ParticipantSpec, is_measured_dimension
+from .trajectory_assembly import observation_range
 from .trajectory_parse_result import TrajectoryParseResult
 
 _VEHICLE = ["vehicle_id", "vehicle_class", "vehicle_length", "vehicle_width"]
 _SAMPLES = ["frame_index", "ground_x", "ground_y", "is_imputed"]
-# Map source labels to vehicle types with participant z-order (6) in renderers.
-# Unrecognized labels and "bus" (reserved for bus lanes at z-order 2) fall back to "vehicle".
-_VEHICLE_TYPES = {
-    "car": "car",
-    "sedan": "car",
-    "suv": "car",
-    "van": "car",
-    "pickup": "car",
-    "truck": "truck",
-    "semi": "truck",
-    "trailer": "truck",
-    "motorcycle": "motorcycle",
-    "vehicle": "vehicle",
+_PARTICIPANT_SPECS = {
+    name: ParticipantSpec(Vehicle, name)
+    for name in ("vehicle", "car", "sedan", "suv", "van", "pickup", "bus", "truck", "trailer")
 }
+_PARTICIPANT_SPECS["semi"] = _PARTICIPANT_SPECS["truck"]
+_PARTICIPANT_SPECS["motorcycle"] = ParticipantSpec(Cyclist, "motorcycle")
 
 
-def _vehicle_type(label) -> str:
-    if isinstance(label, str):
-        normalized = label.strip().lower()
-        if normalized in _VEHICLE_TYPES:
-            return _VEHICLE_TYPES[normalized]
-    return "vehicle"
+def _period_s(dt):
+    """Use one rational interval for both frame offsets and the track rate."""
+    # Recover 1/6 and 1/12 when the JSON float exactly represents that rate.
+    # Retain the supplied decimal interval for other recording clocks.
+    period = Fraction(dt).limit_denominator(1_000_000)
+    return period if float(period) == dt else Fraction(str(dt))
+
+
+def _timestamps_ms(frames, period_s):
+    """Floor cumulative offsets from frame zero, including fractional milliseconds."""
+    period = period_s * 1000
+    scale, divisor = period.numerator, period.denominator
+    return pl.Series("frame", (i * scale // divisor for i in frames), dtype=pl.Int64)
 
 
 def _member(archive, suffix):
@@ -70,7 +73,12 @@ def _read(path, *, pixels=False, ids=None, lanes=False):
         metadata = json.loads(path.with_suffix(".json").read_bytes())
         recording = path.stem
         if path.suffix == ".csv":
-            data = pl.read_csv(path, columns=columns, infer_schema_length=4096)
+            continuous = ["ground_x", "ground_y", "vehicle_length", "vehicle_width"]
+            if pixels:
+                continuous.extend(["pixel_x", "pixel_y"])
+            data = pl.read_csv(
+                path, columns=columns, schema_overrides={name: pl.Float64 for name in continuous}
+            )
         else:
             data = pl.read_parquet(path, columns=columns)
     # Published JSON names can collide across dates. Keep the actual member identity.
@@ -81,7 +89,7 @@ def _read(path, *, pixels=False, ids=None, lanes=False):
     if metadata["spatial_unit"] != "m" or not math.isfinite(dt) or dt < 0.001:
         raise ValueError(f"Expected metre coordinates and a frame interval >= 1 ms in {path}")
     if ids is not None:
-        data = data.filter(pl.col("vehicle_id").is_in(list(ids)))
+        data = data.filter(pl.col("vehicle_id").is_in(_integer_ids(ids)))
     if isinstance(data.schema["frame_index"], pl.List):
         data = data.explode(samples)
     for key in ("frame_index", "vehicle_id"):
@@ -106,30 +114,46 @@ def _read(path, *, pixels=False, ids=None, lanes=False):
     return metadata, data
 
 
-def _motion(frames, xy, dt, smooth):
-    """Causal constant-velocity alpha-beta filter, restarted after every gap."""
-    position = xy.copy()
-    velocity = np.zeros_like(xy)
-    heading = np.zeros(len(xy))
-    for i in range(1, len(xy)):
-        if frames[i] != frames[i - 1] + 1:
-            continue
-        if not smooth or i == 1 or frames[i - 1] != frames[i - 2] + 1:
-            velocity[i] = (xy[i] - xy[i - 1]) / dt
+def _trajectory(group, key, period_s, start_ms, smooth):
+    """Estimate motion from earlier observations, restarting after each gap."""
+    dt = float(period_s)
+    track = Trajectory(key, fps=float(1 / period_s), stable_freq=False, grid_origin_ms=0)
+    previous_index = None
+    samples = group.select("frame_index", "frame", "ground_x", "ground_y")
+    for index, timestamp_ms, x, y in samples.iter_rows():
+        if index == previous_index:
+            raise ValueError(f"Duplicate timestamp for SWIFTraj vehicle {key}")
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise ValueError(f"Invalid measurement for SWIFTraj vehicle {key}")
+        if previous_index is None or index != previous_index + 1:
+            vx = vy = None
+            heading = 0.0
+        elif smooth and previous.vx is not None:
+            predicted_x = previous.x + previous.vx * dt
+            predicted_y = previous.y + previous.vy * dt
+            dx, dy = x - predicted_x, y - predicted_y
+            x, y = predicted_x + 0.65 * dx, predicted_y + 0.65 * dy
+            vx, vy = previous.vx + 0.25 * dx / dt, previous.vy + 0.25 * dy / dt
         else:
-            predicted = position[i - 1] + velocity[i - 1] * dt
-            error = xy[i] - predicted
-            position[i] = predicted + 0.65 * error
-            velocity[i] = velocity[i - 1] + 0.25 * error / dt
-        vx, vy = velocity[i]
-        heading[i] = math.atan2(vy, vx) if math.hypot(vx, vy) >= 0.5 else heading[i - 1]
-    return position, velocity, heading
+            vx, vy = (x - previous.x) / dt, (y - previous.y) / dt
+        if vx is not None and math.hypot(vx, vy) >= 0.5:
+            heading = math.atan2(vy, vx)
+        previous_index = index
+        previous = state_from_observation(
+            timestamp_ms, float(x), float(y), heading, vx, vy, None, None, None
+        )
+        if timestamp_ms >= start_ms:
+            track.add_state(previous)
+    return track
 
 
 def _reference_area(element_id, geom, tags):
     """Use shared display types while retaining the recording's lane label."""
     label = tags["swiftraj"]
-    subtype = "lane_annotation" if label.startswith("lane_") else label
+    category = label.partition("_")[0]
+    subtype = {"lane": "lane_annotation", "workzone": "workzone", "road": "road"}.get(
+        category, label
+    )
     color = {"observed_coverage": "light-gray", "workzone": "yellow", "road": "black"}.get(
         subtype, "dark-gray"
     )
@@ -141,12 +165,15 @@ class SWIFTrajParser:
 
     Use the accompanying same-stem JSON. Positions retain the recording's ground
     axes in metres. Frame zero is time zero, independent of the wall clock.
+    Timestamps round down from the recording origin to whole milliseconds.
+    Participants retain the source label in `category` and use normalized
+    `type_` values for selection. Motorcycles are represented by Cyclist.
     Imputed samples and null positions are excluded. Filter history never crosses a missing frame.
 
     Assemble split volumes before reading. Selected columns are loaded into memory.
-    The first displacement initializes velocity. Subsequent measurements use
-    gains of 0.65 for position and 0.25 for velocity when smoothing is enabled.
-    Use `smooth=False` to inspect measured positions around abrupt changes.
+    By default, positions are measured and velocities use backward differences.
+    With `smooth=True`, the first displacement initializes velocity. Subsequent
+    measurements use gains of 0.65 for position and 0.25 for velocity.
 
     Example:
         >>> parser = SWIFTrajParser()
@@ -155,29 +182,30 @@ class SWIFTrajParser:
 
     Args:
         smooth: Apply a causal alpha-beta position/velocity filter before window
-            selection. Disable for measured positions and backward differences.
-            Velocity and heading start at zero after each break. Heading is the
-            motion direction in radians from +X toward +Y, held below 0.5 m/s.
+            selection. Defaults to False.
+            Velocity is unavailable at the first observation after each break.
+            Heading is the motion direction in radians from +X toward +Y, held
+            below 0.5 m/s. Until motion establishes a direction, heading defaults
+            to zero radians and should not be used as a measured orientation.
     """
 
-    def __init__(self, *, smooth: bool = True):
+    def __init__(self, *, smooth: bool = False):
         self.smooth = smooth
 
     def get_time_range(self, file: str | Path, folder: str | Path = ".") -> tuple[float, float]:
         """Return inclusive observed bounds in ms, or (inf, -inf) for no observations."""
         meta, data = _read(Path(folder) / file)
-        period = float(meta["frame_interval"]) * 1000
-        if not data.height:
-            return (math.inf, -math.inf)
-        frames = data["frame_index"]
-        return round(frames.min() * period), round(frames.max() * period)
+        period_s = _period_s(float(meta["frame_interval"]))
+        indices = data["frame_index"]
+        bounds = (indices.min(), indices.max()) if len(indices) else ()
+        return observation_range(_timestamps_ms(bounds, period_s))
 
     def parse_trajectory(
         self,
         file: str | Path,
         folder: str | Path = ".",
         time_range: tuple[float, float] | None = None,
-        ids: Iterable[int] | None = None,
+        ids: Iterable[int | str] | None = None,
     ) -> TrajectoryParseResult:
         """Return vehicles by integer ID and actual inclusive bounds in milliseconds.
 
@@ -185,7 +213,7 @@ class SWIFTrajParser:
             file: Recording filename.
             folder: Directory containing the recording.
             time_range: Optional inclusive (first, last) relative milliseconds.
-            ids: Optional iterable of vehicle IDs.
+            ids: Optional integer vehicle IDs or their decimal strings.
 
         Returns:
             Participants keyed by integer ID and actual (first, last) bounds,
@@ -193,49 +221,35 @@ class SWIFTrajParser:
             Velocity components are in m/s and use the exact source frame interval.
 
         Raises:
-            ValueError: For reversed bounds, duplicate observations or invalid measurements.
+            ValueError: For invalid IDs, reversed bounds, duplicate observations or invalid measurements.
         """
-        if time_range is not None and not (time_range[0] <= time_range[1]):
+        start_ms, end_ms = time_range if time_range is not None else (-math.inf, math.inf)
+        if not start_ms <= end_ms:
             raise ValueError("Reversed SWIFTraj time range")
         meta, data = _read(Path(folder) / file, ids=ids)
-        dt = float(meta["frame_interval"])
-        if time_range is not None and math.isfinite(time_range[1]):
-            # Keep prior samples for the causal filter, but avoid splitting future tracks.
-            data = data.filter(
-                pl.col("frame_index") <= math.ceil((time_range[1] + 1) / (dt * 1000))
-            )
+        period_s = _period_s(float(meta["frame_interval"]))
+        data = data.with_columns(_timestamps_ms(data["frame_index"], period_s))
+        if time_range is not None:
+            # Keep the filter history and cut future tracks before grouping.
+            data = data.filter(pl.col("frame") <= end_ms)
         participants = {}
-        bounds = []
+        bounds = (math.inf, -math.inf)
         for group in data.sort(["vehicle_id", "frame_index"]).partition_by("vehicle_id"):
-            key, kind, length, width = group.select(_VEHICLE).row(0)
-            frames = group["frame_index"].to_numpy()
-            times = np.rint(frames * (dt * 1000)).astype(np.int64)
-            if np.any(np.diff(times) <= 0):
-                raise ValueError(f"Duplicate timestamp for SWIFTraj vehicle {key} in {file}")
-            left, right = 0, len(times)
-            if time_range is not None:
-                left = times.searchsorted(time_range[0])
-                right = times.searchsorted(time_range[1], side="right")
-            if left >= right:
+            if group["frame"][-1] < start_ms:
                 continue
+            key, kind, length, width = group.select(_VEHICLE).row(0)
             if any(group[column].n_unique() != 1 for column in _VEHICLE[1:]):
                 raise ValueError(f"Inconsistent metadata for SWIFTraj vehicle {key} in {file}")
-            xy = group.select("ground_x", "ground_y").to_numpy()[:right].astype(float)
-            if not np.isfinite(xy).all() or not all(
-                v and math.isfinite(v) and v > 0 for v in (width, length)
-            ):
+            if not all(is_measured_dimension(v) for v in (width, length)):
                 raise ValueError(f"Invalid measurement for SWIFTraj vehicle {key} in {file}")
-            pos, vel, heading = _motion(frames[:right], xy, dt, self.smooth)
-            trajectory = Trajectory(key, fps=1 / dt, stable_freq=False)
-            for i in range(left, right):
-                trajectory.add_state(State(int(times[i]), *pos[i], heading[i], *vel[i]))
-            participants[key] = Vehicle(
-                key, type_=_vehicle_type(kind), trajectory=trajectory, length=length, width=width
-            )
-            bounds.extend((trajectory.frames[0], trajectory.frames[-1]))
-        if not bounds:
-            return TrajectoryParseResult({})
-        return TrajectoryParseResult(participants, (min(bounds), max(bounds)))
+            trajectory = _trajectory(group, key, period_s, start_ms, self.smooth)
+            label = kind.strip().lower() if isinstance(kind, str) else ""
+            spec = _PARTICIPANT_SPECS.get(label, _PARTICIPANT_SPECS["vehicle"])
+            participant = spec.build(trajectory, length=length, width=width)
+            participant.category = kind
+            participants[key] = participant
+            bounds = min(bounds[0], trajectory.first_frame), max(bounds[1], trajectory.last_frame)
+        return TrajectoryParseResult(participants, bounds)
 
     def parse_map(
         self, file: str | Path, folder: str | Path = ".", *, recording: str | None = None
@@ -255,7 +269,7 @@ class SWIFTrajParser:
         and 5 m displacement). These layers do not establish lane boundaries,
         drivable extent or routing topology.
 
-        Returns a Map with numeric string IDs for BEVCamera. Original feature IDs
+        Returns a Map with numeric string IDs in feature order. Original feature IDs
         and labels are retained in `custom_tags["source_id"]` and
         `custom_tags["swiftraj"]`. Observed coverage is not a lane
         network. Raises ValueError for invalid geometry or a mismatched recording.

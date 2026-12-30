@@ -266,6 +266,11 @@ class SensorView {
         if (participant.shape === "polygon") mesh = this.createPolygon(participant);
         if (participant.shape === "circle") mesh = this.createCircle(participant);
         if (!mesh) return;
+        // A vehicle subtype may be unknown or share a name with a map feature.
+        // Preserve the dedicated background object and heading arrow layers.
+        if (typeof participant.type !== "number" && mesh.renderOrder < ORDERS.background) {
+          mesh.renderOrder = ORDERS.vehicle;
+        }
         this.replaceObject(this.participantObjects, participant.id, mesh);
       }
 

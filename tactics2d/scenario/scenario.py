@@ -13,7 +13,8 @@ from math import isfinite
 from tactics2d.map.element import Map
 from tactics2d.map.extraction import validate_map
 from tactics2d.participant.element import Obstacle, ParticipantBase
-from tactics2d.participant.trajectory import State, frame_grid
+from tactics2d.participant.trajectory import State
+from tactics2d.participant.trajectory.sampling import _window_grid
 
 from . import io
 from .selection import ParticipantID, check_id
@@ -64,6 +65,8 @@ class Scenario:
     `frames` gives the full grid at `fps` Hz. A participant's `trajectory.frames` lists
     only available states. `interpolated_frames` maps participant IDs to interpolated
     timestamps. Positions use map coordinates in meters and headings use radians.
+    `grid_origin_ms` preserves the recording's frame-zero time when a window
+    starts partway through a fractional-millisecond sampling cycle.
 
     IDs retain their types, so `0`, `"0"` and `"001"` are distinct. Use `ego_id`,
     `target_ids` and `groups` to annotate participants. `external_links` records lane
@@ -84,11 +87,12 @@ class Scenario:
     metadata: dict = field(default_factory=dict)
     external_links: dict = field(default_factory=dict)
     interpolated_frames: dict = field(default_factory=dict)
+    grid_origin_ms: int | None = None
 
     @property
     def frames(self):
         """Return grid timestamps in absolute milliseconds."""
-        return frame_grid(*self.time_range, self.fps)
+        return _window_grid(*self.time_range, self.fps, (self.fps, self.grid_origin_ms))[0]
 
     @property
     def duration(self):
@@ -202,6 +206,8 @@ class Scenario:
         PyTorch files load on the CPU with `weights_only=True`. The optional
         `map_boundary` field stores `(min_x, max_x, min_y, max_y)` in meters.
         For older samples without this field, the map derives bounds from geometry.
+        Files without `grid_origin_ms` use the window start. Earlier readers
+        cannot reconstruct a shifted fractional grid.
         """
         scene = cls(**io.load(path))
         scene.validate()

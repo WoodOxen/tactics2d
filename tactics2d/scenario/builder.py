@@ -18,7 +18,7 @@ from tactics2d.map.extraction import MapFilter, MapIndex
 from tactics2d.map.extraction.selection import check_region
 from tactics2d.participant.element import Obstacle
 from tactics2d.participant.trajectory import frame_grid
-from tactics2d.participant.trajectory.sampling import integer
+from tactics2d.participant.trajectory.sampling import _window_grid, integer
 
 from .sampling import milliseconds, resample
 from .scenario import Scenario, checked_ids
@@ -56,6 +56,7 @@ class ScenarioBuilder:
         self.recording_id = recording_id
         self.metadata = metadata or {}
         ranges = []
+        clocks = set()
         for key, participant in participants.items():
             check_id(key)
             frames = participant.trajectory.frames
@@ -69,6 +70,11 @@ class ScenarioBuilder:
                     ranges.append(participant.static_time_range)
                 else:
                     ranges.append((frames[0], frames[-1]))
+                    track = participant.trajectory
+                    clocks.add((track.fps, track.grid_origin_ms))
+        # A first observation after a gap is not a new clock origin. Use
+        # only an explicitly shared recording clock, never infer it from poses.
+        self._clock = clocks.pop() if len(clocks) == 1 else None
         if not ranges:
             raise ValueError("No source observations")
         if time_range is None:
@@ -114,8 +120,9 @@ class ScenarioBuilder:
         """Return one independent scenario starting at `start_time_ms` in absolute milliseconds.
 
         Choose `0 < fps <= 1000` Hz and a positive `duration_s` spanning whole
-        milliseconds and a whole number of sampling periods. Each grid offset rounds
-        down independently. Separate calls can overlap.
+        milliseconds and a whole number of sampling periods. On a shared recording
+        clock, same-rate windows starting on a source tick preserve its phase.
+        Other grids round offsets down from the requested start. Separate calls can overlap.
 
         Interpolation uses only observations inside the window and recording bounds.
         The default `max_gap_ms` is one source period rounded up to milliseconds,
@@ -138,7 +145,7 @@ class ScenarioBuilder:
         """
         start = integer(start_time_ms, "start_time_ms")
         stop = start + milliseconds(duration_s)
-        frames = frame_grid(start, stop, fps)
+        frames, origin = _window_grid(start, stop, fps, self._clock)
         # Preserve the validated rate when a fractional or NumPy input becomes a float.
         fps = 1000 * len(frames) / (stop - start)
         if start < self.start or frames[-1] > self.last:
@@ -187,6 +194,7 @@ class ScenarioBuilder:
                 participant, frames, source_stop, fps, max_gap_ms, defer_copy=defer_copy
             )
             if local is not None:
+                local.trajectory.grid_origin_ms = origin
                 participants[pid] = local
                 if interpolated:
                     provenance[pid] = interpolated
@@ -220,6 +228,7 @@ class ScenarioBuilder:
             self.recording_id,
             time_range=(start, stop),
             fps=fps,
+            grid_origin_ms=origin if origin != start else None,
             participants=selected,
             map_=map_,
             ego_id=ego_id,
@@ -257,7 +266,15 @@ class ScenarioBuilder:
         if start < self.start:
             raise ValueError("Start precedes recording")
         offset = frame_grid(0, width, fps)[-1]
-        return range(start, self.last - offset + 1, step)
+        starts = range(start, self.last - offset + 1, step)
+        # Preserving phase can move the last tick forward by one millisecond.
+        # Only the final candidate can run past the available observations.
+        if starts and starts[-1] + offset == self.last:
+            last = starts[-1]
+            grid, _ = _window_grid(last, last + width, fps, self._clock)
+            if grid[-1] > self.last:
+                return starts[:-1]
+        return starts
 
     def windows(self, *, duration_s, fps, stride_s=None, start_time_ms=None, **options):
         """Yield complete, non-overlapping scenarios in time order.
