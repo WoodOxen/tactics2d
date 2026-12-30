@@ -3,6 +3,9 @@
 
 """Map configuration implementation."""
 
+from copy import deepcopy
+from math import isfinite
+
 HIGHD_MAP_CONFIG = {
     "highD_1": {
         "name": "highD location 1",
@@ -262,6 +265,52 @@ UNID_MAP_CONFIG = {
         "trajectory_files": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     }
 }
+
+
+LEVELX_MAP_CONFIG = {
+    **HIGHD_MAP_CONFIG,
+    **IND_MAP_CONFIG,
+    **ROUND_MAP_CONFIG,
+    **EXID_MAP_CONFIG,
+    **UNID_MAP_CONFIG,
+}
+
+
+_HIGHD_BOUNDS = {
+    1: (-0.00025899967, 0),
+    2: (-0.00018397412, 0),
+    3: (-0.00021942279, 0),
+    4: (-0.00024320481, 0),
+    5: (-0.00018558951, 0),
+    6: (-0.00024051251, 0.0000336538),
+}
+
+
+def _highd_transform(location, upper, lower):
+    """Return the y scale and offset from source markings to the map in metres."""
+    from pyproj import Proj
+
+    if not isfinite(lower - upper) or lower <= upper:
+        raise ValueError(f"Invalid outer markings for highD location {location}")
+    project = Proj(**HIGHD_MAP_CONFIG[f"highD_{location}"]["project_rule"])
+    bottom, top = _HIGHD_BOUNDS[location]
+    y_bottom = project(0, bottom)[1]
+    y_top = project(0, top)[1]
+    scale = (y_top - y_bottom) / (upper - lower)
+    return scale, y_top - scale * upper
+
+
+def _levelx_map_config(dataset, location, utm_origin):
+    """Use the recording's local UTM origin without changing the registered map."""
+    config = deepcopy(LEVELX_MAP_CONFIG[f"{dataset}_{location}"])
+    if utm_origin is not None:
+        from pyproj import Proj
+
+        if not all(isfinite(x) for x in utm_origin):
+            raise ValueError(f"Incomplete UTM origin for {dataset} location {location}")
+        project = Proj(**config["project_rule"])
+        config["gps_origin"] = project(*utm_origin, inverse=True, errcheck=True)
+    return config
 
 
 INTERACTION_MAP_CONFIG = {

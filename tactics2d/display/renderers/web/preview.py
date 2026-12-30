@@ -8,19 +8,12 @@ from __future__ import annotations
 import logging
 import os
 import re
-import time
-import webbrowser
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from functools import cache
 from itertools import islice
 from pathlib import Path
 from typing import Any, Iterable
-
-from tactics2d.utils.lazy_imports import lazy_exports
-
-LEVELX_DATASETS: tuple[str, ...]
-__getattr__, __dir__ = lazy_exports(globals(), {"LEVELX_DATASETS": "tactics2d.dataset_parser"})
 
 LOGGER = logging.getLogger(__name__)
 
@@ -37,11 +30,7 @@ _TRACKS_FILE_PATTERN = re.compile(r"^(\d+)_tracks\.csv$")
 _MAX_DISCOVERED_MAPS = 200
 
 _MAP_CONFIG_NAMES = (
-    "HIGHD_MAP_CONFIG",
-    "IND_MAP_CONFIG",
-    "ROUND_MAP_CONFIG",
-    "EXID_MAP_CONFIG",
-    "UNID_MAP_CONFIG",
+    "LEVELX_MAP_CONFIG",
     "NUPLAN_MAP_CONFIG",
     "INTERACTION_MAP_CONFIG",
     "DLP_MAP_CONFIG",
@@ -90,101 +79,47 @@ _NGSIM_GIS_MARGIN = 150.0
 
 
 @dataclass
-class DatasetPreviewResult:
-    """Summary of a streamed dataset preview."""
-
-    base_url: str
-    sensor_id: str
-    actual_time_range: tuple[int, int]
-    sent_frames: int
-    dropped_frames: int
-
-
-@dataclass
-class LevelXPreviewScene:
-    """Loaded LevelX scene state used by CLI and server-side previews."""
+class _PreviewScene:
+    """Common camera and geometry state for a dataset preview."""
 
     dataset_name: str
-    file_id: int
+    file_id: str | int
     sensor_id: str
     actual_time_range: tuple[int, int]
     map_: Any
     camera: Any
     participants: dict[int, Any]
     fallback_position: tuple[float, float]
+    # LevelX uses a fixed 40 ms grid. Keep explicit timestamps for irregular
+    # recordings so the preview never inserts frames in gaps between observations.
+    frame_ids: range | list[int]
     follow_id: int | None = None
     prev_road_id_set: set = field(default_factory=set)
     prev_participant_id_set: set = field(default_factory=set)
 
-    def iter_frames(self):
-        """Yield frame ids in dataset timestamp units."""
+    def sensor_for_frame(self, frame: int) -> dict[str, Any]:
+        """Build the sensor payload for one observed frame."""
 
-        return range(
-            int(self.actual_time_range[0]), int(self.actual_time_range[1]) + 1, LEVELX_FRAME_STEP_MS
+        from shapely.geometry import Point
+
+        position, heading = _choose_camera_pose(self, frame)
+        geometry_data, self.prev_road_id_set, self.prev_participant_id_set = self.camera.update(
+            frame,
+            self.participants,
+            list(self.participants),
+            self.prev_road_id_set,
+            self.prev_participant_id_set,
+            Point(*position),
+            heading,
         )
-
-    def sensor_for_frame(self, frame: int) -> dict[str, Any]:
-        """Build one frontend sensor payload for a dataset frame."""
-
-        return _build_scene_sensor(self, frame)
-
-
-@dataclass
-class StampedPreviewScene:
-    """Loaded scene state for datasets with irregular frame stamps.
-
-    Unlike LevelX recordings, datasets such as NuPlan, NGSIM, or Argoverse 2
-    do not guarantee a fixed frame grid, so the scene carries the observed
-    stamp list explicitly.
-    """
-
-    dataset_name: str
-    file_id: str
-    sensor_id: str
-    actual_time_range: tuple[int, int]
-    map_: Any
-    camera: Any
-    participants: dict[int, Any]
-    fallback_position: tuple[float, float]
-    frame_ids: list[int] = field(default_factory=list)
-    follow_id: int | None = None
-    prev_road_id_set: set = field(default_factory=set)
-    prev_participant_id_set: set = field(default_factory=set)
-
-    def iter_frames(self):
-        """Yield the lidar sweep timestamps observed in the parsed window."""
-
-        return list(self.frame_ids)
-
-    def sensor_for_frame(self, frame: int) -> dict[str, Any]:
-        """Build one frontend sensor payload for a dataset frame."""
-
-        return _build_scene_sensor(self, frame)
-
-
-def _build_scene_sensor(scene, frame: int) -> dict[str, Any]:
-    """Build one frontend sensor payload for a loaded preview scene."""
-
-    from shapely.geometry import Point
-
-    position, heading = _choose_camera_pose(scene, frame)
-    geometry_data, scene.prev_road_id_set, scene.prev_participant_id_set = scene.camera.update(
-        frame,
-        scene.participants,
-        list(scene.participants),
-        scene.prev_road_id_set,
-        scene.prev_participant_id_set,
-        Point(*position),
-        heading,
-    )
-    return _sensor_payload(
-        scene.sensor_id,
-        frame,
-        position,
-        heading,
-        float(scene.camera.max_perception_distance),
-        geometry_data,
-    )
+        return _sensor_payload(
+            self.sensor_id,
+            frame,
+            position,
+            heading,
+            float(self.camera.max_perception_distance),
+            geometry_data,
+        )
 
 
 @cache
@@ -194,18 +129,7 @@ def _levelx_names() -> dict[str, str]:
     return {name.lower(): name for name in LEVELX_DATASETS}
 
 
-def canonical_levelx_dataset(dataset: str) -> str:
-    """Return the canonical LevelX dataset spelling."""
-
-    try:
-        return _levelx_names()[dataset.lower()]
-    except KeyError as exc:
-        raise KeyError(
-            f"{dataset} is not available. Choose one of: {', '.join(_levelx_names().values())}."
-        ) from exc
-
-
-def extract_levelx_file_id(file: str | int) -> int:
+def _extract_levelx_file_id(file: str | int) -> int:
     """Extract a LevelX recording id from an integer or filename."""
 
     if isinstance(file, int):
@@ -218,7 +142,7 @@ def extract_levelx_file_id(file: str | int) -> int:
     return int(match.group(0))
 
 
-def iter_map_configs() -> Iterable[tuple[str, dict[str, Any]]]:
+def _iter_map_configs() -> Iterable[tuple[str, dict[str, Any]]]:
     """Yield registered map configs without importing them at module import time."""
 
     from tactics2d.map import map_config
@@ -228,7 +152,7 @@ def iter_map_configs() -> Iterable[tuple[str, dict[str, Any]]]:
         yield from configs.items()
 
 
-def get_data_roots() -> list[Path]:
+def _get_data_roots() -> list[Path]:
     """Return the existing dataset root directories.
 
     Roots are taken from the ``TACTICS2D_DATA_ROOT`` environment variable
@@ -270,7 +194,7 @@ def _list_recording_ids(folder: Path) -> list[int]:
     return sorted(ids)
 
 
-def discover_levelx_datasets() -> list[dict[str, Any]]:
+def _discover_levelx_datasets() -> list[dict[str, Any]]:
     """Scan the data roots for LevelX datasets stored in the official layout.
 
     A dataset is detected when a directory named after it (case variants
@@ -280,7 +204,7 @@ def discover_levelx_datasets() -> list[dict[str, Any]]:
 
     discovered = []
     seen_datasets = set()
-    for root in get_data_roots():
+    for root in _get_data_roots():
         for dataset in _levelx_names().values():
             if dataset in seen_datasets:
                 continue
@@ -310,7 +234,7 @@ def _list_nuplan_db_files(folder: Path) -> list[str]:
     return sorted(path.relative_to(folder).as_posix() for path in files)
 
 
-def discover_nuplan_datasets() -> list[dict[str, Any]]:
+def _discover_nuplan_datasets() -> list[dict[str, Any]]:
     """Scan the data roots for NuPlan sqlite logs.
 
     Both the tactics2d convention ``nuPlan/data/cache/<split>/*.db`` and the
@@ -318,7 +242,7 @@ def discover_nuplan_datasets() -> list[dict[str, Any]]:
     are recognized. The first candidate folder containing logs wins.
     """
 
-    for root in get_data_roots():
+    for root in _get_data_roots():
         for variant in _NUPLAN_DIR_VARIANTS:
             candidate = root / variant
             if not candidate.is_dir():
@@ -334,7 +258,7 @@ def discover_nuplan_datasets() -> list[dict[str, Any]]:
     return []
 
 
-def resolve_nuplan_maps_root(folder: Path) -> Path:
+def _resolve_nuplan_maps_root(folder: Path) -> Path:
     """Resolve the NuPlan ``maps/`` root for a log folder.
 
     A candidate qualifies when it contains at least one registered
@@ -352,7 +276,7 @@ def resolve_nuplan_maps_root(folder: Path) -> Path:
         Path.cwd() / "tactics2d" / "data" / "map" / "NuPlan" / "maps",
         Path.cwd() / "tactics2d" / "data" / "map" / "NuPlan",
     ]
-    for root in get_data_roots():
+    for root in _get_data_roots():
         for variant in _NUPLAN_DIR_VARIANTS:
             candidates.append(root / variant / "maps")
 
@@ -367,7 +291,7 @@ def resolve_nuplan_maps_root(folder: Path) -> Path:
     raise FileNotFoundError(f"Could not find a NuPlan maps folder. Checked: {checked}")
 
 
-def discover_nuplan_maps(
+def _discover_nuplan_maps(
     dataset_catalog: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Return registered NuPlan geopackage maps that exist on disk."""
@@ -384,7 +308,7 @@ def discover_nuplan_maps(
     maps_root = None
     for folder in folders:
         try:
-            maps_root = resolve_nuplan_maps_root(folder)
+            maps_root = _resolve_nuplan_maps_root(folder)
             break
         except FileNotFoundError:
             continue
@@ -411,7 +335,7 @@ def discover_nuplan_maps(
 def _iter_dataset_dirs(dataset: str) -> Iterable[Path]:
     """Yield existing data-root subdirectories matching a dataset's dir names."""
 
-    for root in get_data_roots():
+    for root in _get_data_roots():
         for variant in _DATASET_DIR_VARIANTS[dataset]:
             candidate = root / variant
             if candidate.is_dir():
@@ -430,7 +354,7 @@ def _glob_relative(folder: Path, patterns: tuple[str, ...]) -> list[str]:
     return sorted(path.relative_to(folder).as_posix() for path in files)
 
 
-def discover_ngsim_datasets() -> list[dict[str, Any]]:
+def _discover_ngsim_datasets() -> list[dict[str, Any]]:
     """Scan the data roots for NGSIM trajectory CSVs (``<location>/trajectories*.csv``)."""
 
     for candidate in _iter_dataset_dirs(NGSIM_DATASET):
@@ -440,7 +364,7 @@ def discover_ngsim_datasets() -> list[dict[str, Any]]:
     return []
 
 
-def discover_interaction_datasets() -> list[dict[str, Any]]:
+def _discover_interaction_datasets() -> list[dict[str, Any]]:
     """Scan the data roots for INTERACTION scenario track files.
 
     The official layout is ``recorded_trackfiles/<scenario>/vehicle_tracks_XXX.csv``
@@ -449,7 +373,7 @@ def discover_interaction_datasets() -> list[dict[str, Any]]:
     """
 
     pattern = re.compile(r"^vehicle_tracks_(\d+)\.csv$")
-    for root in get_data_roots():
+    for root in _get_data_roots():
         candidates = [
             candidate
             for variant in ("INTERACTION*", "interaction*")
@@ -475,7 +399,7 @@ def discover_interaction_datasets() -> list[dict[str, Any]]:
     return []
 
 
-def discover_dlp_datasets() -> list[dict[str, Any]]:
+def _discover_dlp_datasets() -> list[dict[str, Any]]:
     """Scan the data roots for DLP recordings (``DJI_<id>_frames.json`` sets)."""
 
     pattern = re.compile(r"^DJI_(\d+)_frames\.json$")
@@ -493,7 +417,7 @@ def discover_dlp_datasets() -> list[dict[str, Any]]:
     return []
 
 
-def discover_citysim_datasets() -> list[dict[str, Any]]:
+def _discover_citysim_datasets() -> list[dict[str, Any]]:
     """Scan the data roots for CitySim trajectory CSVs."""
 
     for candidate in _iter_dataset_dirs(CITYSIM_DATASET):
@@ -503,7 +427,7 @@ def discover_citysim_datasets() -> list[dict[str, Any]]:
     return []
 
 
-def discover_argoverse2_datasets() -> list[dict[str, Any]]:
+def _discover_argoverse2_datasets() -> list[dict[str, Any]]:
     """Scan the data roots for Argoverse 2 scenario folders (parquet + map json)."""
 
     for candidate in _iter_dataset_dirs(ARGOVERSE2_DATASET):
@@ -521,7 +445,7 @@ def discover_argoverse2_datasets() -> list[dict[str, Any]]:
     return []
 
 
-def discover_driveinsightd_datasets() -> list[dict[str, Any]]:
+def _discover_driveinsightd_datasets() -> list[dict[str, Any]]:
     """Scan the data roots for DriveInsightD scenarios (``<id>_scenario.xosc``)."""
 
     for candidate in _iter_dataset_dirs(DRIVEINSIGHTD_DATASET):
@@ -538,7 +462,7 @@ def discover_driveinsightd_datasets() -> list[dict[str, Any]]:
     return []
 
 
-def discover_womd_datasets() -> list[dict[str, Any]]:
+def _discover_womd_datasets() -> list[dict[str, Any]]:
     """Scan the data roots for WOMD tfrecord shards.
 
     Small shards (synthetic fixtures, extracted samples) are listed per
@@ -575,31 +499,10 @@ def discover_womd_datasets() -> list[dict[str, Any]]:
     return []
 
 
-def discover_stamped_datasets() -> list[dict[str, Any]]:
-    """Scan the data roots for every non-LevelX dataset family."""
-
-    discovered: list[dict[str, Any]] = []
-    for discover in (
-        discover_nuplan_datasets,
-        discover_ngsim_datasets,
-        discover_interaction_datasets,
-        discover_dlp_datasets,
-        discover_citysim_datasets,
-        discover_argoverse2_datasets,
-        discover_driveinsightd_datasets,
-        discover_womd_datasets,
-    ):
-        try:
-            discovered.extend(discover())
-        except OSError:
-            continue
-    return discovered
-
-
-def discover_maps(dataset_catalog: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+def _discover_maps(dataset_catalog: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Return maps that are actually available on disk.
 
-    Registered map configs are probed through :func:`resolve_levelx_osm_path`;
+    Registered map configs are probed through :func:`_resolve_osm_path`;
     unregistered ``.osm`` files found up to three levels below the data roots
     are appended after them.
     """
@@ -608,13 +511,13 @@ def discover_maps(dataset_catalog: list[dict[str, Any]] | None = None) -> list[d
     maps: list[dict[str, Any]] = []
     known_paths: set[Path] = set()
 
-    for name, config in iter_map_configs():
+    for name, config in _iter_map_configs():
         dataset = config.get("dataset")
         if not dataset or not config.get("osm_file"):
             continue
         folder = folders.get(dataset, Path.cwd() / "data" / dataset)
         try:
-            path = resolve_levelx_osm_path(dataset, folder, config)
+            path = _resolve_osm_path(dataset, folder, config)
         except (FileNotFoundError, ValueError, KeyError):
             continue
         known_paths.add(path)
@@ -627,11 +530,11 @@ def discover_maps(dataset_catalog: list[dict[str, Any]] | None = None) -> list[d
             }
         )
 
-    for entry in discover_nuplan_maps(dataset_catalog):
+    for entry in _discover_nuplan_maps(dataset_catalog):
         known_paths.add(Path(entry["osm_path"]))
         maps.append(entry)
 
-    for root in get_data_roots():
+    for root in _get_data_roots():
         for pattern in ("*.osm", "*/*.osm", "*/*/*.osm"):
             for osm in sorted(root.glob(pattern)):
                 resolved = osm.resolve()
@@ -651,11 +554,11 @@ def discover_maps(dataset_catalog: list[dict[str, Any]] | None = None) -> list[d
     return maps
 
 
-def list_levelx_preview_options() -> dict[str, Any]:
-    """Return lightweight option metadata for the browser controls."""
+def preview_options() -> dict[str, Any]:
+    """Return the browser catalog for all supported datasets and maps."""
 
     map_configs = []
-    for name, config in iter_map_configs():
+    for name, config in _iter_map_configs():
         dataset = config.get("dataset")
         if dataset is None:
             continue
@@ -672,8 +575,13 @@ def list_levelx_preview_options() -> dict[str, Any]:
             }
         )
 
-    datasets = discover_levelx_datasets() + discover_stamped_datasets()
-    maps = discover_maps(datasets)
+    datasets = _discover_levelx_datasets()
+    for discover, _ in _STAMPED_DATASETS.values():
+        try:
+            datasets.extend(discover())
+        except OSError:
+            continue
+    maps = _discover_maps(datasets)
     first = datasets[0] if datasets else None
 
     return {
@@ -681,7 +589,7 @@ def list_levelx_preview_options() -> dict[str, Any]:
         "map_configs": map_configs,
         "datasets": datasets,
         "maps": maps,
-        "data_roots": [str(root) for root in get_data_roots()],
+        "data_roots": [str(root) for root in _get_data_roots()],
         "defaults": {
             "dataset": first["dataset"] if first else "highD",
             "folder": first["folder"] if first else "",
@@ -693,8 +601,8 @@ def list_levelx_preview_options() -> dict[str, Any]:
     }
 
 
-def resolve_levelx_map_config(
-    dataset: str, file: str | int, map_config: str | None = None, osm_path: Path | None = None
+def _resolve_levelx_map_config(
+    dataset: str, file_id: int, map_config: str | None = None, osm_path: Path | None = None
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Resolve the map config for a LevelX recording when possible."""
 
@@ -704,17 +612,15 @@ def resolve_levelx_map_config(
     if osm_path is not None:
         candidates.append(osm_path.stem)
 
-    all_configs = dict(iter_map_configs())
+    all_configs = dict(_iter_map_configs())
     lower_to_name = {name.lower(): name for name in all_configs}
     for candidate in candidates:
         name = candidate if candidate in all_configs else lower_to_name.get(candidate.lower())
         if name is not None:
             return name, all_configs[name]
 
-    dataset_name = canonical_levelx_dataset(dataset)
-    file_id = extract_levelx_file_id(file)
     for name, config in all_configs.items():
-        if str(config.get("dataset", "")).lower() != dataset_name.lower():
+        if str(config.get("dataset", "")).lower() != dataset.lower():
             continue
         if file_id in config.get("trajectory_files", []):
             return name, config
@@ -722,14 +628,10 @@ def resolve_levelx_map_config(
     return None, None
 
 
-def resolve_levelx_osm_path(
+def _resolve_osm_path(
     dataset: str, folder: Path, configs: dict[str, Any] | None, osm_path: Path | None = None
 ) -> Path:
-    """Resolve an OSM path from explicit input or the local dataset layout.
-
-    Despite the name this also serves non-LevelX datasets whose configs carry
-    an ``osm_file`` (INTERACTION, DLP); their dataset name is used verbatim.
-    """
+    """Resolve an OSM path from explicit input or the local dataset layout."""
 
     if osm_path is not None:
         return osm_path.expanduser().resolve()
@@ -737,6 +639,8 @@ def resolve_levelx_osm_path(
     if configs is None or not configs.get("osm_file"):
         raise ValueError("An OSM path is required when no map config with `osm_file` is found.")
 
+    # Only LevelX names need canonical casing. INTERACTION and DLP use the
+    # registered dataset name verbatim in their map directories.
     dataset_name = _levelx_names().get(dataset.lower(), dataset)
     osm_file = configs["osm_file"]
     folder = folder.expanduser()
@@ -770,24 +674,6 @@ def resolve_levelx_osm_path(
 
     checked = ", ".join(str(candidate) for candidate in candidates)
     raise FileNotFoundError(f"Could not find {osm_file}. Checked: {checked}")
-
-
-def ensure_frontend_server(host: str, port: int, max_fps: int, open_browser: bool = False):
-    """Return a renderer and start a background frontend server if needed."""
-
-    from .renderer import FrontendRenderer, start_server_process
-
-    renderer = FrontendRenderer(host, port, max_fps=max_fps)
-    if renderer.wait_until_ready(timeout=0.5):
-        if open_browser:
-            webbrowser.open(renderer.base_url)
-        return renderer
-
-    start_server_process(host, port, demo=False, max_fps=max_fps, open_browser=open_browser)
-    if not renderer.wait_until_ready(timeout=5.0):
-        raise RuntimeError(f"Tactics2D frontend did not start on {renderer.base_url}.")
-
-    return renderer
 
 
 def _shift_map_origin(map_: Any) -> tuple[float, float]:
@@ -929,7 +815,7 @@ def _finalize_stamped_scene(
     perception_range: float,
     *,
     frame_ids: list[int] | None = None,
-) -> StampedPreviewScene:
+) -> _PreviewScene:
     """Shared tail of every stamped-scene loader.
 
     Shifts global-scale coordinates to a local origin, truncates the observed
@@ -995,7 +881,7 @@ def _finalize_stamped_scene(
 
     camera = BEVCamera(id_=0, map_=map_, perception_range=perception_range)
 
-    return StampedPreviewScene(
+    return _PreviewScene(
         dataset_name=dataset_name,
         file_id=str(file),
         sensor_id=f"{dataset_name}-{Path(str(file)).stem}",
@@ -1009,7 +895,7 @@ def _finalize_stamped_scene(
     )
 
 
-def load_nuplan_preview_scene(
+def _load_nuplan_preview_scene(
     folder: Path,
     file: str,
     map_config: str | None = None,
@@ -1017,7 +903,7 @@ def load_nuplan_preview_scene(
     start_time_ms: int | None = None,
     follow_id: int | None = None,
     perception_range: float = 80.0,
-) -> StampedPreviewScene:
+) -> _PreviewScene:
     """Load a NuPlan scene and return a frame payload source.
 
     The map is resolved from the log's location via ``NUPLAN_MAP_CONFIG``
@@ -1055,7 +941,7 @@ def load_nuplan_preview_scene(
     LOGGER.info("Loading NuPlan log %s from %s (%s-%s ms).", file, folder, start, end)
     participants, _ = parser.parse_trajectory(str(file), str(folder), time_range=(start, end))
 
-    maps_root = resolve_nuplan_maps_root(folder)
+    maps_root = _resolve_nuplan_maps_root(folder)
     map_path = str(Path(configs["folder"]) / configs["gpkg_file"])
     LOGGER.info("Loading map %s from %s.", map_path, maps_root)
     map_ = parser.parse_map(map_path, str(maps_root))
@@ -1169,19 +1055,19 @@ def _resolve_config_osm_map(dataset: str, folder: Path, config_name: str, lanele
 
     from tactics2d.map.parser import OSMParser
 
-    all_configs = dict(iter_map_configs())
+    all_configs = dict(_iter_map_configs())
     if config_name not in all_configs:
         raise KeyError(
             f"{config_name} has no registered map config. "
             f"Choose one of: {', '.join(sorted(all_configs))}."
         )
     configs = all_configs[config_name]
-    osm_path = resolve_levelx_osm_path(dataset, folder, configs)
+    osm_path = _resolve_osm_path(dataset, folder, configs)
     LOGGER.info("Loading map %s.", osm_path)
     return OSMParser(lanelet2=lanelet2).parse(str(osm_path), configs)
 
 
-def load_ngsim_preview_scene(
+def _load_ngsim_preview_scene(
     folder: Path,
     file: str,
     map_config: str | None = None,
@@ -1189,7 +1075,7 @@ def load_ngsim_preview_scene(
     start_time_ms: int | None = None,
     follow_id: int | None = None,
     perception_range: float = 80.0,
-) -> StampedPreviewScene:
+) -> _PreviewScene:
     """Load an NGSIM scene (10 Hz, gis-files roadline base map, derived headings)."""
 
     from tactics2d.dataset_parser import NGSIMParser
@@ -1208,7 +1094,7 @@ def load_ngsim_preview_scene(
     )
 
 
-def load_interaction_preview_scene(
+def _load_interaction_preview_scene(
     folder: Path,
     file: str,
     map_config: str | None = None,
@@ -1216,7 +1102,7 @@ def load_interaction_preview_scene(
     start_time_ms: int | None = None,
     follow_id: int | None = None,
     perception_range: float = 80.0,
-) -> StampedPreviewScene:
+) -> _PreviewScene:
     """Load an INTERACTION scene (10 Hz, ``<scenario>/<id>`` recording keys)."""
 
     from tactics2d.dataset_parser import InteractionParser
@@ -1240,7 +1126,7 @@ def load_interaction_preview_scene(
     )
 
 
-def load_dlp_preview_scene(
+def _load_dlp_preview_scene(
     folder: Path,
     file: str,
     map_config: str | None = None,
@@ -1248,7 +1134,7 @@ def load_dlp_preview_scene(
     start_time_ms: int | None = None,
     follow_id: int | None = None,
     perception_range: float = 80.0,
-) -> StampedPreviewScene:
+) -> _PreviewScene:
     """Load a DLP scene (25 Hz, single parking-lot map)."""
 
     from tactics2d.dataset_parser import DLPParser
@@ -1273,7 +1159,7 @@ def load_dlp_preview_scene(
     )
 
 
-def load_citysim_preview_scene(
+def _load_citysim_preview_scene(
     folder: Path,
     file: str,
     map_config: str | None = None,
@@ -1281,7 +1167,7 @@ def load_citysim_preview_scene(
     start_time_ms: int | None = None,
     follow_id: int | None = None,
     perception_range: float = 80.0,
-) -> StampedPreviewScene:
+) -> _PreviewScene:
     """Load a CitySim scene (30 Hz CSV, no vector map)."""
 
     from tactics2d.dataset_parser import CitySimParser
@@ -1303,7 +1189,7 @@ def load_citysim_preview_scene(
     )
 
 
-def load_argoverse2_preview_scene(
+def _load_argoverse2_preview_scene(
     folder: Path,
     file: str,
     map_config: str | None = None,
@@ -1311,7 +1197,7 @@ def load_argoverse2_preview_scene(
     start_time_ms: int | None = None,
     follow_id: int | None = None,
     perception_range: float = 80.0,
-) -> StampedPreviewScene:
+) -> _PreviewScene:
     """Load an Argoverse 2 scenario (10 Hz, per-scenario parquet + map json).
 
     ``file`` is the scenario directory relative to the dataset folder. Track
@@ -1341,7 +1227,7 @@ def load_argoverse2_preview_scene(
     )
 
 
-def load_driveinsightd_preview_scene(
+def _load_driveinsightd_preview_scene(
     folder: Path,
     file: str,
     map_config: str | None = None,
@@ -1349,7 +1235,7 @@ def load_driveinsightd_preview_scene(
     start_time_ms: int | None = None,
     follow_id: int | None = None,
     perception_range: float = 80.0,
-) -> StampedPreviewScene:
+) -> _PreviewScene:
     """Load a DriveInsightD scenario (OpenSCENARIO log + optional OpenDRIVE map)."""
 
     from tactics2d.dataset_parser import DriveInsightDParser
@@ -1378,7 +1264,7 @@ def load_driveinsightd_preview_scene(
     )
 
 
-def load_womd_preview_scene(
+def _load_womd_preview_scene(
     folder: Path,
     file: str,
     map_config: str | None = None,
@@ -1386,11 +1272,11 @@ def load_womd_preview_scene(
     start_time_ms: int | None = None,
     follow_id: int | None = None,
     perception_range: float = 80.0,
-) -> StampedPreviewScene:
+) -> _PreviewScene:
     """Load a WOMD scenario (10 Hz, ~9 s, per-scenario vector map).
 
     ``file`` is either a shard path (previews its first scenario) or
-    ``<shard>/<scenario_id>`` as produced by :func:`discover_womd_datasets`.
+    ``<shard>/<scenario_id>`` as produced by :func:`_discover_womd_datasets`.
     Scenarios are fully articulated, so ``start_time_ms`` only trims leading
     frames from the fixed window.
     """
@@ -1434,54 +1320,77 @@ def load_womd_preview_scene(
     )
 
 
-_STAMPED_SCENE_LOADERS = {
-    NUPLAN_DATASET.lower(): load_nuplan_preview_scene,
-    NGSIM_DATASET.lower(): load_ngsim_preview_scene,
-    INTERACTION_DATASET.lower(): load_interaction_preview_scene,
-    DLP_DATASET.lower(): load_dlp_preview_scene,
-    CITYSIM_DATASET.lower(): load_citysim_preview_scene,
-    ARGOVERSE2_DATASET.lower(): load_argoverse2_preview_scene,
-    DRIVEINSIGHTD_DATASET.lower(): load_driveinsightd_preview_scene,
-    WOMD_DATASET.lower(): load_womd_preview_scene,
+_STAMPED_DATASETS = {
+    NUPLAN_DATASET: (_discover_nuplan_datasets, _load_nuplan_preview_scene),
+    NGSIM_DATASET: (_discover_ngsim_datasets, _load_ngsim_preview_scene),
+    INTERACTION_DATASET: (_discover_interaction_datasets, _load_interaction_preview_scene),
+    DLP_DATASET: (_discover_dlp_datasets, _load_dlp_preview_scene),
+    CITYSIM_DATASET: (_discover_citysim_datasets, _load_citysim_preview_scene),
+    ARGOVERSE2_DATASET: (_discover_argoverse2_datasets, _load_argoverse2_preview_scene),
+    DRIVEINSIGHTD_DATASET: (_discover_driveinsightd_datasets, _load_driveinsightd_preview_scene),
+    WOMD_DATASET: (_discover_womd_datasets, _load_womd_preview_scene),
 }
+_STAMPED_SCENE_LOADERS = {name.lower(): load for name, (_, load) in _STAMPED_DATASETS.items()}
 
 
-def is_stamped_dataset(dataset: str) -> bool:
-    """Return whether a dataset name is served by a stamped-scene loader."""
-
-    return str(dataset).lower() in _STAMPED_SCENE_LOADERS
+def dataset_names() -> tuple[str, ...]:
+    """Return supported preview datasets without scanning the filesystem."""
+    return (*_levelx_names().values(), *_STAMPED_DATASETS)
 
 
 def load_dataset_preview_scene(
     dataset: str,
     folder: Path,
-    file: str,
+    file: str | int,
     map_config: str | None = None,
     frames: int = 300,
     start_time_ms: int | None = None,
     follow_id: int | None = None,
     perception_range: float = 80.0,
-) -> StampedPreviewScene:
-    """Load a preview scene for any non-LevelX dataset family."""
+    *,
+    osm_path: Path | str | None = None,
+    lanelet2: bool = True,
+    ids: list[int] | str | None = None,
+) -> _PreviewScene:
+    """Load a browser preview using the dataset's own timestamps.
 
-    loader = _STAMPED_SCENE_LOADERS.get(str(dataset).lower())
-    if loader is None:
-        raise KeyError(
-            f"{dataset} has no frontend preview loader. "
-            f"Choose one of: {', '.join(sorted(_STAMPED_SCENE_LOADERS))}."
-        )
-    return loader(
+    The start time is in milliseconds and the camera range is in metres.
+    LevelX recordings additionally support an OSM path, Lanelet2 parsing and
+    selection by track ID as a list or comma-separated string.
+    """
+    options = dict(
         folder=folder,
-        file=file,
         map_config=map_config,
         frames=frames,
         start_time_ms=start_time_ms,
         follow_id=follow_id,
         perception_range=perception_range,
     )
+    key = str(dataset).lower()
+    loader = _STAMPED_SCENE_LOADERS.get(key)
+    if loader is not None:
+        return loader(file=str(file), **options)
+    dataset_name = _levelx_names().get(key)
+    if dataset_name is None:
+        raise KeyError(
+            f"{dataset} has no frontend preview loader. "
+            f"Choose one of: {', '.join(dataset_names())}."
+        )
+    if isinstance(ids, str):
+        ids = [int(item) for item in ids.split(",") if item.strip()]
+    elif ids:
+        ids = [int(item) for item in ids]
+    return _load_levelx_preview_scene(
+        dataset_name=dataset_name,
+        file_id=_extract_levelx_file_id(file),
+        osm_path=Path(osm_path) if osm_path else None,
+        lanelet2=lanelet2,
+        ids=ids or None,
+        **options,
+    )
 
 
-def build_map_preview_sensor(
+def _build_map_preview_sensor(
     osm_path: Path, lanelet2: bool, configs: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """Build one frontend sensor payload for a map preview.
@@ -1543,9 +1452,7 @@ def build_map_preview_sensor(
     }
 
 
-def _choose_camera_pose(
-    scene: LevelXPreviewScene | StampedPreviewScene, frame: int
-) -> tuple[tuple[float, float], float]:
+def _choose_camera_pose(scene: _PreviewScene, frame: int) -> tuple[tuple[float, float], float]:
     """Hold the last observed pose across gaps, using the first pose before entry."""
     target = scene.participants.get(scene.follow_id)
     if target is not None and target.trajectory:
@@ -1582,10 +1489,10 @@ def _sensor_payload(
     }
 
 
-def load_levelx_preview_scene(
-    dataset: str,
+def _load_levelx_preview_scene(
+    dataset_name: str,
     folder: Path,
-    file: str | int,
+    file_id: int,
     osm_path: Path | None = None,
     map_config: str | None = None,
     lanelet2: bool = True,
@@ -1594,20 +1501,28 @@ def load_levelx_preview_scene(
     ids: list[int] | None = None,
     follow_id: int | None = None,
     perception_range: float = 80.0,
-) -> LevelXPreviewScene:
+) -> _PreviewScene:
     """Load a LevelX scene and return a frame payload source."""
 
     from tactics2d.dataset_parser import LevelXParser
     from tactics2d.display.sensor import BEVCamera
     from tactics2d.map.parser import OSMParser
 
-    dataset_name = canonical_levelx_dataset(dataset)
-    file_id = extract_levelx_file_id(file)
     folder = folder.expanduser().resolve()
-    config_name, configs = resolve_levelx_map_config(dataset_name, file_id, map_config, osm_path)
-    osm_path = resolve_levelx_osm_path(dataset_name, folder, configs, osm_path)
-
     dataset_parser = LevelXParser(dataset_name)
+    if (
+        map_config is None
+        and osm_path is None
+        and (folder / f"{file_id:02d}_recordingMeta.csv").is_file()
+    ):
+        meta = dataset_parser.parse_recording(file_id, folder)
+        config_name, configs = f"{dataset_name}_{meta['location']}", meta["map_config"]
+    else:
+        config_name, configs = _resolve_levelx_map_config(
+            dataset_name, file_id, map_config, osm_path
+        )
+    osm_path = _resolve_osm_path(dataset_name, folder, configs, osm_path)
+
     full_time_range = dataset_parser.get_time_range(file_id, str(folder))
     start = full_time_range[0] if start_time_ms is None else max(start_time_ms, full_time_range[0])
     end = min(full_time_range[1], start + (max(1, frames) - 1) * LEVELX_FRAME_STEP_MS)
@@ -1630,78 +1545,16 @@ def load_levelx_preview_scene(
         0.5 * (map_.boundary[2] + map_.boundary[3]),
     )
 
-    return LevelXPreviewScene(
+    first, last = map(int, actual_time_range)
+    return _PreviewScene(
         dataset_name=dataset_name,
         file_id=file_id,
         sensor_id=f"{dataset_name}-{file_id:02d}",
-        actual_time_range=(int(actual_time_range[0]), int(actual_time_range[1])),
+        actual_time_range=(first, last),
+        frame_ids=range(first, last + 1, LEVELX_FRAME_STEP_MS),
         map_=map_,
         camera=camera,
         participants=participants,
         fallback_position=fallback_position,
         follow_id=follow_id,
-    )
-
-
-def stream_levelx_preview(
-    dataset: str,
-    folder: Path,
-    file: str | int,
-    osm_path: Path | None = None,
-    map_config: str | None = None,
-    host: str = "127.0.0.1",
-    port: int = 8765,
-    max_fps: int = 30,
-    open_browser: bool = True,
-    lanelet2: bool = True,
-    frames: int = 300,
-    start_time_ms: int | None = None,
-    ids: list[int] | None = None,
-    follow_id: int | None = None,
-    perception_range: float = 80.0,
-) -> DatasetPreviewResult:
-    """Stream a LevelX dataset slice into the browser frontend."""
-
-    scene = load_levelx_preview_scene(
-        dataset=dataset,
-        folder=folder,
-        file=file,
-        osm_path=osm_path,
-        map_config=map_config,
-        lanelet2=lanelet2,
-        frames=frames,
-        start_time_ms=start_time_ms,
-        ids=ids,
-        follow_id=follow_id,
-        perception_range=perception_range,
-    )
-    renderer = ensure_frontend_server(host, port, max_fps, open_browser=open_browser)
-    ack_timeout = 1.0 / max(1, min(max_fps, 100))
-
-    sent_frames = 0
-    last_dropped_count = 0
-
-    for frame in scene.iter_frames():
-        response = renderer.send_frame(
-            [scene.sensor_for_frame(frame)],
-            frame=frame,
-            layout="grid",
-            wait_ack=True,
-            ack_timeout=ack_timeout,
-            drop_if_busy=True,
-        )
-        last_dropped_count = response.get("dropped_frames", last_dropped_count)
-        if response.get("status") == "dropped":
-            continue
-
-        sent_frames += 1
-
-    LOGGER.info("Previewed %s frames at %s.", sent_frames, renderer.base_url)
-    time.sleep(0.1)
-    return DatasetPreviewResult(
-        base_url=renderer.base_url,
-        sensor_id=scene.sensor_id,
-        actual_time_range=scene.actual_time_range,
-        sent_frames=sent_frames,
-        dropped_frames=int(last_dropped_count),
     )

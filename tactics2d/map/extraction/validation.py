@@ -63,11 +63,24 @@ def _validate_relations(map_, warnings):
                     warnings.append(f"Asymmetric {relation} from {key!r} to {peer!r}")
 
 
+def _missing_rule_relations(map_, rule):
+    """Distinguish absent references from lane roles bound to another element kind."""
+    if rule.type_ == "regulatory_element" and rule.subtype == "right_of_way":
+        for member, role in rule.relations.items():
+            if (
+                role in ("yield", "right_of_way")
+                and member in map_.ids
+                and member not in map_.lanes
+            ):
+                raise ValueError(f"Rule {rule.id_!r} assigns {role} to non-lane {member!r}")
+    return rule.relations.keys() - map_.ids.keys()
+
+
 def _validate_rules(map_, interval):
     for key, rule in map_.regulations.items():
         tags = rule.custom_tags or {}
-        members = chain(rule.ways, rule.relations, restriction_members(rule))
-        missing = {i for i in members if i not in map_.ids}
+        missing = _missing_rule_relations(map_, rule)
+        missing.update(i for i in chain(rule.ways, restriction_members(rule)) if i not in map_.ids)
         missing.update(i for i in rule.nodes if i not in map_.nodes)
         missing.update(i for i in tags.get("traffic_light_ids", ()) if i not in map_.regulations)
         lane_refs = chain(tags.get("lane_ids", ()), tags.get("lane_connector_ids", ()))

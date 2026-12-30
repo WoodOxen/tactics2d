@@ -7,9 +7,6 @@
 import sys
 from pathlib import Path
 
-sys.path.append(".")
-sys.path.append("..")
-
 
 def get_absolute_path(file_path: str) -> str:
     """This function resolves the absolute path of a given file by searching through all directories in `sys.path`.
@@ -20,7 +17,7 @@ def get_absolute_path(file_path: str) -> str:
     Returns:
         file_path (str): The absolute file path if found within the system paths; otherwise, returns the original file path.
     """
-    for folder_path in sys.path:
+    for folder_path in (*sys.path, ".", ".."):
         abs_path = Path(folder_path) / file_path
         if abs_path.exists():
             return str(abs_path.resolve())

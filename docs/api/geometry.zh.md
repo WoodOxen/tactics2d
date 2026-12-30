@@ -25,11 +25,4 @@ XY 中点，`sample_line_distances(left, right, sample_count)` 返回每对点�
 ::: tactics2d.geometry
     options: {toc_label: 几何计算 API}
 
-::: tactics2d.geometry.polyline
-    options: {heading_level: 3, show_root_full_path: false}
-
-::: tactics2d.geometry.frenet
-    options: {heading_level: 3, show_root_full_path: false}
-
-::: tactics2d.geometry.spatial
-    options: {heading_level: 3, show_root_full_path: false}
+--8<-- "docs/api/geometry.md:members"

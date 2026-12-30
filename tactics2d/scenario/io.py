@@ -43,7 +43,7 @@ _FEATURES = {
     cls.__name__: cls
     for cls in (Lane, Junction, Node, Area, RoadLine, Regulatory, RegulatoryMember)
 }
-_OBSERVATION_FIELDS = ("length", "width", "height", "confidence")
+_OBSERVATION_FIELDS = ("length", "width", "height", "confidence", "source_vy", "source_ay")
 _STATE_FIELDS = (
     "frame",
     "x",

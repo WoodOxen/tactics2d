@@ -11,10 +11,11 @@ import pytest
 from gymnasium.error import InvalidAction
 from shapely.geometry import Polygon
 
-from tactics2d.display.backend import NullBackend
+from tactics2d.display import NullBackend
 from tactics2d.envs import ParkingEnv, RacingEnv
 from tactics2d.map.element import Area
 from tactics2d.participant.trajectory import State
+from tactics2d.physics import VehicleControl
 from tactics2d.traffic import ScenarioStatus, TrafficStatus
 
 
@@ -39,7 +40,7 @@ def test_parking_discrete_actions(seeded_map):
         model = env.scenario_manager.agent.physics_model
         commands = [(3, 0, 1), (1, -0.5, 0), (0, 0, 0), (2, 0.5, 0), (np.array(4), 0, -1)]
         for action, steering, accel in commands:
-            expected, _, _ = model.step(info["state"], accel, steering)
+            expected = model.step(info["state"], VehicleControl(steering, accel)).next_state
             _, _, terminated, truncated, info = env.step(action)
             state = info["state"]
             assert not terminated and not truncated
@@ -182,15 +183,14 @@ def test_racing_lane_departure(seeded_map):
 )
 def test_environment_rendering(env_type, render_mode, seeded_map):
     with env_type(render_mode=render_mode) as env:
+        # Both environments expose the camera image directly on reset and step.
+        # Unwrapping a sensor list here would hide an observation-space mismatch.
         observation, info = env.reset(seed=7)
         assert env.observation_space.contains(observation)
         env.action_space.seed(7)
         previous_frame = info["state"].frame
         for _ in range(3):
             observation, reward, terminated, truncated, info = env.step(env.action_space.sample())
-            # Racing returns the list of camera images, parking returns its only image.
-            if env_type is RacingEnv:
-                (observation,) = observation
             assert env.observation_space.contains(observation)
             assert np.isfinite(reward)
             assert info["state"].frame > previous_frame

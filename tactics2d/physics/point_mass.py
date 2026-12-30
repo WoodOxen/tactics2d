@@ -241,7 +241,9 @@ class PointMass(PhysicsModelBase[State]):
         return next_state
 
     def verify_state(self, state: State, last_state: State, interval: int = None) -> bool:
-        """This function provides a very rough check for the state transition. It checks whether the acceleration and the steering angle are within the range.
+        """Check the acceleration implied by displacement and the previous velocity.
+
+        A constrained transition requires velocity components or a speed and heading.
 
         Args:
             state (State): The new state of the traffic participant.
@@ -252,17 +254,17 @@ class PointMass(PhysicsModelBase[State]):
             True if the new state is valid, False otherwise.
         """
         interval = state.frame - last_state.frame if interval is None else interval
-        # Handle zero interval case
-        if interval == 0:
-            return True  # No time elapsed, state should be valid
-        dt = interval / 1000  # convert to second
-        denominator = 2 / dt**2
-        ax = (state.x - last_state.x - last_state.vx * dt) * denominator
-        ay = (state.y - last_state.y - last_state.vy * dt) * denominator
+        # At zero elapsed time, displacement tells us nothing about acceleration.
+        if interval == 0 or self.accel_range is None:
+            return True
+        velocity = last_state.velocity
+        if velocity is None:
+            return False
 
-        if self.accel_range is not None:
-            accel = np.linalg.norm([ax, ay])
-            if not self.accel_range[0] <= accel <= self.accel_range[1]:
-                return False
-
-        return True
+        vx, vy = velocity
+        # Solve displacement = v0 * dt + 0.5 * a * dt**2 for each axis, with dt in seconds.
+        dt = interval / 1000
+        scale = 2 / dt**2
+        ax = (state.x - last_state.x - vx * dt) * scale
+        ay = (state.y - last_state.y - vy * dt) * scale
+        return bool(self.accel_range[0] <= np.linalg.norm([ax, ay]) <= self.accel_range[1])

@@ -18,3 +18,9 @@ exports. Marker sizes use display units. Rendering leaves the input points uncha
 
 ::: tactics2d.display
     options: {toc_label: Display API}
+
+::: tactics2d.display.renderers
+    options: {toc_label: Renderers}
+
+::: tactics2d.display.renderers.web
+    options: {toc_label: Browser API}

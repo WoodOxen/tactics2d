@@ -12,9 +12,14 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from math import cos, isfinite, pi, sin
 from pathlib import Path
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 from urllib import error
+
+if TYPE_CHECKING:
+    from tactics2d.scenario import Scenario
 
 try:  # orjson serializes large frames several times faster than json.
     import orjson
@@ -191,6 +196,71 @@ class FrontendRenderer:
             "loop": loop,
         }
         return self._post("/api/preview/dataset", payload)
+
+    @staticmethod
+    def iter_scenario_frames(
+        scenario: Scenario,
+        *,
+        frame: int | None = None,
+        overview_range: float | None = None,
+        follow_range: float = 24,
+        lookahead: float = 10,
+    ) -> Iterator[dict[str, Any]]:
+        """Yield synchronized overview and ego-following frames without opening a connection.
+
+        The input needs a map and an ego with a heading at each requested frame.
+        Pass a zero-based frame index to seek, or omit it to play the full scenario.
+        The overview fits the ego path unless a range in metres is supplied, in which
+        case it tracks the ego with north up. The follow view is centred `lookahead`
+        metres ahead and spans `follow_range` metres either side of the centre.
+        Each record contains `frame_id`, elapsed seconds in `time` and a `payload`
+        for `send_frame`. The first record includes the map even on a seek.
+        Invalid frame indices, camera parameters or missing ego poses raise ValueError.
+        """
+        import numpy as np
+
+        from .preview import _sensor_payload
+        from .recording import _RecordingCamera
+
+        ego = scenario.ego
+        if ego is None or scenario.map_ is None:
+            raise ValueError("A browser recording requires a map and an ego participant")
+        times = scenario.frames
+        if frame is not None and (type(frame) is not int or not 0 <= frame < len(times)):
+            raise ValueError(f"Choose a frame from 0 to {len(times) - 1}")
+        if not isfinite(lookahead) or not isfinite(follow_range) or follow_range <= 0:
+            raise ValueError("Expected finite lookahead and a positive follow range")
+        if overview_range is None:
+            path = np.array([s.location for s in ego.trajectory.history_states.values()])
+            if not len(path):
+                raise ValueError("Missing ego trajectory")
+            center = ((path.min(axis=0) + path.max(axis=0)) / 2).tolist()
+            span = max(36, float(np.ptp(path, axis=0).max()) / 2 + 15)
+        elif not isfinite(overview_range) or overview_range <= 0:
+            raise ValueError("Expected a positive overview range")
+        camera = _RecordingCamera(scenario)
+        for i in range(len(times)) if frame is None else (frame,):
+            stamp = times[i]
+            state = ego.get_state(stamp) if ego.is_active(stamp) else None
+            if state is None or state.heading is None:
+                raise ValueError(f"Missing ego pose at {stamp} ms")
+            x, y = state.location
+            yaw = state.heading
+            if overview_range is not None:
+                center, span = (x, y), overview_range
+            ahead = x + lookahead * cos(yaw), y + lookahead * sin(yaw)
+            geometry = camera._geometry(stamp)
+            sensors = [
+                _sensor_payload(f"{scenario.id_}-overview", i, center, 0, span, geometry, 0.9),
+                _sensor_payload(
+                    f"{scenario.id_}-follow", i, ahead, yaw - pi / 2, follow_range, geometry, 0.9
+                ),
+            ]
+            if geometry["map_data"] is None:
+                for sensor in sensors:
+                    del sensor["map_data"]
+            payload = {"frame": i, "sensors": sensors, "remove_missing_sensors": True}
+            yield {"frame_id": i, "time": (stamp - times[0]) / 1000, "payload": payload}
 
     def send_frame(
         self,

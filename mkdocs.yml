@@ -8,6 +8,7 @@ site_author: WoodOxen
 repo_url: https://github.com/WoodOxen/tactics2d
 
 docs_dir: docs
+watch: [CHANGELOG.md, README.md, README.CN.md]
 nav:
   - Home: "index.md"
   - Installation: "installation.md"
@@ -151,6 +152,8 @@ plugins:
       handlers:
         python:
           options:
+            extensions:
+              - hooks/api_exports.py
             show_source: false
             heading_level: 2
             show_root_heading: true
@@ -177,6 +180,9 @@ markdown_extensions:
   - pymdownx.arithmatex:
       generic: true
   - pymdownx.details
+  - pymdownx.snippets:
+      base_path: !relative $config_dir
+      check_paths: true
   - pymdownx.superfences
   - pymdownx.emoji
 

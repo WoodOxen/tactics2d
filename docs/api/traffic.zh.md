@@ -8,14 +8,7 @@
 
 ## 回放录制数据
 
-```python
-from tactics2d.traffic import ScenarioReplay, ScenarioStatus
-
-replay = ScenarioReplay(scene)
-states = replay.get_observation()
-while replay.scenario_status != ScenarioStatus.COMPLETED:
-    states = replay.update()
-```
+--8<-- "docs/api/traffic.md:replay"
 
 观测按 ID 返回 `replay.frame` 时刻的独立状态副本，时间单位为绝对毫秒。移动参与者缺帧时不出现在当帧观测中。
 静态障碍物在声明的有效期内持续可见，重置后也遵循这一规则。

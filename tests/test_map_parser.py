@@ -65,6 +65,16 @@ def test_lanelet2_parser(trajectory_root, sample_path, map_folder, map_configs):
             assert all(lane.centerline().length > 0 for lane in map_.lanes.values()), path
 
 
+def test_xodr_header_exposes_metadata_and_crs_without_roads():
+    header = ET.fromstring(
+        '<header name="sample" revMajor="1" revMinor="8">'
+        "<geoReference>+proj=utm +zone=32 +datum=WGS84 +units=m</geoReference></header>"
+    )
+    info, crs = XODRParser().load_header(header)
+    assert (info["name"], info["revMajor"], info["revMinor"]) == ("sample", "1", "8")
+    assert crs.to_epsg() == 32632
+
+
 @pytest.mark.integration
 def test_xodr_ring_closes_within_one_sample():
     map_ = XODRParser().parse(str(XODR_SAMPLES / "ring.xodr"))

@@ -117,7 +117,7 @@ def test_pygame_render_manager_binds_and_removes_missing_sensor():
 
 @pytest.mark.parametrize("reset", [False, True])
 def test_removing_bound_sensor_releases_the_camera(reset):
-    from tactics2d.display import RenderManager
+    from tactics2d.display.renderers import RenderManager
     from tactics2d.display.sensor import BEVCamera
 
     manager = RenderManager(windows_size=(32, 32), off_screen=True)

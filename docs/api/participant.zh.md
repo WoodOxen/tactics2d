@@ -14,14 +14,12 @@
 优先使用实测值，其次使用数据集默认值，最后由参与者模板补齐。骑行者的轮廓由长宽决定，
 行人的半径为宽度的一半。
 
-有可用物理模型且启用校验时，`Vehicle.add_state` 先记录初始状态，再逐次校验状态转移。
-物理模型拒绝转移时抛出 `RuntimeError`，已有轨迹和当前位姿保持不变。
+启用 `verify=True` 时，若未提供物理模型且无法根据参与者参数创建模型，构造时会抛出 `ValueError`。
+`add_state()` 和 `bind_trajectory()` 遇到不可行的状态转移都抛出 `RuntimeError`，并保留原轨迹。
 
 ## 重采样单条轨迹
 
-```python
-track = trajectory.resample(time_range=(0, 4000), fps=10, max_gap_ms=100)
-```
+--8<-- "docs/api/participant.md:resample"
 
 返回的轨迹与输入相互独立。时间网格由 `frame_grid(0, 4000, 10)` 生成，单位为绝对毫秒，右端点不包含在内。
 插值只使用窗内两条观测，航向取最短转角。`max_gap_ms=0` 时只保留精确命中的观测。

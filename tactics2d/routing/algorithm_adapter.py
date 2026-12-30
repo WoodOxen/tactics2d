@@ -5,8 +5,7 @@
 
 from typing import Callable, Dict, List, Tuple
 
-from tactics2d.search.a_star import AStar
-from tactics2d.search.dijkstra import Dijkstra
+from tactics2d.search import AStar, Dijkstra
 
 from .graph_builder import RoutingGraph
 

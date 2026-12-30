@@ -11,6 +11,7 @@ import pytest
 from tactics2d.behavior.trajectory_processing import resample_trajectory
 from tactics2d.participant.element import Obstacle, Pedestrian
 from tactics2d.participant.trajectory import State, Trajectory, frame_grid
+from tactics2d.participant.trajectory.sampling import sample_poses_us
 from tactics2d.physics import PointMass
 from tactics2d.scenario import Region, Scenario, ScenarioBuilder
 
@@ -44,6 +45,39 @@ def test_windowed_observations_and_shortest_heading():
     assert track.resample((50, 200), fps=20).frames == [100]
     assert track.resample((0, 200), fps=20, max_gap_ms=0).frames == [0, 100]
     assert not track.resample((300, 500), fps=10)
+
+
+def test_microsecond_grid_preserves_heading_and_derives_velocity_within_track():
+    times = [100_001, 600_003]
+    poses = np.array([[0, 3, radians(179)], [4, 3, radians(-179)]])
+    grid = [99_999, 100_001, 350_002, 600_003, 601_000]
+    states, labels = sample_poses_us(times, poses, grid, max_gap_us=500_002)
+    assert list(states) == [100, 350, 600]
+    assert labels == [350]
+    assert states[350].location == pytest.approx((2, 3))
+    assert abs(states[350].heading) == pytest.approx(pi)
+    assert states[350].velocity == pytest.approx((4 / 0.500002, 0))
+    assert poses[1, 2] == radians(-179)
+
+
+@pytest.mark.parametrize("indices,gap_us", [([3, 5], 700_000), ([3, 4], 900_000)])
+def test_microsecond_sampling_never_crosses_missing_or_distant_observations(indices, gap_us):
+    states, labels = sample_poses_us(
+        [0, gap_us],
+        [[0, 0, 0], [1, 0, 0]],
+        [0, 400_000, gap_us],
+        max_gap_us=750_000,
+        sample_indices=indices,
+    )
+    assert list(states) == [0, gap_us // 1000]
+    assert states[0].velocity is None
+    assert not labels
+
+
+@pytest.mark.parametrize("times,grid", [([1, 1], [1]), ([1, 2], [1, 2]), ([1.5, 2], [1])])
+def test_microsecond_sampling_rejects_ambiguous_clocks(times, grid):
+    with pytest.raises(ValueError):
+        sample_poses_us(times, [[0, 0, 0], [1, 0, 0]], grid, max_gap_us=10)
 
 
 def test_unknown_source_frequency_requires_explicit_gap():

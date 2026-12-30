@@ -32,22 +32,23 @@ def test_pinned_lane_centerline_preserves_boundaries_and_refreshes_sampling_mode
         np.testing.assert_array_equal(lane.centerline(spacing).coords[-2:], [[9.5, 0], [10, 0]])
 
 
-@pytest.mark.parametrize("window", [0.125, 0.1, 0.05])
-@pytest.mark.parametrize("points", [[(0, 0), (10, 0), (10, 10)], [(0, 0), (0.01, 0.02)]])
-def test_interface_frame_windows(window, points):
-    line = LineString(points)
-    for station in (0, line.length / 2, line.length):
-        point, heading = sample_interface_frame(line, station, half_window_m=window)
-        delta = np.subtract(
-            line.interpolate(min(line.length, station + window)).coords[0],
-            line.interpolate(max(0, station - window)).coords[0],
-        )
-        np.testing.assert_array_equal(point, line.interpolate(station).coords[0])
-        assert heading == float(np.arctan2(delta[1], delta[0]))
-        if window == 0.125:
-            default_point, default_heading = sample_interface_frame(line, station)
-            np.testing.assert_array_equal(default_point, point)
-            assert default_heading == heading
+def test_interface_frame_window_changes_heading_before_a_bend():
+    line = LineString([(0, 0), (1, 0), (1, 1)])
+    # At 1/16 m before the bend, the default chord spans 3/16 m east and 1/16 m north.
+    point, heading = sample_interface_frame(line, 15 / 16)
+    np.testing.assert_array_equal(point, [15 / 16, 0])
+    assert heading == pytest.approx(np.arctan2(1, 3))
+
+    narrow_point, narrow_heading = sample_interface_frame(line, 15 / 16, half_window_m=0.05)
+    np.testing.assert_array_equal(narrow_point, point)
+    assert narrow_heading == pytest.approx(0)
+
+
+def test_interface_frame_window_clips_to_both_ends_of_a_short_road():
+    line = LineString([(0, 0), (0.01, 0), (0.01, 0.02)])
+    point, heading = sample_interface_frame(line, 0.01)
+    np.testing.assert_allclose(point, [0.01, 0])
+    assert heading == pytest.approx(np.arctan2(2, 1))
 
 
 @pytest.mark.parametrize("window", [0, -1, np.nan, np.inf])

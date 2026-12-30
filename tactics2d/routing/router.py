@@ -3,17 +3,18 @@
 
 """Main routing entry point."""
 
-from typing import Callable, Dict, Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Dict, Iterable, Optional, Sequence
 
 import numpy as np
 
 from tactics2d.geometry import polyline
 from tactics2d.map.element import Map
 
-from .algorithm_adapter import AlgorithmAdapter
 from .cost_builder import RoutingCostFunction
-from .graph_builder import GraphBuilder, RoutingGraph
 from .route import Route, RouteSegment
+
+if TYPE_CHECKING:
+    from .graph_builder import RoutingGraph
 
 
 class Router:
@@ -119,7 +120,10 @@ class Router:
             self._plan_on_graph(map_, graph, route, heuristic)
         return routes
 
-    def _build_graph(self, map_: Map) -> RoutingGraph:
+    def _build_graph(self, map_: Map) -> "RoutingGraph":
+        # Only route planning needs the SciPy graph and search algorithms.
+        from .graph_builder import GraphBuilder
+
         return GraphBuilder(
             participant=self.participant,
             include_neighbors=self.include_neighbors,
@@ -135,10 +139,12 @@ class Router:
     @staticmethod
     def _plan_on_graph(
         map_: Map,
-        routing_graph: RoutingGraph,
+        routing_graph: "RoutingGraph",
         route: Route,
         heuristic: Optional[Callable[[int, int], float]],
     ) -> None:
+        from .algorithm_adapter import AlgorithmAdapter
+
         start_lane_id, goal_lane_id = route.start_lane_id, route.goal_lane_id
         # Both directions of a two-way lane occupy the same centerline.
         # Nearest-point matching alone cannot distinguish them.

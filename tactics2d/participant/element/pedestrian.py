@@ -71,10 +71,9 @@ class Pedestrian(ParticipantBase):
         """
         super().__init__(id_, type_, trajectory, **kwargs)
 
-        self.physics_model = kwargs.get("physics_model")
-        self._auto_physics = None
+    def _configure_motion(self):
         self.load_from_template(
-            type_ if type_ in PEDESTRIAN_TEMPLATE else "adult_male", overwrite=False
+            self.type_ if self.type_ in PEDESTRIAN_TEMPLATE else "adult_male", overwrite=False
         )
 
     @property
@@ -108,17 +107,6 @@ class Pedestrian(ParticipantBase):
             self.physics_model = self._auto_physics = PointMass(
                 speed_range=self.speed_range, accel_range=self.accel_range
             )
-
-    def bind_trajectory(self, trajectory: Trajectory):
-        """This function binds a trajectory to the pedestrian.
-
-        Args:
-            trajectory (Trajectory): The trajectory to bind.
-
-        Raises:
-            TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
-        """
-        self._bind_trajectory(trajectory, "Pedestrian")
 
     def get_pose(self, frame: int = None) -> Tuple[Tuple[float, float], float]:
         """This function gets the pose of the pedestrian at the requested frame.

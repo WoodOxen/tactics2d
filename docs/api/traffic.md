@@ -8,6 +8,7 @@ Detect events such as collisions and lane departures. In [simulation environment
 
 ## Replay a recording
 
+<!-- --8<-- [start:replay] -->
 ```python
 from tactics2d.traffic import ScenarioReplay, ScenarioStatus
 
@@ -16,6 +17,7 @@ states = replay.get_observation()
 while replay.scenario_status != ScenarioStatus.COMPLETED:
     states = replay.update()
 ```
+<!-- --8<-- [end:replay] -->
 
 The observation maps active IDs to independent states at `replay.frame` (absolute ms).
 A missing frame removes a moving actor from that observation. Static obstacles remain

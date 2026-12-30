@@ -14,12 +14,18 @@ from tactics2d.participant.trajectory import State
 from .physics_model_base import PhysicsModelBase, StepResultT
 
 
+class VehicleControl(NamedTuple):
+    """Steering angle in radians and longitudinal acceleration in m/s²."""
+
+    steering: float
+    acceleration: float
+
+
 class SingleTrackStep(NamedTuple):
-    """Next state, applied acceleration (m/s²) and steering angle (rad)."""
+    """Next state and the control applied after steering and acceleration limits."""
 
     next_state: State
-    accel: float
-    delta: float
+    control: VehicleControl
 
 
 def _single_track_range(value):
@@ -52,11 +58,17 @@ class SingleTrackModelBase(PhysicsModelBase[StepResultT]):
             if self.interval is not None:
                 self.delta_t = min(self.delta_t, self.interval)
 
-    def _step_inputs(self, accel, delta, interval):
+    def _step_inputs(self, control: VehicleControl, interval: int | None):
         """Apply control limits and choose the elapsed time in milliseconds."""
-        accel = np.clip(accel, *self.accel_range) if self.accel_range is not None else accel
-        delta = np.clip(delta, *self.steer_range) if self.steer_range is not None else delta
-        return accel, delta, self.interval if interval is None else interval
+        if not isinstance(control, VehicleControl):
+            raise TypeError("control must be a VehicleControl")
+        steering, acceleration = control
+        if self.steer_range is not None:
+            steering = np.clip(steering, *self.steer_range)
+        if self.accel_range is not None:
+            acceleration = np.clip(acceleration, *self.accel_range)
+        interval = self.interval if interval is None else interval
+        return VehicleControl(steering, acceleration), interval
 
     def _integration_steps(self, interval):
         """Iterate substep durations in seconds, including any fractional final step."""
@@ -113,10 +125,11 @@ class SingleTrackModelBase(PhysicsModelBase[StepResultT]):
         if interval == 0:
             return True  # No time elapsed, state should be valid
         dt = float(interval) / 1000
-        last_speed = last_state.speed
-
         if None in [self.steer_range, self.speed_range, self.accel_range]:
             return True
+        last_speed = last_state.speed
+        if None in (last_speed, state.speed, last_state.heading, state.heading):
+            return False
 
         steer_range = np.array(self.steer_range)
         beta_range = np.arctan(self.lr / self.wheel_base * steer_range)

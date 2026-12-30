@@ -6,11 +6,12 @@
 import json
 import logging
 from itertools import islice
-from math import inf, pi
+from math import atan2, inf, pi
 from pathlib import Path
 
 import pandas as pd
 import pytest
+from pyproj import Proj
 
 from tactics2d.dataset_parser import (
     Argoverse2Parser,
@@ -22,6 +23,7 @@ from tactics2d.dataset_parser import (
     NGSIMParser,
     TrajectoryParseResult,
 )
+from tactics2d.map.map_config import IND_MAP_CONFIG
 from tactics2d.participant.element import Cyclist, Obstacle, Other, Pedestrian, Vehicle
 from tactics2d.scenario import ParticipantFilter, Scenario, ScenarioBuilder
 
@@ -173,8 +175,7 @@ def test_ngsim_precise_ids_and_filtered_millisecond_range(tmp_path):
     assert stats.loc[id_ - 1, "num_Lane_Change"] == 0
 
 
-@pytest.mark.parametrize("track_id,kind", [("001", "bus"), ("1", "motorcycle")])
-def test_av2_string_track_ids_and_vehicle_types(tmp_path, track_id, kind):
+def test_av2_string_track_ids_and_vehicle_types(tmp_path):
     pytest.importorskip("fastparquet")
     path = tmp_path / "tracks.parquet"
     pd.DataFrame(
@@ -192,6 +193,7 @@ def test_av2_string_track_ids_and_vehicle_types(tmp_path, track_id, kind):
     result = Argoverse2Parser().parse_trajectory(path.name, tmp_path)
     assert isinstance(result, TrajectoryParseResult)
     actors, times = result
+    assert times == (100, 100)
     assert {pid: p.type_ for pid, p in actors.items()} == {
         "001": "bus",
         "1": "motorcycle",
@@ -208,32 +210,35 @@ def test_av2_string_track_ids_and_vehicle_types(tmp_path, track_id, kind):
         start_time_ms=100,
         duration_s=0.1,
         fps=10,
-        participant_filter=ParticipantFilter(types=(kind,)),
+        participant_filter=ParticipantFilter(types=("bus", "motorcycle")),
     )
     scene.save(tmp_path / "av2.tactics")
-    restored = Scenario.load(tmp_path / "av2.tactics")
-    assert list(restored.participants) == [track_id]
-    assert restored.participants[track_id].type_ == kind
-    assert restored.participants[track_id].geometry.equals(actors[track_id].geometry)
+    restored = Scenario.load(tmp_path / "av2.tactics").participants
+    assert {pid: p.type_ for pid, p in restored.items()} == {"001": "bus", "1": "motorcycle"}
+    assert restored["001"].geometry.equals(actors["001"].geometry)
+    assert restored["1"].geometry.equals(actors["1"].geometry)
 
 
 def test_levelx_zero_and_missing_dimensions_use_per_axis_defaults(tmp_path):
     (tmp_path / "00_tracksMeta.csv").write_text(
         "trackId,initialFrame,finalFrame,class,length,width\n"
-        "1,1,1,pedestrian,0,NaN\n2,1,1,bicycle,2.1,0\n"
+        "1,1,1,pedestrian,0,NaN\n2,1,1,bicycle,2.1,0\n3,1,1,truck_bus,9.12,2.5\n"
     )
     (tmp_path / "00_tracks.csv").write_text(
         "trackId,frame,xCenter,yCenter,heading,xVelocity,yVelocity,xAcceleration,yAcceleration\n"
-        "1,1,1,0,0,1,0,0,0\n2,1,2,0,0,1,0,0,0\n"
+        "1,1,1,0,0,1,0,0,0\n2,1,2,0,0,1,0,0,0\n3,1,3,0,0,1,0,0,0\n"
     )
     actors = LevelXParser("inD").parse_trajectory(0, tmp_path).participants
     assert (actors[1].length, actors[1].geometry) == (0.24, 0.2)
     assert (actors[2].length, actors[2].width) == (2.1, 0.65)
     assert actors[2].geometry.is_valid
+    assert actors[1].source_dimensions == (None, None)
+    assert actors[2].source_dimensions == (2.1, None)
+    assert (actors[3].category, actors[3].type_) == ("truck_bus", "bus")
+    assert actors[3].source_dimensions == (9.12, 2.5)
 
 
 def test_levelx_windows_keep_only_observed_participants(tmp_path):
-    (tmp_path / "00_recordingMeta.csv").write_text("locationId\n0\n")
     (tmp_path / "00_tracksMeta.csv").write_text(
         "trackId,initialFrame,finalFrame,class,length,width\n"
         "1,1,3,unlisted,4.5,2.0\n2,1,3,car,4.5,2.0\n"
@@ -290,6 +295,67 @@ def test_levelx_preserves_source_order_motion_columns_and_gaps(tmp_path):
     path.write_text(header + "".join(reversed(rows)))
     with pytest.raises(KeyError, match="early time stamp"):
         parser.parse_trajectory(1, tmp_path)
+
+
+def test_levelx_recording_uses_exact_utm_origin_without_track_files(tmp_path):
+    (tmp_path / "01_recordingMeta.csv").write_text(
+        "locationId,frameRate,xUtmOrigin,yUtmOrigin\n2,25,295620.9575,5628102.04258\n"
+    )
+    parser = LevelXParser("inD")
+    meta = parser.parse_recording("01_tracks.csv", tmp_path)
+    assert meta["location"] == parser.get_location(1, tmp_path) == 2
+    assert meta["fps"] == 25
+    config = meta["map_config"]
+    assert config["osm_file"] == "inD_2.osm"
+    projection = Proj(**config["project_rule"])
+    assert projection(*config["gps_origin"]) == pytest.approx(
+        (295620.9575, 5628102.04258), abs=1e-6
+    )
+    assert config["gps_origin"] != IND_MAP_CONFIG["inD_2"]["gps_origin"]
+    config["project_rule"]["zone"] = 31
+    assert IND_MAP_CONFIG["inD_2"]["project_rule"]["zone"] == 32
+
+    (tmp_path / "01_recordingMeta.csv").write_text("locationId,frameRate,xUtmOrigin\n2,25,295620\n")
+    with pytest.raises(ValueError, match="UTM origin"):
+        parser.parse_recording(1, tmp_path)
+
+
+def test_highd_position_and_velocity_use_the_same_scale(tmp_path):
+    (tmp_path / "02_recordingMeta.csv").write_text(
+        "locationId,frameRate,upperLaneMarkings,lowerLaneMarkings\n2,25,5;12,18;25\n"
+    )
+    (tmp_path / "02_tracksMeta.csv").write_text(
+        "id,initialFrame,finalFrame,class,width,height\n7,1,2,Car,4.5,2\n"
+    )
+    (tmp_path / "02_tracks.csv").write_text(
+        "id,frame,x,y,width,height,xVelocity,yVelocity,xAcceleration,yAcceleration\n"
+        "7,1,1,2,4.5,2,3,4,0,2\n7,2,1,3,4.5,2,3,4,0,\n"
+    )
+    parser = LevelXParser("highD")
+    actors, times = parser.parse_trajectory(2, tmp_path, ids=["7"])
+    actor = actors[7]
+    assert (actor.category, actor.source_dimensions) == ("Car", (4.5, 2.0))
+    state, last = actor.get_states()
+    scale = last.y - state.y
+    assert scale < 0
+    assert state.velocity == pytest.approx((3, 4 * scale))
+    assert state.acceleration == pytest.approx((0, 2 * scale))
+    assert state.heading == pytest.approx(atan2(4 * scale, 3))
+    assert last.ay is None and last.source_ay is None
+    scene = ScenarioBuilder(actors, time_range=times).build(
+        start_time_ms=40, duration_s=0.08, fps=25, ego_id=7
+    )
+    path = tmp_path / "highd.tactics"
+    scene.save(path)
+    restored = Scenario.load(path).ego.get_state(40)
+    assert (restored.source_vy, restored.source_ay) == (4, 2)
+    assert restored.velocity == state.velocity
+
+    (tmp_path / "02_recordingMeta.csv").write_text(
+        "locationId,frameRate,upperLaneMarkings,lowerLaneMarkings\n2,25,5;12,18;5\n"
+    )
+    with pytest.raises(ValueError, match="outer markings"):
+        parser.parse_trajectory(2, tmp_path)
 
 
 def test_citysim_filters_before_measuring_first_box(tmp_path):
@@ -386,7 +452,8 @@ def test_interaction_pedestrian_ids_follow_source_order(tmp_path):
     parser = InteractionParser()
     path = tmp_path / "pedestrian_tracks_000.csv"
     path.write_text("track_id,timestamp_ms,x,y,vx,vy\nP8,100,1,1,1,0\nP4,100,2,3,0,1\n")
-    actors, times = parser.parse_pedestrians({}, path)
+    actors, times = parser.parse_trajectory(path.name, tmp_path)
+    assert times == parser.get_time_range(0, tmp_path) == (100, 100)
     assert [(pid, p.source_id) for pid, p in actors.items()] == [(0, "P8"), (1, "P4")]
     scene = ScenarioBuilder(actors, time_range=times).build(
         start_time_ms=100, duration_s=0.1, fps=10, ego_id=0

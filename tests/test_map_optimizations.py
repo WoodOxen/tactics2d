@@ -4,7 +4,6 @@
 """Tests for map performance optimizations."""
 
 import pickle
-import xml.etree.ElementTree as ET
 from contextlib import nullcontext
 
 import numpy as np
@@ -16,9 +15,10 @@ from tactics2d.map.parser import XODRParser
 
 
 @pytest.mark.map_parser
-def test_xodr_single_width_record_uses_section_distance():
-    road = ET.fromstring(
-        """<road id="1">
+def test_xodr_single_width_record_uses_section_distance(tmp_path):
+    source = tmp_path / "width.xodr"
+    source.write_text(
+        """<OpenDRIVE><road id="1">
             <planView><geometry s="0" x="0" y="0" hdg="0" length="2"><line/></geometry></planView>
             <lanes>
                 <laneOffset s="0" a="0.75" b="0" c="0" d="0"/>
@@ -29,9 +29,9 @@ def test_xodr_single_width_record_uses_section_distance():
                     <width sOffset="0" a="3.25" b="0.5" c="0.25" d="-0.125"/>
                 </lane></right></laneSection>
             </lanes>
-        </road>"""
+        </road></OpenDRIVE>"""
     )
-    (first, second), _, _ = XODRParser().load_road(road)
+    first, second = XODRParser().parse(str(source)).lanes.values()
     np.testing.assert_allclose(np.asarray(first.right_side.coords)[:, 1], -2.5)
     assert second.right_side.coords[0] == pytest.approx((1, -2.5))
     assert second.right_side.coords[-1] == pytest.approx((2, -3.125))
@@ -50,18 +50,21 @@ def test_xodr_single_width_record_uses_section_distance():
     ],
     ids=["short-chord-and-reversal", "normalized-right-angle"],
 )
-def test_xodr_boundary_filters_interior_points_and_keeps_endpoints(segments, offset, expected):
+def test_xodr_boundary_filters_interior_points_and_keeps_endpoints(
+    tmp_path, segments, offset, expected
+):
     plan = "".join(
         f'<geometry s="{s}" x="{s}" y="0" hdg="{heading}" length="{length}"><line/></geometry>'
         for s, length, heading in segments
     )
-    road = ET.fromstring(
-        f"""<road id="1">
+    source = tmp_path / "boundary.xodr"
+    source.write_text(
+        f"""<OpenDRIVE><road id="1">
             <planView>{plan}</planView>
             <lanes>{offset}<laneSection s="0"><center><lane id="0"/></center></laneSection></lanes>
-        </road>"""
+        </road></OpenDRIVE>"""
     )
-    _, (marking,), _ = XODRParser().load_road(road)
+    (marking,) = XODRParser().parse(str(source)).roadlines.values()
     np.testing.assert_allclose(marking.geometry.coords, expected, atol=1e-12)
 
 

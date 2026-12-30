@@ -6,17 +6,10 @@
 
 ## 构建和读取一个窗口
 
-将[解析器](dataset_parser.zh.md)返回的参与者字典和时间区间作为 `people, times`。没有地图时传 `map_=None`。
-下面使用主车 ID 为 `"AV"` 的 Argoverse 2 录制。
+将[解析器](dataset_parser.zh.md)返回的 `people, times` 传给 [ScenarioBuilder](#tactics2d.scenario.ScenarioBuilder)。
+缺少地图时传 `None`。只有地图时直接构造 [Scenario](#tactics2d.scenario.Scenario)。
 
-```python
-from tactics2d.scenario import Scenario, ScenarioBuilder, validate_manifests
-
-builder = ScenarioBuilder(people, map_, times, recording_id="av2/recording-01")
-scene = builder.build(start_time_ms=times[0], duration_s=4, fps=10, ego_id="AV")
-scene.save("example.tactics")
-sample = Scenario.load("example.tactics")
-```
+--8<-- "docs/api/scenario.md:window"
 
 [场景导出教程](../tutorial/scenario_export.zh.md)介绍批量转换、`export_config`、标注与回放。
 
@@ -43,18 +36,13 @@ sample = Scenario.load("example.tactics")
 
 将筛选器传给 `ScenarioBuilder` 可获得独立的窗口副本。对已采样的窗口，也可以直接调用 `ParticipantFilter.select` 筛选参与者。
 
-```python
-from tactics2d.scenario import ParticipantFilter
-
-policy = ParticipantFilter(types=("vehicle",))
-selected = policy.select(scene.participants, region=None, required=set(), fps=scene.fps)
-```
+--8<-- "docs/api/scenario.md:select"
 
 `region` 接受多边形或多重多边形，传 `None` 跳过空间筛选。`required` 是必选 ID 集合，无必选对象时传 `set()`。
 `fps` 是窗口采样频率（Hz），须大于零。返回的新字典和 `custom_filter` 回调都引用传入的参与者，请只读使用。
 位置使用米，航向使用弧度。并行导出时回调应线程安全。
 
-`MapFilter` 沿用[局部地图提取](map.zh.md)规则。默认 `select` 保留完整要素，`clip` 仅裁剪可恢复的连续几何。各窗口共用源地图索引。信号状态同时受场景窗口和录制结束时刻限制。被移除的车道关系见 `external_links`。用 `validate()` 查看缺帧、越界和地图诊断。
+[MapFilter](map.zh.md#tactics2d.map.extraction.MapFilter) 沿用[局部地图提取](map.zh.md)规则。默认 `select` 保留完整要素，`clip` 仅裁剪可恢复的连续几何。各窗口共用源地图索引。信号状态同时受场景窗口和录制结束时刻限制。被移除的车道关系见 `external_links`。用 [`validate()`](#tactics2d.scenario.Scenario.validate) 查看缺帧、越界和地图诊断。
 
 ## 文件格式
 
