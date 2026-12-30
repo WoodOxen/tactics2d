@@ -201,22 +201,45 @@ class Dubins:
         Returns:
             paths (list): Candidate paths, with ``None`` for infeasible curve types.
         """
-        # create a new coordinate system with the start point as the origin
-        theta = np.arctan2(end_point[1] - start_point[1], end_point[0] - start_point[0])
-        d = np.linalg.norm(end_point - start_point) / self.radius
-        alpha = np.mod(start_heading - theta, 2 * np.pi)
-        beta = np.mod(end_heading - theta, 2 * np.pi)
+        dx, dy = end_point - start_point
+        d = np.hypot(dx, dy) / self.radius
+        if dx == dy == 0:
+            # The chord has no bearing. Align the frame with the starting heading
+            # so a stationary pose cannot acquire a full turn from angle wraparound.
+            alpha = 0.0
+            beta = end_heading - start_heading
+            turns = np.rint(beta / (2 * np.pi))
+            if turns and abs(beta - turns * 2 * np.pi) <= np.spacing(abs(beta)):
+                beta = 0.0
+        else:
+            theta = np.arctan2(dy, dx)
+            alpha = np.mod(start_heading - theta, 2 * np.pi)
+            beta = np.mod(end_heading - theta, 2 * np.pi)
 
-        paths = [
-            self._set_path(self._LRL(alpha, beta, d), "LRL"),
-            self._set_path(self._RLR(alpha, beta, d), "RLR"),
-            self._set_path(self._LSL(alpha, beta, d), "LSL"),
-            self._set_path(self._RSL(alpha, beta, d), "RSL"),
-            self._set_path(self._RSR(alpha, beta, d), "RSR"),
-            self._set_path(self._LSR(alpha, beta, d), "LSR"),
-        ]
+        families = (
+            ("LRL", self._LRL),
+            ("RLR", self._RLR),
+            ("LSL", self._LSL),
+            ("RSL", self._RSL),
+            ("RSR", self._RSR),
+            ("LSR", self._LSR),
+        )
+        if alpha == beta == 0:
+            # Keep even very short forward motions distinct from a stationary
+            # pose. The general formulas can round 2 + d**2 back to 2.
+            straight = (0.0, d, 0.0)
+            three_turns = None
+            if d <= 4:
+                # The middle turn center is two radii from each outer center.
+                # The resulting isosceles triangle has half-base d/2.
+                turn = np.pi - np.arcsin(d / 4) if d else 0.0
+                three_turns = (turn, 2 * turn, turn)
+            return [
+                self._set_path(straight if "S" in kind else three_turns, kind)
+                for kind, _ in families
+            ]
 
-        return paths
+        return [self._set_path(solve(alpha, beta, d), kind) for kind, solve in families]
 
     def get_path(
         self,

@@ -9,6 +9,16 @@ from __future__ import annotations
 import numpy as np
 
 
+def _polyline_stations(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Keep one vertex per arc-length coordinate, including on paths that double back."""
+    lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
+    keep = lengths != 0
+    if not keep.all():
+        points = points[np.r_[True, keep]]
+        lengths = lengths[keep]
+    return points, np.r_[0.0, np.cumsum(lengths)]
+
+
 class ParamPoly3:
     """This class implements a parametric cubic polynomial curve interpolation."""
 
@@ -74,9 +84,9 @@ class ParamPoly3:
     def fit(pts: np.ndarray) -> tuple | None:
         """Fit a paramPoly3 curve to a polyline segment.
 
-        Transforms the segment to a local frame (origin at start, x-axis along
-        initial heading), then fits cubic polynomials U(p) and V(p) where p is
-        the normalised arc-length parameter in [0, 1].
+        Fit in a local frame with the x-axis along the endpoint chord. Both
+        endpoints are fixed so adjacent segments meet. The parameter p is the
+        normalised polyline arc length in [0, 1].
 
         Args:
             pts (np.ndarray): Polyline points in world coordinates. Shape (N, 2).
@@ -98,46 +108,37 @@ class ParamPoly3:
         if len(pts) < 2:
             return None
 
+        pts, stations = _polyline_stations(pts)
+        total = float(stations[-1])
+        if total < 1e-6:
+            return None
+
         x0, y0 = float(pts[0, 0]), float(pts[0, 1])
         dx = float(pts[-1, 0] - pts[0, 0])
         dy = float(pts[-1, 1] - pts[0, 1])
         hdg = float(np.arctan2(dy, dx)) if (abs(dx) + abs(dy)) > 1e-9 else 0.0
 
         cos_h, sin_h = np.cos(hdg), np.sin(hdg)
-        diffs = np.diff(pts, axis=0)
-        seg_lengths = np.linalg.norm(diffs, axis=1)
-        total = float(seg_lengths.sum())
-        if total < 1e-6:
-            return None
+        uv = (pts - pts[0]) @ np.array([[cos_h, -sin_h], [sin_h, cos_h]])
 
-        s_cum = np.concatenate([[0.0], np.cumsum(seg_lengths)])
-        p = s_cum / total
-
-        local = pts - pts[0]
-        u = local[:, 0] * cos_h + local[:, 1] * sin_h
-        v = -local[:, 0] * sin_h + local[:, 1] * cos_h
-
-        coeffs_u = np.polyfit(p, u, 3)[::-1]
-        coeffs_v = np.polyfit(p, v, 3)[::-1]
-
-        return (
-            x0,
-            y0,
-            hdg,
-            total,
-            float(coeffs_u[0]),
-            float(coeffs_u[1]),
-            float(coeffs_u[2]),
-            float(coeffs_u[3]),
-            float(coeffs_v[0]),
-            float(coeffs_v[1]),
-            float(coeffs_v[2]),
-            float(coeffs_v[3]),
-        )
+        # Both corrections in p * end + p(1-p) * (a + p*b) vanish at the
+        # endpoints. Two vertices give a line and three determine a quadratic.
+        corrections = np.zeros((2, 2))
+        terms = min(len(pts) - 2, 2)
+        if terms:
+            p = stations[1:-1, None] / total
+            weight = p * (1 - p)
+            basis = np.hstack((weight, p * weight))[:, :terms]
+            corrections[:terms] = np.linalg.lstsq(basis, uv[1:-1] - p * uv[-1], rcond=None)[0]
+        a, b = corrections
+        coefficients = np.vstack((np.zeros(2), uv[-1] + a, b - a, -b))
+        return (x0, y0, hdg, total, *coefficients.T.ravel().tolist())
 
 
 def split_polyline(pts: list | np.ndarray, max_seg_length: float = 20.0) -> list[np.ndarray]:
     """Split a polyline into segments no longer than *max_seg_length*.
+
+    Adjacent segments share a boundary point interpolated along the polyline.
 
     Args:
         pts (list | np.ndarray): Polyline points. Shape (N, 2).
@@ -158,10 +159,8 @@ def split_polyline(pts: list | np.ndarray, max_seg_length: float = 20.0) -> list
     if len(arr) < 2:
         return [arr]
 
-    diffs = np.diff(arr, axis=0)
-    lens = np.linalg.norm(diffs, axis=1)
-    cumulative_lengths = np.concatenate([[0.0], np.cumsum(lens)])
-    total = cumulative_lengths[-1]
+    vertices, stations = _polyline_stations(arr)
+    total = stations[-1]
 
     if total <= max_seg_length:
         return [arr]
@@ -169,16 +168,18 @@ def split_polyline(pts: list | np.ndarray, max_seg_length: float = 20.0) -> list
     n_segs = max(1, int(np.ceil(total / max_seg_length)))
     breaks = np.linspace(0, total, n_segs + 1)
 
-    segments = []
-    for i in range(n_segs):
-        s0, s1 = breaks[i], breaks[i + 1]
-        mask = (cumulative_lengths >= s0 - 1e-9) & (cumulative_lengths <= s1 + 1e-9)
-        seg = arr[mask]
-        if len(seg) < 2:
-            idx0 = np.searchsorted(cumulative_lengths, s0)
-            idx1 = np.searchsorted(cumulative_lengths, s1)
-            seg = arr[max(0, idx0) : min(len(arr), idx1 + 1)]
-        if len(seg) >= 2:
-            segments.append(seg)
+    # Accumulated roundoff can put a cut just beside a vertex, leaving an
+    # almost-zero edge that makes the polynomial fit ill-conditioned.
+    midpoints = (stations[:-1] + stations[1:]) / 2
+    nearest = stations[np.searchsorted(midpoints, breaks)]
+    tolerance = len(stations) * np.spacing(total)
+    breaks = np.where(np.abs(breaks - nearest) <= tolerance, nearest, breaks)
+    cuts = np.column_stack([np.interp(breaks, stations, coord) for coord in vertices.T])
 
-    return segments if segments else [arr]
+    # Keep only strictly interior vertices so cuts on existing vertices occur once.
+    starts = np.searchsorted(stations, breaks[:-1], side="right")
+    stops = np.searchsorted(stations, breaks[1:], side="left")
+    return [
+        np.vstack((cuts[i], vertices[start:stop], cuts[i + 1]))
+        for i, (start, stop) in enumerate(zip(starts, stops))
+    ]

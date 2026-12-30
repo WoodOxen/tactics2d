@@ -103,6 +103,30 @@ def test_net2xodr_rejects_collapsed_reference(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "points, half_length, joint_x, end_x",
+    [
+        ([(0, 0), (4, 0), (14, 0), (17, 0)], 8.5, 8.5, 17),
+        ([(0, 0), (1, 0), (1, 1), (3, 1), (3, 0), (6, 0), (14, 0)], 8, 6, 14),
+    ],
+)
+def test_xodr_plan_view_preserves_reference_length_and_joints(points, half_length, joint_x, end_x):
+    road = ET.Element("road")
+    XodrWriter().write_plan_view(road, points)
+    first, second = road.findall("planView/geometry")
+    # Both chords point east. At p=0 and p=1 the local offsets are a and a+b+c+d.
+    for geom, s, start, end in [(first, 0, 0, joint_x), (second, half_length, joint_x, end_x)]:
+        assert float(geom.get("s")) == s
+        assert float(geom.get("length")) == half_length
+        assert float(geom.get("hdg")) == 0
+        poly = geom.find("paramPoly3")
+        for axis, key, lo, hi in [("U", "x", start, end), ("V", "y", 0, 0)]:
+            origin = float(geom.get(key))
+            coefficients = [float(poly.get(c + axis)) for c in "abcd"]
+            assert origin + coefficients[0] == pytest.approx(lo, rel=0, abs=2e-6)
+            assert origin + sum(coefficients) == pytest.approx(hi, rel=0, abs=2e-6)
+
+
+@pytest.mark.parametrize(
     "right, expected", [(LineString([(12, 3), (14, 7)]), (2, 0.5, 0, 0)), (None, (3.5, 0, 0, 0))]
 )
 def test_xodr_lane_width_uses_left_boundary_distance(right, expected):

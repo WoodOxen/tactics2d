@@ -19,6 +19,7 @@ from tactics2d.interpolator import (
     ReedsSheppPath,
     Spiral,
 )
+from tactics2d.interpolator.param_poly3 import split_polyline
 
 pytestmark = pytest.mark.math
 
@@ -45,6 +46,33 @@ def test_param_poly3_sampling_keeps_the_default_and_endpoints():
     np.testing.assert_allclose(samples, [[2, 3], [2, 4], [2, 5]])
     with pytest.raises(ValueError, match="n_interpolation must be at least 2"):
         ParamPoly3.get_curve(**args, n_interpolation=1)
+
+
+def test_split_polyline_interpolates_cuts_and_keeps_corners():
+    # Halfway along this 17 m path is 4.5 m up the vertical edge.
+    points = np.array([[0, 0], [4, 0], [4, 10], [7, 10]])
+    first, second = split_polyline(points, max_seg_length=10)
+    np.testing.assert_array_equal(first, [[0, 0], [4, 0], [4, 4.5]])
+    np.testing.assert_array_equal(second, [[4, 4.5], [4, 10], [7, 10]])
+
+
+@pytest.mark.parametrize(
+    "points, limit, cuts",
+    [
+        ([(0, 0), (6, 0), (6, 0), (6, 2)], 2, [(0, 0), (2, 0), (4, 0), (6, 0), (6, 2)]),
+        # Repeated additions of sqrt(2) can move a cut just past an existing vertex.
+        ([(i, i) for i in range(9)], 1.5, [(i, i) for i in range(9)]),
+    ],
+)
+def test_split_polyline_keeps_one_copy_of_each_cut_per_segment(points, limit, cuts):
+    segments = split_polyline(points, max_seg_length=limit)
+    np.testing.assert_array_equal(segments, np.stack((cuts[:-1], cuts[1:]), axis=1))
+
+
+def test_param_poly3_two_points_give_uniform_straight_line():
+    x, y, hdg, length, *coeffs = ParamPoly3.fit(np.array([[1, 2], [1, 10]]))
+    samples = ParamPoly3.get_curve(length, (x, y), hdg, *coeffs, n_interpolation=3)
+    np.testing.assert_allclose(samples, [[1, 2], [1, 6], [1, 10]], rtol=0, atol=1e-12)
 
 
 @pytest.mark.parametrize("count", [None, 2, 3], ids=["default", "endpoints", "midpoint"])
@@ -237,18 +265,22 @@ def test_path_sampling(planner_type, start_heading, end_point, end_heading):
     assert measured == pytest.approx(path.length, rel=0.01)
 
 
-@pytest.mark.parametrize("planner_type", [Dubins, ReedsShepp])
-def test_path_sampling_stationary_pose(planner_type):
-    start = np.zeros(2)
-    path = planner_type(7.5).get_curve(start, 0, start, 0)
-    assert path.length == pytest.approx(0)
-    assert len(path.curve) == len(path.yaw) > 0
-    np.testing.assert_allclose(path.curve, 0, atol=1e-12)
-    np.testing.assert_allclose(path.yaw, 0, atol=1e-12)
+@pytest.mark.parametrize(
+    "planner_type, heading, end_heading",
+    [(Dubins, 0, 0), (ReedsShepp, 0, 0), (Dubins, 0.1, 0.1), (Dubins, 1.8, 1.8 + 2 * np.pi)],
+)
+def test_path_sampling_stationary_pose(planner_type, heading, end_heading):
+    start = np.array([500000.0, 5500000.0])
+    path = planner_type(7.5).get_curve(start, heading, start.copy(), end_heading)
+    assert path.length == 0
+    np.testing.assert_array_equal(path.curve, [start])
+    np.testing.assert_array_equal(path.yaw, [heading])
 
 
 @pytest.mark.parametrize("planner_type", [Dubins, ReedsShepp])
-@pytest.mark.parametrize("radius,distance,step_size", [(0.1, 0.01, 1e-6), (100, 10, 1.0)])
+@pytest.mark.parametrize(
+    "radius,distance,step_size", [(0.1, 0.01, 1e-6), (100, 10, 1.0), (2, 1e-8, 0.1)]
+)
 def test_straight_path_sampling(planner_type, radius, distance, step_size):
     # Exercise micrometer steps on a short segment to keep allocations bounded.
     path = planner_type(radius).get_curve(
@@ -281,15 +313,19 @@ def test_path_step_is_a_positive_distance(planner, step_size):
 
 
 @pytest.mark.parametrize("planner", [Dubins, ReedsShepp])
-def test_each_feasible_candidate_reaches_the_requested_pose(planner):
-    start, goal = np.zeros(2), np.array([3, 1])
-    paths = planner(2).get_all_paths(start, 0, goal, np.pi / 2)
+@pytest.mark.parametrize(
+    "goal, heading, end_heading", [((3, 1), 0, np.pi / 2), ((0, 0), 0.1, 0.1), ((1e-8, 0), 0, 0)]
+)
+def test_each_feasible_candidate_reaches_the_requested_pose(planner, goal, heading, end_heading):
+    start = np.zeros(2)
+    paths = planner(2).get_all_paths(start, heading, np.array(goal), end_heading)
     for path in paths:
         if path is None:
             continue
-        path.sample(start, 0, step_size=0.25)
+        path.sample(start, heading, step_size=0.25)
         np.testing.assert_allclose(path.curve[-1], goal, rtol=0, atol=1e-10)
-        assert np.exp(1j * path.yaw[-1]) == pytest.approx(1j, abs=1e-10)
+        assert np.exp(1j * path.yaw[-1]) == pytest.approx(np.exp(1j * end_heading), abs=1e-10)
+        assert np.all(np.linalg.norm(np.diff(path.curve, axis=0), axis=1) <= 0.25 + 1e-12)
 
 
 def test_reeds_shepp_can_reverse():

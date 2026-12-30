@@ -36,6 +36,7 @@
 
 - Cruise control preserves braking across steps and projects measured acceleration onto the heading. IDM increases the desired gap when closing on a slower vehicle. Both point-mass integrators apply vector limits, and single-track speed checks work with partial limits.
 - Dubins and Reeds-Shepp samples reach the final pose with matching headings and bounded spacing. Corrected the bearing of Dubins left-right-left turns and preserved short OpenDRIVE arcs.
+- Dubins returns zero length for identical poses and preserves short forward moves. OpenDRIVE export keeps the full reference line length and joins fitted segments at shared endpoints.
 - Map joins and circle centers retain local precision at large coordinates. Lane topology respects levels and crossing rules. A* estimates use the same units as route costs, and route segments report the selected edge cost.
 - Search preserves fractional grid extents, wrapped headings, one-sided PRM neighbors and RRT* descendant costs. Hybrid A* follows circular turns. D* reports an exhausted budget when a cheaper route is still possible. Sampling trees reject out-of-bounds endpoints.
 - Snapshot conversion uses the requested frame and applies each vehicle transform once. JSON round trips preserve distinct integer and text IDs.
