@@ -38,7 +38,9 @@ _ELEMENTS = {
     "junctions": "junction",
     "regulations": "regulatory",
 }
-_ACTORS = {cls.__name__: cls for cls in (Vehicle, Other, Cyclist, Pedestrian, Obstacle)}
+_PARTICIPANT_CLASSES = {
+    cls.__name__: cls for cls in (Vehicle, Other, Cyclist, Pedestrian, Obstacle)
+}
 _FEATURES = {
     cls.__name__: cls
     for cls in (Lane, Junction, Node, Area, RoadLine, Regulatory, RegulatoryMember)
@@ -156,52 +158,52 @@ def _decode(x):
     return cls(**attrs)
 
 
-def _participant(actor):
-    if type(actor) not in _ACTORS.values():
-        raise TypeError(f"Unknown participant class {type(actor)}")
+def _participant_record(participant):
+    if type(participant) not in _PARTICIPANT_CLASSES.values():
+        raise TypeError(f"Unknown participant class {type(participant)}")
     attributes = {
         k: v
-        for k, v in vars(actor).items()
+        for k, v in vars(participant).items()
         if not k.startswith("_") and k not in {"physics_model", "trajectory", "verify"}
     }
     states = []
-    for state in actor.trajectory.history_states.values():
+    for state in participant.trajectory.history_states.values():
         row = [getattr(state, k) for k in _STATE_FIELDS]
-        # Observed boxes (e.g. nuPlan) can vary independently of the actor template.
+        # Observed boxes (e.g. nuPlan) can vary independently of the participant template.
         measured = {k: getattr(state, k) for k in _OBSERVATION_FIELDS if hasattr(state, k)}
         if measured:
             row.append(measured)
         states.append(row)
-    return [type(actor).__name__, attributes, states, actor.trajectory.stable_freq]
+    return [type(participant).__name__, attributes, states, participant.trajectory.stable_freq]
 
 
 def _restore(record, fps):
     name, attrs, states, stable = record
-    cls = _ACTORS[name]
+    cls = _PARTICIPANT_CLASSES[name]
     if any(k.startswith("_") or k in {"trajectory", "physics_model", "verify"} for k in attrs):
         raise ValueError("Invalid participant fields")
-    actor = cls(**attrs)
+    participant = cls(**attrs)
     for key, value in attrs.items():
-        setattr(actor, key, value)
-    traj = Trajectory(actor.id_, fps, stable)
+        setattr(participant, key, value)
+    traj = Trajectory(participant.id_, fps, stable)
     for row in states:
         measured = {}
         if len(row) == len(_STATE_FIELDS) + 1:
             row, measured = row[:-1], row[-1]
             if not isinstance(measured, dict) or measured.keys() - set(_OBSERVATION_FIELDS):
-                raise ValueError(f"Invalid observation fields for {actor.id_!r}")
+                raise ValueError(f"Invalid observation fields for {participant.id_!r}")
         if (
             len(row) != len(_STATE_FIELDS)
             or type(row[0]) is not int
             or (traj.frames and row[0] <= traj.last_frame)
         ):
-            raise ValueError(f"Invalid or unordered trajectory for {actor.id_!r}")
+            raise ValueError(f"Invalid or unordered trajectory for {participant.id_!r}")
         state = State(*row)
         for key, value in measured.items():
             setattr(state, key, value)
         traj.add_state(state)
-    actor.trajectory = traj
-    return actor
+    participant.trajectory = traj
+    return participant
 
 
 def _map_record(m):
@@ -271,7 +273,9 @@ def save(scenario, path):
             "interpolated_frames",
         )
     }
-    fields["participants"] = [_participant(actor) for actor in scenario.participants.values()]
+    fields["participants"] = [
+        _participant_record(participant) for participant in scenario.participants.values()
+    ]
     fields["map_"] = _map_record(scenario.map_)
     record = {"schema": "tactics2d.scenario/1", "data": _encode(fields)}
     # Keep the v1 map tuple readable by earlier readers that ignore optional fields.
@@ -310,12 +314,12 @@ def load(path):
     if not isinstance(record, dict) or record.get("schema") != "tactics2d.scenario/1":
         raise ValueError("Unsupported scenario schema")
     fields = _decode(record["data"])
-    actors = {}
+    participants = {}
     for item in fields["participants"]:
-        actor = _restore(item, fields["fps"])
-        if actor.id_ in actors:
-            raise ValueError(f"Duplicate participant {actor.id_!r}")
-        actors[actor.id_] = actor
-    fields["participants"] = actors
+        participant = _restore(item, fields["fps"])
+        if participant.id_ in participants:
+            raise ValueError(f"Duplicate participant {participant.id_!r}")
+        participants[participant.id_] = participant
+    fields["participants"] = participants
     fields["map_"] = _restore_map(fields["map_"], record.get("map_boundary"))
     return fields

@@ -172,7 +172,7 @@ def test_top_down_camera_renders_map_and_participants():
     renderer.render(geometry_data, Point(0, 0), 0.0)
     bound_observation = renderer.get_observation()
     assert bound_observation.shape == (80, 80, 3)
-    # At least two distinct colours should be present (background + elements).
+    # At least two distinct colors should be present (background + elements).
     assert len(np.unique(bound_observation.reshape(-1, 3), axis=0)) > 1
 
 

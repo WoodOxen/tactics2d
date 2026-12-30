@@ -17,6 +17,7 @@
 
 ### Changed
 
+- The scenario tutorial now covers parsing through replay with runnable examples. Parser, scenario and replay usage notes are available in the Python API and through `help()`.
 - Controllers return `VehicleControl(steering, acceleration)`. Pass it to `model.step(state, control)` and read `.next_state` and `.control`. Pass drift wheel speeds by keyword. Use `leading_state` for car following. PID rejects conflicting or invalid targets before updating either channel.
 - `RacingEnv.reset()` and `step()` return a single image as the observation. Read the ego state from `info["state"]`.
 - Trajectory parsers return an unpackable `TrajectoryParseResult(participants, time_range)`. Bounds are inclusive milliseconds or `(inf, -inf)` for empty selections. Use milliseconds for NGSIM filters and replace DriveInsightD's `stamp_range` with `time_range`.
@@ -32,6 +33,7 @@
 
 ### Fixed
 
+- `first_self_intersection_fraction()` now checks the final segment and reports the crossing position along the path, including when a segment crosses multiple earlier segments.
 - Scenario export and reload preserve sparse timing, fractional sampling periods, typed IDs, participant dimensions, map bounds and signal intervals. Resampling keeps derived speeds distinct from measurements.
 - Local map extraction preserves valid turn restrictions, access rules, stop positions and signal references, and drops links or SUMO turns whose required lanes or boundaries were clipped away.
 - Restored Argoverse 2 lane links and directional markings (#209) and Lanelet2 speed limits and mandatory flags. OpenDRIVE now reports invalid boundaries with a lane-specific `ValueError` and respects signed spiral curvature.

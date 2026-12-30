@@ -16,7 +16,7 @@ from .event_base import EventBase
 
 
 class DynamicCollision(EventBase):
-    """This class defines a detector to check whether the agent collides into other agents.
+    """Detect collisions between the ego vehicle and other participants.
 
     Bodies are tested as oriented boxes through `spatial.boxes_overlap()`,
     which is exact for rectangles and needs no polygon construction, so the
@@ -38,7 +38,7 @@ class DynamicCollision(EventBase):
         """Check the agent's footprint against the other agents' footprints.
 
         Args:
-            agent_box (Sequence[float]): `(x, y, yaw, length, width)` in metres with yaw
+            agent_box (Sequence[float]): `(x, y, yaw, length, width)` in meters with yaw
                 in radians.
             other_boxes (Iterable[Sequence[float]]): Other footprints in the same format.
             margin (float, optional): Shrink factor for this call, overriding
@@ -51,11 +51,12 @@ class DynamicCollision(EventBase):
         return any(spatial.boxes_overlap(agent_box, other, margin) for other in other_boxes)
 
     def reset(self):
+        """Keep the configured margin. This detector stores no collision history."""
         return
 
 
 class StaticCollision(EventBase):
-    """This class defines a detector to check whether the agent collides into static objects.
+    """Detect collisions between the ego vehicle and static objects.
 
     A Shapely ``STRtree`` is built once over the static-object geometries and
     queried with the agent bounding box per update, so the exact ``intersects``
@@ -80,6 +81,7 @@ class StaticCollision(EventBase):
             self._static_index = None
 
     def update(self, agent_pose: Polygon) -> bool:
+        """Return whether the agent's footprint intersects any static object."""
         if self._static_index is not None:
             for idx in self._static_index.query(agent_pose):
                 if agent_pose.intersects(self._static_geometries[idx]):
@@ -94,5 +96,6 @@ class StaticCollision(EventBase):
         return collide
 
     def reset(self, static_objects=None):
+        """Replace the static objects and rebuild the index from their geometries."""
         self.static_objects = static_objects
         self._build_index()

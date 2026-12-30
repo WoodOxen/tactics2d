@@ -1,8 +1,7 @@
 # Copyright (C) 2023, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Tests for env."""
-
+"""Tests for parking and racing environments."""
 
 import os
 
@@ -126,7 +125,7 @@ def test_parking_collision_precedes_arrival(seeded_map):
 
 
 @pytest.mark.env
-def test_racing_counts_intermediate_tiles_without_crediting_a_full_lap(seeded_map):
+def test_racing_counts_skipped_tiles_without_a_full_lap(seeded_map):
     with RacingEnv(render_mode="none") as env:
         env.reset(seed=7)
         manager = env.scenario_manager

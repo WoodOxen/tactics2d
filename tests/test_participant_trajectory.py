@@ -67,18 +67,18 @@ def test_bind_trajectory_verification(kind):
             return len(track) > 0
 
     track = Trajectory(2)
-    actor = kind(1, verify=True, physics_model=Model())
-    original = actor.trajectory
+    participant = kind(1, verify=True, physics_model=Model())
+    original = participant.trajectory
     with pytest.raises(TypeError, match="The trajectory must be an instance of Trajectory"):
-        actor.bind_trajectory(None)
+        participant.bind_trajectory(None)
     with pytest.raises(RuntimeError, match="Invalid trajectory"):
-        actor.bind_trajectory(track)
-    assert actor.trajectory is original
+        participant.bind_trajectory(track)
+    assert participant.trajectory is original
     with pytest.raises(RuntimeError, match="Invalid trajectory"):
         kind(1, trajectory=track, verify=True, physics_model=Model())
     track.add_state(State(0))
-    actor.bind_trajectory(track)
-    assert actor.trajectory is track
+    participant.bind_trajectory(track)
+    assert participant.trajectory is track
     assert kind(1, trajectory=track, verify=True, physics_model=Model()).trajectory is track
 
 

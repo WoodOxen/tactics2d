@@ -186,37 +186,39 @@ def test_camera_tracks_participants_across_missing_frames(camera):
     assert [item["position"] for item in changes["participants"]] == [[3.0, 0.0], [3.0, 0.0]]
 
 
-def test_camera_keeps_tokens_distinct_and_removes_inactive_geometry(camera):
-    actors = {}
+def test_camera_tracks_mixed_ids_across_frames(camera):
+    participants = {}
     for i, pid in enumerate((1, "1", "001", "AV", 2**53 + 1, -1)):
         vehicle = Vehicle(pid, length=4, width=2)
         for frame in (0, 80):
             vehicle.add_state(State(frame=frame, x=i, y=0, heading=0))
-        actors[pid] = vehicle
+        participants[pid] = vehicle
     obstacle = Obstacle("parked", length=4, width=2, static_time_range=(0, 40))
     obstacle.add_state(State(frame=0, x=10, y=0, heading=0))
-    actors[obstacle.id_] = obstacle
+    participants[obstacle.id_] = obstacle
 
-    data, _, first = camera.update(0, actors, list(actors))
+    data, _, first = camera.update(0, participants, list(participants))
     elements = data["participant_data"]["participants"]
     assert {1, 1.5} <= first
     assert len(first) == len(elements) == 13
     positions = {item["id"]: item["position"] for item in elements}
 
-    data, _, visible = camera.update(40, actors, list(actors), prev_participant_id_set=first)
+    data, _, visible = camera.update(
+        40, participants, list(participants), prev_participant_id_set=first
+    )
     remaining = data["participant_data"]["participants"]
     assert len(remaining) == 1
     assert remaining[0]["position"] == [10, 0]
     assert set(data["participant_data"]["participant_id_to_remove"]) == first - visible
     data, _, final = camera.update(
-        80, actors, list(reversed(actors)), prev_participant_id_set=visible
+        80, participants, list(reversed(participants)), prev_participant_id_set=visible
     )
     assert final == first - visible
     assert set(data["participant_data"]["participant_id_to_remove"]) == visible
     assert set(data["participant_data"]["participant_id_to_create"]) == final
     for item in data["participant_data"]["participants"]:
         assert item["position"] == positions[item["id"]]
-    assert all(pid == actor.id_ for pid, actor in actors.items())
+    assert all(pid == actor.id_ for pid, actor in participants.items())
 
 
 def test_camera_uses_current_state_when_frame_is_none(camera):
@@ -289,7 +291,7 @@ def test_lidar_export_places_a_return_in_world_coordinates(tmp_path):
     vehicle.add_state(State(0, x=1005, y=2000, heading=0))
     data, _, _ = lidar.update(0, {1: vehicle}, [1], position=Point(1000, 2000), heading=0.0)
 
-    # The eastward ray hits the rear edge three metres from the sensor.
+    # The eastward ray hits the rear edge three meters from the sensor.
     points = data["participant_data"]["point_clouds"][0]["points"]
     np.testing.assert_allclose(points, [[1003, 2000]])
     _render_sensor_output(map_, data, tmp_path / "lidar.png", expected_return=(1003, 2000))

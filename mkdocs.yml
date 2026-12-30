@@ -8,7 +8,13 @@ site_author: WoodOxen
 repo_url: https://github.com/WoodOxen/tactics2d
 
 docs_dir: docs
-watch: [CHANGELOG.md, README.md, README.CN.md]
+watch:
+  - CHANGELOG.md
+  - README.md
+  - README.CN.md
+  - tactics2d/dataset_parser
+  - tactics2d/scenario
+  - tactics2d/traffic
 nav:
   - Home: "index.md"
   - Installation: "installation.md"
@@ -98,6 +104,7 @@ theme:
 hooks:
   - hooks/notebook_pages.py
   - hooks/notebook_admonitions.py
+  - hooks/scenario_tutorial.py
 
 plugins:
   - glightbox
@@ -161,6 +168,8 @@ plugins:
             separate_signature: true
             docstring_section_style: list
   - mkdocs-jupyter:
+      # Publish scenario scripts as downloads. The Markdown tutorial owns the page URL.
+      ignore: ["tutorial/scenario_*.py"]
       execute: false
       ignore_h1_titles: true
       toc_depth: 2

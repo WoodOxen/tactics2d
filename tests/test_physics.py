@@ -449,15 +449,9 @@ def test_braking_respects_the_reverse_speed_limit():
     assert result.next_state.speed == pytest.approx(-2)
 
 
-def test_physics_model_hierarchy():
-    assert PointMass.__bases__ == (PhysicsModelBase,)
-    assert issubclass(SingleTrackModelBase, PhysicsModelBase)
-    for model in (SingleTrackKinematics, SingleTrackDynamics, SingleTrackDrift):
-        assert issubclass(model, SingleTrackModelBase)
-
-
 def test_point_mass_step_returns_a_state_for_vector_acceleration():
     model = PointMass()
+    assert isinstance(model, PhysicsModelBase)
     result = model.step(State(frame=100, speed=0.0), accel=(1.0, -2.0), interval=100)
     assert get_type_hints(model.step)["return"] is State
     assert isinstance(result, State)
@@ -488,7 +482,7 @@ def test_single_track_step_reports_applied_control(model):
 
 
 @pytest.mark.smoke
-def test_drift_step_keeps_wheel_order_and_reports_applied_controls():
+def test_drift_step_reports_clipped_control():
     model = SingleTrackDrift(1.2, 1.4, 1500, 0.6, steer_range=0.1, accel_range=2.0)
     start = State(frame=10, speed=4.0)
     command = VehicleControl(steering=0.2, acceleration=3.0)
@@ -505,6 +499,17 @@ def test_drift_step_keeps_wheel_order_and_reports_applied_controls():
         model.step(start, command, omega_wf=12)
 
 
+@pytest.mark.smoke
+def test_drift_wheel_speeds_at_low_speed():
+    model = SingleTrackDrift(1.2, 1.4, 1500, 0.6)
+    command = VehicleControl(steering=0, acceleration=2)
+    result = model.step(State(frame=0, speed=0), command, omega_wf=0, omega_wr=0.1, interval=20)
+    # Both wheels gain the same angular speed in 20 ms of straight motion.
+    delta = 2 * 0.020 / model.radius
+    assert result.next_omega_wf == pytest.approx(delta)
+    assert result.next_omega_wr == pytest.approx(0.1 + delta)
+
+
 @pytest.mark.parametrize(
     "model,args",
     [
@@ -518,6 +523,8 @@ def test_single_track_ranges_and_timing(model, args):
     vehicle = model(
         *args, steer_range=0.5, speed_range=-1.0, accel_range=bounds, interval=2, delta_t=10
     )
+    assert isinstance(vehicle, SingleTrackModelBase)
+    assert isinstance(vehicle, PhysicsModelBase)
     assert vehicle.steer_range == [-0.5, 0.5]
     assert vehicle.speed_range is None
     assert vehicle.accel_range is bounds

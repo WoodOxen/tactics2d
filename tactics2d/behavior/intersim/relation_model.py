@@ -59,14 +59,14 @@ class _SubGraph(nn.Module):
 
     def forward(self, hidden_states: Tensor, vector_num: Optional[List[int]] = None):
         batch_size = hidden_states.shape[0]
-        max_vector_num = hidden_states.shape[1]
+        max_num_vectors = hidden_states.shape[1]
         if vector_num is None:
-            vector_num = [max_vector_num] * batch_size
+            vector_num = [max_num_vectors] * batch_size
         hidden_size = hidden_states.shape[2]
         device = hidden_states.device
 
         valid = (
-            torch.arange(max_vector_num, device=device)[None]
+            torch.arange(max_num_vectors, device=device)[None]
             < torch.as_tensor(vector_num, device=device)[:, None]
         )
         for layer in self.layers:
@@ -227,8 +227,8 @@ class RelationVectorNet(nn.Module):
         element_states = torch.cat([agent_states, lanes.squeeze(0)])
 
         inputs, lengths = _merge_tensors([element_states], device)
-        poly_num = inputs.shape[1]
-        attention_mask = torch.zeros([1, poly_num, poly_num], device=device)
+        num_polylines = inputs.shape[1]
+        attention_mask = torch.zeros([1, num_polylines, num_polylines], device=device)
         attention_mask[0][: lengths[0]][: lengths[0]].fill_(1)
 
         hidden_states = self.global_graph(inputs, attention_mask)  # [1, P, 128]
@@ -269,8 +269,10 @@ class RelationVectorNet(nn.Module):
             element_states.append(states)
 
         inputs, lengths = _merge_tensors(element_states, device)
-        poly_num = inputs.shape[1]
-        attention_mask = torch.zeros([len(element_states), poly_num, poly_num], device=device)
+        num_polylines = inputs.shape[1]
+        attention_mask = torch.zeros(
+            [len(element_states), num_polylines, num_polylines], device=device
+        )
         for index, length in enumerate(lengths):
             attention_mask[index, :length, :length] = 1
         hidden_states = self.global_graph(inputs, attention_mask)

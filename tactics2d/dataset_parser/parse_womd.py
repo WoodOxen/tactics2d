@@ -81,7 +81,7 @@ class _BoundaryIndex:
 
 
 class WOMDParser:
-    """This class implements a parser for Waymo Open Motion Dataset (WOMD).
+    """Read scenarios from the Waymo Open Motion Dataset (WOMD).
 
     !!! quote "Reference"
         Ettinger, Scott, et al. "Large scale interactive motion forecasting for autonomous driving: The waymo open motion dataset." Proceedings of the IEEE/CVF International Conference on Computer Vision. 2021.
@@ -370,27 +370,33 @@ class WOMDParser:
     def parse_trajectory(
         self, scenario_id: Union[str, int] = None, **kwargs
     ) -> TrajectoryParseResult:
-        """This function parses trajectories from a single WOMD file. Because the duration of the scenario has been well articulated, the parser will not provide an option to select time range within a single scenario. The states were collected at 10Hz.
+        """Read one complete WOMD scenario at 10 Hz.
+
+        Supply a `dataset` iterator or both `file` and `folder`. For cyclists and
+        pedestrians, the parser averages length, width and height independently
+        in meters. Only finite, positive measurements from valid states count.
+        The participant template supplies any dimension with no usable measurements.
 
         Args:
-            scenario_id (Union[str, int], optional): The id of the scenario to parse. If the scenario id is a string, the parser will search for the scenario id in the file. If the scenario id is an integer, the parser will parse `scenario_id`-th scenario in the file. If the scenario id is None or is not found, the first scenario in the file will be parsed.
+            scenario_id: String ID or zero-based record index. Indices wrap around.
+                An omitted or unknown ID selects the first scenario.
 
         Keyword Args:
-            dataset (tfrecord.tfrecord_iterator, optional): The dataset to parse.
-            file (str, optional): The name of the trajectory file. The file is expected to be a tfrecord file (.tfrecord).
-            folder (str, optional): The path to the folder containing the tfrecord file.
+            dataset (tfrecord.tfrecord_iterator, optional): Iterator over TFRecord entries.
+            file (str, optional): Name of the TFRecord file.
+            folder (str, optional): Directory containing the TFRecord file.
             fill_invalid_gaps (bool): Interpolate gaps between valid states. Defaults to False.
             max_gap_frames (int): Maximum number of consecutive frames to fill. Defaults to 1.
 
         Returns:
-            participants (dict): A dictionary of participants, empty for an empty dataset.
-            time_range: Inclusive bounds in milliseconds or (inf, -inf) for no observations.
+            Participants keyed by track ID and the time range of valid observations
+            in milliseconds. Tracks with no valid states are omitted.
 
         Raises:
-            KeyError: Either dataset or file and folder should be given as keyword arguments.
+            KeyError: Neither a dataset nor a file and folder were provided.
         """
         participants = dict()
-        time_stamps = set()
+        timestamps_ms = set()
 
         scenario = self._resolve_scenario_data(scenario_id, **kwargs)
         fill_invalid_gaps = kwargs.get("fill_invalid_gaps", False)
@@ -399,9 +405,9 @@ class WOMDParser:
         if scenario is None:
             return TrajectoryParseResult(participants)
 
-        timestamps = scenario.timestamps_seconds
+        timestamps_s = scenario.timestamps_seconds
         self.last_scenario_id = scenario.scenario_id
-        object_of_interest = {int(track_id) for track_id in scenario.objects_of_interest}
+        objects_of_interest = {int(track_id) for track_id in scenario.objects_of_interest}
         # ``track_index`` is a position in ``scenario.tracks``, not an object id.
         tracks_to_predict = {
             int(scenario.tracks[item.track_index].id) for item in scenario.tracks_to_predict
@@ -417,7 +423,7 @@ class WOMDParser:
                     continue
                 parsed_states.append(
                     State(
-                        frame=int(round(timestamps[i] * 1000)),
+                        frame=int(round(timestamps_s[i] * 1000)),
                         x=state_.center_x,
                         y=state_.center_y,
                         heading=state_.heading,
@@ -442,13 +448,13 @@ class WOMDParser:
 
             if fill_invalid_gaps:
                 parsed_states.extend(
-                    self._fill_short_invalid_gaps(track, timestamps, max_gap_frames)
+                    self._fill_short_invalid_gaps(track, timestamps_s, max_gap_frames)
                 )
 
             trajectory = Trajectory(id_=track.id, fps=10, stable_freq=False)
             parsed_states.sort(key=lambda state: state.frame)
             for state in parsed_states:
-                time_stamps.add(state.frame)
+                timestamps_ms.add(state.frame)
                 trajectory.add_state(state)
 
             participant = spec.build(
@@ -457,12 +463,12 @@ class WOMDParser:
                 width=width / n_width if n_width else None,
                 height=height / n_height if n_height else None,
             )
-            participant.object_of_interest = track.id in object_of_interest
+            participant.object_of_interest = track.id in objects_of_interest
             participant.tracks_to_predict = track.id in tracks_to_predict
             participants[track.id] = participant
 
-        if time_stamps:
-            actual_time_range = (min(time_stamps), max(time_stamps))
+        if timestamps_ms:
+            actual_time_range = (min(timestamps_ms), max(timestamps_ms))
         else:
             actual_time_range = (np.inf, -np.inf)
 
@@ -669,7 +675,7 @@ class WOMDParser:
             regulation.custom_tags["states"].append(state_record)
 
     def parse_map(self, scenario_id=None, **kwargs) -> Map:
-        """Parse one WOMD scenario into a map in local XY coordinates (metres).
+        """Parse one WOMD scenario into a map in local XY coordinates (meters).
 
         Lane boundaries use the original centerline sample indices. Where segments
         overlap, the closest boundary on that side determines the offset. Missing

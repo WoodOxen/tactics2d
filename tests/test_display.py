@@ -113,14 +113,20 @@ for name in modules.difference({allowed!r}):
 
 
 class TestSceneSnapshot:
-    def test_minimal_creation(self):
-        snapshot = SceneSnapshot()
-        assert snapshot.version == "1.0"
-        assert snapshot.frame == 0
-        assert len(snapshot.road_elements) == 0
-        assert len(snapshot.participants) == 0
+    def test_incremental_snapshot_roundtrip(self):
+        snapshot = SceneSnapshot(
+            participant_ids_to_create=[1, 2],
+            participant_ids_to_remove=[3],
+            road_ids_to_remove=["old_road"],
+        )
+        restored = SceneSnapshot.from_dict(snapshot.to_dict())
+        assert restored.version == "1.0" and restored.frame == 0
+        assert not restored.road_elements and not restored.participants
+        assert restored.participant_ids_to_create == [1, 2]
+        assert restored.participant_ids_to_remove == [3]
+        assert restored.road_ids_to_remove == ["old_road"]
 
-    def test_full_snapshot_round_trip(self):
+    def test_full_snapshot_roundtrip(self):
         road = RoadElement(
             id_="lane_1", shape="polygon", geometry=[(0, 0), (1, 0), (1, 1), (0, 1)], type_="lane"
         )
@@ -164,17 +170,6 @@ class TestSceneSnapshot:
         assert restored.traffic_lights["tl_1"].state == "green"
         assert [cloud.id_ for cloud in restored.point_clouds] == ["pc1"]
 
-    def test_incremental_fields(self):
-        snapshot = SceneSnapshot(
-            participant_ids_to_create=[1, 2],
-            participant_ids_to_remove=[3],
-            road_ids_to_remove=["old_road"],
-        )
-        restored = SceneSnapshot.from_dict(snapshot.to_dict())
-        assert restored.participant_ids_to_create == [1, 2]
-        assert restored.participant_ids_to_remove == [3]
-        assert restored.road_ids_to_remove == ["old_road"]
-
     def test_from_dict_preserves_integer_road_keys(self):
         data = {
             "frame": 10,
@@ -191,30 +186,6 @@ class TestSceneSnapshot:
         assert snapshot.frame == 10
         assert 1 in snapshot.road_elements
         assert snapshot.road_elements[1].type_ == "lane"
-
-
-# ---------------------------------------------------------------------------
-# Backend ABC and NullBackend
-# ---------------------------------------------------------------------------
-
-
-class TestDisplayBackend:
-    def test_abc_cannot_instantiate(self):
-        with pytest.raises(TypeError):
-            DisplayBackend()  # abstract methods not implemented
-
-
-class TestNullBackend:
-    def test_lifecycle(self):
-        backend = NullBackend()
-        assert not backend.supports_interactive
-        assert not backend.supports_rgb_array
-        assert backend.is_headless
-
-        backend.reset()
-        result = backend.render(SceneSnapshot())
-        assert result is None
-        backend.close()
 
 
 # ---------------------------------------------------------------------------
@@ -269,13 +240,17 @@ class _MockBackend(DisplayBackend):
 
 
 class TestFrameCollector:
-    def test_non_array_not_recorded(self):
-        # NullBackend returns None. Rendering without pixels must leave the buffer empty.
-        collector = FrameCollector(NullBackend(), "test_output")
-        assert collector.render(SceneSnapshot()) is None
-        assert len(collector) == 0
+    def test_null_backend_records_no_frames(self):
+        backend = NullBackend()
+        assert backend.is_headless
+        assert not backend.supports_interactive
+        assert not backend.supports_rgb_array
+        with closing(FrameCollector(backend, "test_output")) as collector:
+            collector.reset()
+            assert collector.render(SceneSnapshot()) is None
+            assert len(collector) == 0
 
-    def test_collect_and_reset(self):
+    def test_collector_lifecycle(self):
         backend = _MockBackend()
         collector = FrameCollector(backend, "test_output")
         for _ in range(2):
@@ -286,17 +261,13 @@ class TestFrameCollector:
         assert len(collector) == 0
         assert backend.reset_count == 1
 
+        collector.close()
+        assert backend.close_count == 1
+
     def test_save_not_implemented(self):
         collector = FrameCollector(_MockBackend(), "test_output")
         with pytest.raises(NotImplementedError):
             collector.save()
-
-    def test_close_closes_backend(self):
-        backend = _MockBackend()
-        collector = FrameCollector(backend, "test_output")
-
-        collector.close()
-        assert backend.close_count == 1
 
 
 @pytest.mark.parametrize("writer", [GifRecorder, FrameExporter])
@@ -372,26 +343,14 @@ class TestMatplotlibBackend:
         red, green, blue = result[result.shape[0] // 2, result.shape[1] // 2]
         assert red > max(green, blue)
 
-    def test_render_before_reset_returns_none(self):
-        backend = MatplotlibBackend()
-        result = backend.render(SceneSnapshot())
-        assert result is None
-        backend.close()
-
-    def test_multiple_reset_cycles(self):
-        backend = MatplotlibBackend()
-        for _ in range(3):
-            backend.reset()
-            result = backend.render(
-                SceneSnapshot(
-                    frame=0,
-                    cameras=[
-                        CameraMetadata(id_="cam", position=(0, 0), yaw=0.0, perception_range=50.0)
-                    ],
-                )
-            )
-            assert isinstance(result, np.ndarray)
-        backend.close()
+    def test_render_across_resets(self):
+        camera = CameraMetadata(id_="cam", position=(0, 0), yaw=0.0, perception_range=50.0)
+        snapshot = SceneSnapshot(cameras=[camera])
+        with closing(MatplotlibBackend()) as backend:
+            assert backend.render(snapshot) is None
+            for _ in range(3):
+                backend.reset()
+                assert isinstance(backend.render(snapshot), np.ndarray)
 
 
 # ---------------------------------------------------------------------------

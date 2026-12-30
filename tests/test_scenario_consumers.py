@@ -26,13 +26,13 @@ def recording(tmp_path):
     """A loaded scene with a typed ID pair and an intermittent background vehicle."""
     m = Map()
     m.add_lane(Lane("a", LineString([(0, 2), (80, 2)]), LineString([(0, -2), (80, -2)])))
-    people = {}
+    participants = {}
     for key, times in [(0, range(1000, 3100, 100)), ("0", [1100, 1200])]:
         tr = Trajectory(key, fps=10)
         for t in times:
             tr.add_state(State(t, x=t / 1000, y=0 if key == 0 else 10, heading=0, vx=1, vy=0))
-        people[key] = Vehicle(key, trajectory=tr, length=4, width=2)
-    s = ScenarioBuilder(people, m).build(
+        participants[key] = Vehicle(key, trajectory=tr, length=4, width=2)
+    s = ScenarioBuilder(participants, m).build(
         start_time_ms=1000, duration_s=2.1, fps=10, ego_id=0, target_ids=[0]
     )
     path = tmp_path / "input.tactics"
@@ -113,8 +113,10 @@ def browser_clip():
         ego.add_state(State(t, x=1, y=i, heading=np.pi / 2))
         if i != 1:
             target.add_state(State(t, x=3 + i, y=4, heading=0, vx=25, vy=0))
-    actors = {"ego": ego, "target": target}
-    return Scenario("clip", actors, road, (800, 920), fps=25, ego_id="ego", target_ids=["target"])
+    participants = {"ego": ego, "target": target}
+    return Scenario(
+        "clip", participants, road, (800, 920), fps=25, ego_id="ego", target_ids=["target"]
+    )
 
 
 def test_browser_views_share_geometry_and_keep_ids_on_seek(browser_clip):
@@ -226,7 +228,7 @@ def test_vehicle_control_and_background_replay(recording):
 
 
 @pytest.mark.env
-def test_scenario_env_follows_fractional_grid_and_missing_reference():
+def test_scenario_env_coasts_across_missing_30hz_frame():
     agent = Vehicle("AV", length=4, width=2)
     for t in (33, 100):
         agent.add_state(State(t, x=t / 1000, speed=1))
@@ -241,6 +243,11 @@ def test_scenario_env_follows_fractional_grid_and_missing_reference():
     assert obs["ego"][0] == pytest.approx(0.066)
     assert env.step(coast)[0]["ego"][0] == pytest.approx(0.100)
     assert env.render() is None
-    scene.set_ego(None)
+    env.close()
+
+
+@pytest.mark.env
+def test_scenario_env_requires_ego(recording):
+    recording.set_ego(None)
     with pytest.raises(ValueError, match="ego vehicle"):
-        ScenarioEnv(scene)
+        ScenarioEnv(recording)

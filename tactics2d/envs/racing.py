@@ -104,9 +104,9 @@ class RacingEnv(_EgoEnv):
         # Create the unified display backend for browser/matplotlib modes.
         self._display = create_display_backend(self.render_mode)
 
-    def _get_rewards(self, scenario_status: ScenarioStatus, traffic_status: TrafficStatus):
-        num_tile = self.scenario_manager.num_tile
-        cnt_step = self.scenario_manager.cnt_step
+    def _get_reward(self, scenario_status: ScenarioStatus, traffic_status: TrafficStatus):
+        num_tiles = self.scenario_manager.num_tile
+        num_steps = self.scenario_manager.cnt_step
 
         if (
             scenario_status is ScenarioStatus.TIME_EXCEEDED
@@ -118,9 +118,9 @@ class RacingEnv(_EgoEnv):
         ):
             reward = -5
         elif scenario_status is ScenarioStatus.COMPLETED:
-            reward = (num_tile - 0.1 * cnt_step) / num_tile * 100
+            reward = (num_tiles - 0.1 * num_steps) / num_tiles * 100
         else:
-            time_penalty = -0.1 * cnt_step
+            time_penalty = -0.1 * num_steps
             tile_reward = 0.1 * self.scenario_manager.num_visited_tile
             reward = time_penalty + tile_reward
 
@@ -140,22 +140,22 @@ class RacingEnv(_EgoEnv):
             reward (float): The reward of the environment.
             terminated (bool): Whether the scenario is terminated. If the agent has completed the scenario, the scenario is terminated.
             truncated (bool): Whether the scenario is truncated. If the scenario status goes abnormal or the traffic status goes abnormal, the scenario is truncated.
-            infos (dict): The information of the environment.
+            info (dict): Additional state and status information.
         """
         observations = self.scenario_manager.update(self._control(action))
         scenario_status, traffic_status = self.scenario_manager.check_status()
 
         terminated, truncated = episode_flags(scenario_status, traffic_status)
 
-        reward = self._get_rewards(scenario_status, traffic_status)
+        reward = self._get_reward(scenario_status, traffic_status)
 
-        infos = {
+        info = {
             "state": self.scenario_manager.agent.current_state,
             "traffic_status": traffic_status,
             "scenario_status": scenario_status,
         }
 
-        return observations[0], reward, terminated, truncated, infos
+        return observations[0], reward, terminated, truncated, info
 
     def reset(self, seed: int = None, options: dict = None):
         super().reset(seed=seed, options=options)
@@ -164,13 +164,13 @@ class RacingEnv(_EgoEnv):
         observations = self.scenario_manager.get_observation()
         observation = observations[0]
 
-        infos = {
+        info = {
             "state": self.scenario_manager.agent.current_state,
             "traffic_status": self.scenario_manager.traffic_status,
             "scenario_status": self.scenario_manager.scenario_status,
         }
 
-        return observation, infos
+        return observation, info
 
     class _RacingScenarioManager(ScenarioManager):
         _max_steer = MAX_STEER

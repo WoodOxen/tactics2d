@@ -25,11 +25,12 @@ def _version(path):
 
 
 class DLPParser:
-    """This class implements a parser of the Dragon Lake Parking Dataset.
+    """Read Dragon Lake Parking (DLP) recordings.
 
-    The first nonempty selection indexes one recording. Reuse this parser for
-    other windows to avoid reloading the large frames and instances files.
-    Each call creates independent participants and states.
+    The first nonempty request indexes the entire recording, even for a short
+    window. Reuse the parser to avoid spending time and memory rebuilding the index.
+    Switching recordings or changing the frames or instances file invalidates
+    the index. Each call creates independent participants and states.
 
     Attributes:
         frame_ids (list[int]): Recorded timestamps in milliseconds from the last selection,
@@ -128,17 +129,24 @@ class DLPParser:
     def parse_trajectory(
         self, file: str, folder: str, time_range: Tuple[int, int] = None
     ) -> TrajectoryParseResult:
-        """Read a DLP recording at 25 Hz, retaining its original string tokens.
+        """Read a DLP recording at 25 Hz.
+
+        Each static obstacle stores one pose. Its `static_time_range` runs from
+        the first selected timestamp through the last, so the obstacle remains
+        visible in later windows within the selection.
 
         Args:
-            file: Recording number or the name of a DJI_####_*.json file.
+            file: Recording number or the name of a `DJI_####_*.json` file.
             folder: Directory containing the frames, agents, instances and obstacles files.
             time_range: Inclusive interval in milliseconds, defaulting to the entire recording.
 
         Returns:
-            Participants keyed by the same token as their participant and trajectory IDs,
-            and the inclusive range of selected frames in milliseconds. Each static obstacle
-            stores one pose and the recording interval in ``static_time_range``.
+            Participants and the selected time range. The dictionary key, participant
+            ID and trajectory ID all use the original string token.
+
+        Raises:
+            KeyError: A selected participant or obstacle has an unknown type.
+            ValueError: An obstacle token duplicates another participant's token.
         """
         if time_range is None:
             time_range = (-np.inf, np.inf)

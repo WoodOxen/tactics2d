@@ -1,7 +1,14 @@
 # Copyright (C) 2024, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Dataset parser module."""
+"""Read recorded trajectories and maps.
+
+Parsers that accept `time_range` include both endpoints in milliseconds.
+Each dataset has its own participant classes, `type_` labels and default
+dimensions in meters. `ParticipantFilter` matches labels or lowercase class
+names. If a parser identifies all vehicles as `vehicle`, a type filter cannot
+distinguish buses from cars.
+"""
 
 from typing import TYPE_CHECKING
 

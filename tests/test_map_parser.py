@@ -51,7 +51,7 @@ def test_osm_parser(trajectory_root, sample_path):
     ],
 )
 def test_lanelet2_parser(trajectory_root, sample_path, map_folder, map_configs):
-    """Check that each dataset's map catalogue resolves to usable geometry."""
+    """Check that each dataset's map catalog resolves to usable geometry."""
     parser = OSMParser(lanelet2=True)
     for config in map_configs.values():
         path = sample_path(trajectory_root.parent / "map" / map_folder / config["osm_file"])
@@ -76,17 +76,6 @@ def test_xodr_header_exposes_metadata_and_crs_without_roads():
 
 
 @pytest.mark.integration
-def test_xodr_ring_closes_within_one_sample():
-    map_ = XODRParser().parse(str(XODR_SAMPLES / "ring.xodr"))
-    assert map_.lanes
-    for lane in map_.lanes.values():
-        line = lane.centerline()
-        assert line.length > 0
-        # The OpenDRIVE reference line is sampled every 0.1 m.
-        assert math.dist(line.coords[0], line.coords[-1]) <= 0.1
-
-
-@pytest.mark.integration
 def test_xodr_parking_spaces_are_searchable():
     map_ = XODRParser().parse(str(XODR_SAMPLES / "LargeParkingLot.xodr"))
     assert map_.lanes and map_.junctions
@@ -100,14 +89,20 @@ def test_xodr_parking_spaces_are_searchable():
 @pytest.mark.parametrize(
     "sample, subtypes",
     [
+        ("ring.xodr", {"none"}),
         ("SimpleBankedRoad.xodr", {"driving", "shoulder", "onRamp"}),
         ("SimpleFreewayRamps.xodr", {"driving", "onRamp", "offRamp", "restricted"}),
     ],
 )
-def test_xodr_ramp_lanes(sample, subtypes):
+def test_xodr_lane_types_and_centerlines(sample, subtypes):
     map_ = XODRParser().parse(str(XODR_SAMPLES / sample))
     assert subtypes <= {lane.subtype for lane in map_.lanes.values()}
-    assert all(lane.centerline().length > 0 for lane in map_.lanes.values())
+    for lane in map_.lanes.values():
+        line = lane.centerline()
+        assert line.length > 0
+        if sample == "ring.xodr":
+            # The OpenDRIVE reference line is sampled every 0.1 m.
+            assert math.dist(line.coords[0], line.coords[-1]) <= 0.1
 
 
 @pytest.mark.parametrize(
@@ -207,7 +202,7 @@ def test_lanelet2_dense_boundary_orientation(tmp_path, reverse_left, wider_middl
     assert lane.custom_tags.get("reversed_roadline_ids", []) == ([201] if reverse_left else [])
 
 
-def test_lanelet2_perpendicular_endpoints_use_offset_for_right_side(tmp_path):
+def test_lanelet2_orients_perpendicular_boundaries(tmp_path):
     map_ = _parse_lanelets(
         tmp_path,
         nodes=[(1, 50.0001, 6), (2, 50.0001, 6.0001), (3, 50.0001, 6.0002), (4, 50, 6.0002)],
@@ -353,29 +348,31 @@ def test_lanelet2_boundary_permissions(tmp_path, marking, permissions, reverse):
     assert ((j, i) in graph.edge_relations) is left
 
 
-def test_lane_participants_and_access_tags(tmp_path):
-    raw = {"participant:vehicle": "no", "vehicle": "no", "bicycle": "yes", "access": "private"}
-    lane_tags = {"inferred_participants": "vehicle, bicycle; pedestrian", **raw}
-    lane = _adjacent_lanes(tmp_path, **lane_tags).lanes[21]
-    assert lane.inferred_participants == ["vehicle", "bicycle", "pedestrian"]
-    assert lane.custom_tags == raw
-
-
 @pytest.mark.parametrize(
-    "tags, permitted",
+    "raw, inferred, participants, permitted",
     [
-        ({"participant:vehicle:bus": "yes", "inferred_participants": "car"}, {"bus"}),
-        ({"participant:vehicle": "yes", "participant:vehicle:car": "no"}, {"bus"}),
-        ({"access": "no", "bicycle": "yes"}, {"bicycle"}),
-        ({"inferred_participants": "bus;pedestrian"}, {"bus", "pedestrian"}),
-        ({"inferred_participants": ""}, set()),
+        (
+            {"participant:vehicle": "no", "vehicle": "no", "bicycle": "yes", "access": "private"},
+            "vehicle, bicycle; pedestrian",
+            ["vehicle", "bicycle", "pedestrian"],
+            set(),
+        ),
+        ({"participant:vehicle:bus": "yes"}, "car", ["car"], {"bus"}),
+        ({"participant:vehicle": "yes", "participant:vehicle:car": "no"}, None, None, {"bus"}),
+        ({"access": "no", "bicycle": "yes"}, None, None, {"bicycle"}),
+        ({}, "bus;pedestrian", ["bus", "pedestrian"], {"bus", "pedestrian"}),
+        ({}, "", [], set()),
     ],
+    ids=["private", "bus", "no-cars", "bicycles", "inferred", "empty"],
 )
-def test_explicit_access_overrides_inferred_participants_and_subtype(tmp_path, tags, permitted):
-    map_ = _adjacent_lanes(tmp_path, subtype="road", **tags)
+def test_lanelet2_participant_access(tmp_path, raw, inferred, participants, permitted):
+    tags = {} if inferred is None else {"inferred_participants": inferred}
+    map_ = _adjacent_lanes(tmp_path, subtype="road", **raw, **tags)
+    lane = map_.lanes[21]
+    assert lane.inferred_participants == participants
+    assert lane.custom_tags == raw
     query = SemanticMapQuery(map_)
     users = ("car", "bus", "pedestrian", "bicycle")
-
     assert {user for user in users if query.can_pass(21, user)} == permitted
 
 
@@ -493,41 +490,11 @@ def test_lanelet2_parser_skips_broken_elements(tmp_path):
 
 
 @pytest.fixture
-def multipolygon_nodes():
-    return [
+def multipolygon_network():
+    nodes = [
         (101 + i, 50.0 + y * 1e-4, 6.0 + x * 1e-4)
         for i, (x, y) in enumerate([(0, 0), (5, 0), (5, 5), (0, 5), (1, 1), (2, 1), (2, 2), (1, 2)])
     ]
-
-
-@pytest.mark.parametrize("lanelet2", [False, True])
-def test_multipolygon_member_rings_and_regulations(tmp_path, multipolygon_nodes, lanelet2):
-    # The second way of each ring runs opposite to traversal order.
-    ways = [
-        (10, [101, 102, 103]),
-        (11, [101, 104, 103]),
-        (12, [105, 106, 107]),
-        (13, [105, 108, 107]),
-    ]
-    members = [
-        ("way", 10, "outer"),
-        ("way", 11, "outer"),
-        ("way", 12, "inner"),
-        ("way", 13, "inner"),
-        ("relation", 70, "regulatory_element"),
-    ]
-    tags = [("type", "multipolygon")]
-    map_ = _parse_lanelets(
-        tmp_path, multipolygon_nodes, ways, [(50, members, tags)], lanelet2=lanelet2
-    )
-    area = map_.areas[50]
-    assert area.line_ids == {"outer": [10, 11], "inner": [12, 13]}
-    assert area.regulatory_ids == {70}
-    assert area.geometry.is_valid and len(area.geometry.interiors) == 1
-
-
-@pytest.mark.parametrize("lanelet2", [False, True])
-def test_multipolygon_join_and_missing_member_rules(tmp_path, multipolygon_nodes, lanelet2):
     ways = [
         (10, [101, 102]),
         (11, [102, 103]),
@@ -535,6 +502,8 @@ def test_multipolygon_join_and_missing_member_rules(tmp_path, multipolygon_nodes
         (13, [104, 101]),
         (14, [105, 106, 107]),
         (15, [105, 108, 107]),
+        (16, [101, 102, 103]),
+        (17, [101, 104, 103]),
     ]
 
     def area(id_, outer, inner=()):
@@ -542,6 +511,9 @@ def test_multipolygon_join_and_missing_member_rules(tmp_path, multipolygon_nodes
         members.extend(("way", ref, "inner") for ref in inner)
         return id_, members, [("type", "multipolygon")]
 
+    # The second way of each ring runs opposite to traversal order.
+    regulated = area(57, [16, 17], [14, 15])
+    regulated[1].append(("relation", 70, "regulatory_element"))
     outer = [10, 11, 12, 13]
     relations = [
         area(50, []),
@@ -551,13 +523,23 @@ def test_multipolygon_join_and_missing_member_rules(tmp_path, multipolygon_nodes
         area(54, outer, [14, 999, 15]),
         area(55, outer, [14, 10]),
         area(56, outer, [14, 15]),
+        regulated,
     ]
-    areas = _parse_lanelets(tmp_path, multipolygon_nodes, ways, relations, lanelet2=lanelet2).areas
+    return nodes, ways, relations
+
+
+@pytest.mark.parametrize("lanelet2", [False, True], ids=["osm", "lanelet2"])
+def test_multipolygon_members(tmp_path, multipolygon_network, lanelet2):
+    areas = _parse_lanelets(tmp_path, *multipolygon_network, lanelet2=lanelet2).areas
+    area = areas[57]
+    assert area.line_ids == {"outer": [16, 17], "inner": [14, 15]}
+    assert area.regulatory_ids == {70}
+    assert area.geometry.is_valid and len(area.geometry.interiors) == 1
     if lanelet2:
-        assert set(areas) == {51, 56}
+        assert set(areas) == {51, 56, 57}
         assert areas[51].geometry.exterior.equals(areas[56].geometry.exterior)
     else:
-        assert set(areas) == {52, 54, 56}
-        assert areas[52].line_ids["outer"] == [999, *outer]
+        assert set(areas) == {52, 54, 56, 57}
+        assert areas[52].line_ids["outer"] == [999, 10, 11, 12, 13]
         assert areas[54].line_ids["inner"] == [14, 999, 15]
         assert areas[54].geometry.equals_exact(areas[56].geometry, 0)

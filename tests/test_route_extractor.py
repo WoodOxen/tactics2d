@@ -5,7 +5,7 @@
 
 import numpy as np
 import pytest
-from shapely.geometry import LinearRing, LineString
+from shapely.geometry import LineString
 
 from tactics2d.map.element import Lane, Map
 from tactics2d.participant.element import Vehicle
@@ -53,16 +53,16 @@ def _two_way_map():
 def _vehicle(agent_id, frames, x=0.0, y=0.0, heading=UP, speed=20.0):
     """Build a vehicle driving straight at ``speed`` over ``frames``.
 
-    Frames are milliseconds, so frame ``100 * i`` sits ``speed * 0.1 * i`` metres along.
+    Frames are milliseconds, so frame ``100 * i`` sits ``speed * 0.1 * i`` meters along.
     """
     trajectory = Trajectory(id_=agent_id, fps=10, stable_freq=True)
     for frame in frames:
-        travelled = speed * frame / 1000.0
+        traveled = speed * frame / 1000.0
         trajectory.add_state(
             State(
                 frame=frame,
-                x=x + travelled * np.cos(heading),
-                y=y + travelled * np.sin(heading),
+                x=x + traveled * np.cos(heading),
+                y=y + traveled * np.sin(heading),
                 heading=heading,
                 vx=speed * np.cos(heading),
                 vy=speed * np.sin(heading),
@@ -97,132 +97,93 @@ def test_match_lane_breaks_exact_ties_by_map_order():
     assert map_.match_lane(*pose, preferred_lane_ids=[0], off_route_penalty=0.01) == 0
 
 
-def test_match_lane_for_state_needs_a_map_with_lanes():
+def test_match_lane_requires_a_nonempty_map():
     """An absent or empty map has nothing to match against."""
     assert match_lane_for_state(None, 0.0, 0.0, UP) is None
     assert match_lane_for_state(Map(name="empty"), 0.0, 0.0, UP) is None
 
 
-def test_match_lane_for_state_returns_the_lane_under_the_state():
-    """A state on a lane matches that lane, not its neighbour."""
-    map_ = _corridor_map()
-
-    assert match_lane_for_state(map_, 0.0, 10.0, UP) == "A"
-    assert match_lane_for_state(map_, 0.0, 60.0, UP) == "B"
-
-
-def test_match_lane_for_state_returns_none_beyond_the_match_radius():
-    """A state too far from every lane is left unmatched."""
-    map_ = _corridor_map()
-
-    assert match_lane_for_state(map_, 8.0, 10.0, UP) is None
-    assert match_lane_for_state(map_, 8.0, 10.0, UP, lane_match_radius=10.0) == "A"
+@pytest.mark.parametrize(
+    "x, y, options, expected",
+    [
+        pytest.param(0, 10, {}, "A", id="first-lane"),
+        pytest.param(0, 60, {}, "B", id="second-lane"),
+        pytest.param(8, 10, {}, None, id="outside-radius"),
+        pytest.param(8, 10, {"lane_match_radius": 10.0}, "A", id="larger-radius"),
+    ],
+)
+def test_match_lane_near_position(x, y, options, expected):
+    assert match_lane_for_state(_corridor_map(), x, y, UP, **options) == expected
 
 
-def test_match_lane_for_state_prefers_the_heading_consistent_lane():
-    """When two lanes coincide, the one pointing the right way wins."""
+def test_match_lane_uses_heading_on_shared_centerline():
     map_ = _two_way_map()
 
     assert match_lane_for_state(map_, 0.0, 10.0, UP) == "up"
     assert match_lane_for_state(map_, 0.0, 10.0, -UP) == "down"
 
 
-def test_match_lane_for_state_accepts_a_lane_with_only_a_centerline():
-    """A lane carrying no boundary geometry is still matchable."""
-    map_ = Map(name="centerline_only")
-    map_.add_lane(
-        Lane(id_="C", custom_tags={"centerline": np.array([[0.0, 0.0], [0.0, 50.0]], dtype=float)})
-    )
+@pytest.mark.parametrize(
+    "tags, expected",
+    [
+        pytest.param({"centerline": np.array([[0.0, 0.0], [0.0, 50.0]])}, "C", id="centerline"),
+        pytest.param(None, None, id="empty"),
+    ],
+)
+def test_match_lane_without_boundaries(tags, expected):
+    map_ = Map()
+    map_.add_lane(Lane("C", custom_tags=tags))
 
     assert map_.lanes["C"].geometry is None
-    assert match_lane_for_state(map_, 0.0, 10.0, UP) == "C"
+    assert match_lane_for_state(map_, 0.0, 10.0, UP) == expected
 
 
-def test_match_lane_for_state_defaults_the_heading_error_without_a_heading():
-    """A lane whose centerline has no direction is scored on distance alone."""
-    map_ = Map(name="degenerate")
-    lane = _lane("Z", 0.0, 0.0, 50.0)
-    lane.set_centerline(LineString([(0.0, 0.0), (0.0, 0.0)]))
+@pytest.mark.parametrize("collapsed", [False, True], ids=["no-centerline", "zero-length"])
+@pytest.mark.parametrize("offset, expected", [(1.5, "parallel"), (2.0, "ring")])
+def test_match_lane_by_distance_without_projection(collapsed, offset, expected):
+    map_ = Map()
+    lane = _lane("ring", 0.0, 0.0, 50.0)
+    if collapsed:
+        lane.set_centerline(LineString([(0.0, 0.0), (0.0, 0.0)]))
+    else:
+        lane = Lane("ring", geometry=lane.geometry)
+        assert lane.centerline() is None
     map_.add_lane(lane)
+    map_.add_lane(_lane("parallel", offset, 0.0, 50.0))
 
-    assert match_lane_for_state(map_, 0.0, 0.0, UP) == "Z"
-
-
-def test_match_lane_for_state_scores_a_boundary_only_lane_by_distance():
-    """A lane given as a boundary ring has no centerline but is still matchable."""
-    map_ = Map(name="boundary_only")
-    map_.add_lane(
-        Lane(
-            id_="R",
-            geometry=LinearRing(
-                [(HALF_WIDTH, 0.0), (HALF_WIDTH, 50.0), (-HALF_WIDTH, 50.0), (-HALF_WIDTH, 0.0)]
-            ),
-        )
-    )
-
-    assert map_.lanes["R"].centerline() is None
-    assert match_lane_for_state(map_, 0.0, 10.0, UP) == "R"
+    # The ring is 1.75 m away. With no projection its score has no heading penalty.
+    assert lane.project_point((0.0, 10.0)) is None
+    assert match_lane_for_state(map_, 0.0, 10.0, UP) == expected
 
 
-def test_match_lane_for_state_ignores_lanes_without_any_geometry():
-    """Lanes with neither a centerline nor a boundary are passed over."""
+def test_match_lane_skips_unusable_successors():
     map_ = _corridor_map()
-    map_.add_lane(Lane(id_="empty"))
-
-    assert match_lane_for_state(map_, 0.0, 10.0, UP) == "A"
-
-    only_empty = Map(name="empty_only")
-    only_empty.add_lane(Lane(id_="empty"))
-    assert match_lane_for_state(only_empty, 0.0, 10.0, UP) is None
-
-
-def test_match_lane_for_state_ignores_unknown_neighbour_ids():
-    """Topology entries pointing at lanes outside the map are skipped."""
-    map_ = _corridor_map()
-    map_.lanes["A"].successors = {"ghost"}
+    map_.add_lane(Lane("empty"))
+    map_.lanes["A"].successors.update({"ghost", "empty"})
 
     assert match_lane_for_state(map_, 0.0, 10.0, UP) == "A"
 
 
-def test_extract_lane_sequence_records_lane_transitions():
-    """A run through two lanes yields both ids, in order, without repeats."""
-    sequence = extract_lane_sequence(_corridor_vehicle(), _corridor_map())
-
-    assert sequence == ["A", "B"]
-
-
-def test_extract_lane_sequence_drops_lanes_held_too_briefly():
-    """The dwell threshold filters out lanes the vehicle only clips."""
-    vehicle = _corridor_vehicle()
-
-    # Lane A is held for 26 frames and lane B for 25.
-    assert extract_lane_sequence(vehicle, _corridor_map(), min_dwell_frames=30) == []
-    assert extract_lane_sequence(vehicle, _corridor_map(), min_dwell_frames=1000) == []
-    assert extract_lane_sequence(vehicle, _corridor_map(), min_dwell_frames=25) == ["A", "B"]
-
-
-def test_extract_lane_sequence_honours_the_frame_window():
-    """The start and end frames bound the part of the trajectory that is projected."""
-    vehicle = _corridor_vehicle()
-    map_ = _corridor_map()
-
-    assert extract_lane_sequence(vehicle, map_, start_frame=3000) == ["B"]
-    assert extract_lane_sequence(vehicle, map_, end_frame=2400) == ["A"]
-    assert extract_lane_sequence(vehicle, map_, end_frame=0) == []
-
-
-def test_extract_all_lane_sequences_trims_to_the_reference_frame():
-    """The route keeps only the lanes at and after the reference frame."""
-    participants = {0: _corridor_vehicle()}
-    map_ = _corridor_map()
-
-    assert extract_all_lane_sequences(participants, map_, 0) == {0: ("A", "B")}
-    assert extract_all_lane_sequences(participants, map_, 4000) == {0: ("B",)}
-    assert extract_all_lane_sequences(participants, map_, 4000, agent_ids=[]) == {}
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        pytest.param({}, ["A", "B"], id="full-track"),
+        # A is held for 26 frames and B for 25.
+        pytest.param({"min_dwell_frames": 25}, ["A", "B"], id="both-qualify"),
+        pytest.param({"min_dwell_frames": 26}, ["A"], id="only-first-qualifies"),
+        pytest.param({"min_dwell_frames": 30}, [], id="short-visits"),
+        pytest.param({"min_dwell_frames": 1000}, [], id="short-track"),
+        pytest.param({"start_frame": 3000}, ["B"], id="late-start"),
+        pytest.param({"end_frame": 2400}, ["A"], id="early-end"),
+        pytest.param({"end_frame": 0}, [], id="one-frame"),
+    ],
+)
+def test_lane_sequence_filters_visits(options, expected):
+    assert extract_lane_sequence(_corridor_vehicle(), _corridor_map(), **options) == expected
 
 
 @pytest.mark.smoke
-def test_reference_frame_selects_the_current_visit_to_a_repeated_lane():
+def test_reference_frame_selects_current_visit():
     map_ = _corridor_map()
     vehicle = _visiting_vehicle([10.0] * 5 + [70.0] * 5 + [10.0] * 5)
     assert extract_lane_sequence(vehicle, map_) == ["A", "B", "A"]
@@ -232,43 +193,32 @@ def test_reference_frame_selects_the_current_visit_to_a_repeated_lane():
     assert extract_all_lane_sequences({0: vehicle}, map_, 1400) == {0: ("A",)}
 
 
-def test_reference_frame_keeps_dwell_filter_and_unmatched_fallback():
-    map_ = _corridor_map()
-    vehicle = _visiting_vehicle([10.0, 10.0, 70.0, 150.0, 70.0, 10.0, 10.0, 70.0])
+@pytest.mark.parametrize(
+    "reference, window, expected",
+    [
+        pytest.param(300, {}, ("A", "B", "A"), id="unmatched-gap"),
+        pytest.param(400, {}, ("B", "A"), id="dwell-across-gap"),
+        pytest.param(500, {}, ("A",), id="dwell-after-reference"),
+        pytest.param(500, {"start_frame": 200, "end_frame": 500}, ("B",), id="clipped-visit"),
+        pytest.param(700, {}, ("A", "B", "A"), id="short-visit"),
+        pytest.param(800, {}, ("A", "B", "A"), id="unmatched-end"),
+    ],
+)
+def test_reference_frame_with_short_visits(reference, window, expected):
+    # At 10 Hz the two matches on B straddle an unmatched sample at 300 ms.
+    vehicle = _visiting_vehicle([10, 10, 70, 150, 70, 10, 10, 70, 150])
+    sequences = extract_all_lane_sequences(
+        {0: vehicle}, _corridor_map(), reference, min_dwell_frames=2, **window
+    )
+    assert sequences == {0: expected}
 
-    def route(reference, **kwargs):
-        return extract_all_lane_sequences(
-            {0: vehicle}, map_, reference, min_dwell_frames=2, **kwargs
-        )
 
-    assert route(300) == {0: ("A", "B", "A")}
-    assert route(400) == {0: ("B", "A")}
-    assert route(500) == {0: ("A",)}
-    assert route(500, start_frame=200, end_frame=500) == {0: ("B",)}
-    assert route(700) == {0: ("A", "B", "A")}
-
-
-def test_extract_all_lane_sequences_skips_non_vehicles_and_unroutable_vehicles():
-    """Non-vehicles, absent frames and off-map vehicles get no route entry."""
+def test_lane_sequences_for_eligible_vehicles():
     map_ = _corridor_map()
     absent = _vehicle(2, range(600, 1600, 100))
     off_map = _vehicle(3, range(0, 5100, 100), x=500.0)
     participants = {0: _corridor_vehicle(), 1: object(), 2: absent, 3: off_map}
 
-    routes = extract_all_lane_sequences(participants, map_, 4000)
-
-    assert set(routes) == {0}
-    assert routes[0] == ("B",)
-
-
-def test_extract_all_lane_sequences_falls_back_without_a_takeover_lane():
-    """A vehicle that has left the matched lanes keeps its full sequence."""
-    participants = {0: _corridor_vehicle()}
-    map_ = _corridor_map()
-    # Moving lane B away leaves frame 3000 (y = 60 m) unmatched, so there is no lane to trim to.
-    map_.lanes["B"].set_centerline(LineString([(9.0, 50.0), (9.0, 100.0)]))
-    map_.lanes["B"].left_side = LineString([(10.75, 50.0), (10.75, 100.0)])
-    map_.lanes["B"].right_side = LineString([(7.25, 50.0), (7.25, 100.0)])
-
-    assert match_lane_for_state(map_, 0.0, 60.0, UP) is None
-    assert extract_all_lane_sequences(participants, map_, 3000) == {0: ("A",)}
+    assert extract_all_lane_sequences(participants, map_, 0) == {0: ("A", "B")}
+    assert extract_all_lane_sequences(participants, map_, 4000) == {0: ("B",)}
+    assert extract_all_lane_sequences(participants, map_, 4000, agent_ids=[]) == {}

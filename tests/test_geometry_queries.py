@@ -11,6 +11,9 @@ from shapely.ops import unary_union
 from tactics2d.geometry.frenet import project_route_progress
 from tactics2d.geometry.spatial import SurfaceIndex
 
+LOOP = ([(0, 0), (10, 0), (10, 1), (0, 1)], [0, 10, 11, 21])
+REPEATED_START = ([(0, 0), (0, 0), (10, 0)], [0, 0, 10])
+
 
 @pytest.mark.parametrize("buffer_m", [0, 0.2])
 @pytest.mark.parametrize("footprint", [box(1, 1, 2, 2), box(9, 1, 11, 2), box(20, 20, 21, 21)])
@@ -31,15 +34,17 @@ def test_empty_surface_and_gap():
     assert SurfaceIndex([box(0, 0, 4, 5), box(6, 0, 10, 5)], 0).outside_fraction(footprint) == 1
 
 
-def test_projection_stays_on_current_section_of_loop():
-    points = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 1.0], [0.0, 1.0]])
-    lengths = np.array([0.0, 10.0, 11.0, 21.0])
-    assert project_route_progress([5.0, 0.9], points, lengths, 4, 2, 3) == 5
-    assert project_route_progress([5.0, 0.9], points, lengths, 16, 2, 3) == 16
-    np.testing.assert_array_equal(lengths, [0, 10, 11, 21])
-
-
-@pytest.mark.parametrize("point,expected", [([-1.0, 0.0], 2), ([11.0, 0.0], 7), ([5.0, 2.0], 5)])
-def test_projection_clips_to_window_and_skips_zero_segments(point, expected):
-    points = np.array([[0.0, 0.0], [0.0, 0.0], [10.0, 0.0]])
-    assert project_route_progress(point, points, np.array([0.0, 0.0, 10.0]), 4, 2, 3) == expected
+@pytest.mark.parametrize(
+    "route, point, current, expected",
+    [
+        pytest.param(LOOP, [5, 0.9], 4, 5, id="outbound"),
+        pytest.param(LOOP, [5, 0.9], 16, 16, id="return"),
+        pytest.param(REPEATED_START, [-1, 0], 4, 2, id="lower-bound"),
+        pytest.param(REPEATED_START, [11, 0], 4, 7, id="upper-bound"),
+        pytest.param(REPEATED_START, [5, 2], 4, 5, id="zero-length-segment"),
+    ],
+)
+def test_route_projection_stays_in_window(route, point, current, expected):
+    points, lengths = (np.array(values, dtype=float) for values in route)
+    assert project_route_progress(point, points, lengths, current, 2, 3) == expected
+    np.testing.assert_array_equal(lengths, route[1])

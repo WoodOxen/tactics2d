@@ -185,7 +185,7 @@ def test_frontend_replays_snapshot_to_new_browser(client):
     assert sensor["participant_data"]["participants"][0]["position"] == [1, 0]
 
 
-def test_preview_options_endpoint_derives_defaults_from_discovery(client, monkeypatch, tmp_path):
+def test_preview_defaults_follow_discovered_datasets(client, monkeypatch, tmp_path):
     folder = tmp_path / "rounD" / "data"
     folder.mkdir(parents=True)
     (folder / "00_tracks.csv").touch()

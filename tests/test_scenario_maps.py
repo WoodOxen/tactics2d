@@ -170,7 +170,7 @@ def test_crossing_lanelet_sides_are_ambiguous():
         repair_lanelet_map(road)
 
 
-def test_lanelet_unreferenced_right_of_way_preserves_dangling_roles():
+def test_lanelet_unused_right_of_way_keeps_dangling_roles():
     road = _lanelet_map([(0, 2), (9, 2)], [(0, 0), (9, 0)])
     rule = Regulatory(
         88,
@@ -367,13 +367,27 @@ def test_unregistered_lane_contains_roi(tmp_path):
     assert 7 not in source.ids
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-def test_clipped_lateral_links_follow_retained_divider(reverse):
+_DISJOINT = box(0, -1, 4, 5).union(box(11, -1, 15, 5))
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["parallel", "opposite"])
+@pytest.mark.parametrize(
+    "start, mode, region, linked",
+    [
+        (5, "clip", _DISJOINT, False),
+        (10, "clip", box(2, -1, 21, 5), False),
+        (5, "clip", box(6, -1, 9, 5), True),
+        (5, "select", _DISJOINT, True),
+    ],
+    ids=["disjoint", "point-contact", "shared-edge", "whole-lanes"],
+)
+def test_lateral_links_after_extraction(reverse, start, mode, region, linked):
     source = Map()
     first = Lane(1, LineString([(0, 2), (10, 2)]), LineString([(0, 0), (10, 0)]))
-    outer = LineString([(5, 4), (15, 4)])
-    # Allow roundoff between independently sampled boundaries (metres).
-    divider = LineString([(5, 2 + 1e-10), (15, 2 + 1e-10)])
+    outer = LineString([(start, 4), (start + 10, 4)])
+    # Allow roundoff between independently sampled boundaries (meters).
+    y = 2 + 1e-10 if start < 10 else 2
+    divider = LineString([(start, y), (start + 10, y)])
     second = Lane(2, divider.reverse(), outer.reverse()) if reverse else Lane(2, outer, divider)
     first.left_neighbors.add(2)
     relation = "left_neighbors" if reverse else "right_neighbors"
@@ -381,36 +395,18 @@ def test_clipped_lateral_links_follow_retained_divider(reverse):
     source.add_lane(first)
     source.add_lane(second)
 
-    disjoint = box(0, -1, 4, 5).union(box(11, -1, 15, 5))
-    clipped, external = MapFilter(mode="clip").extract(source, disjoint)
-    assert set(clipped.lanes) == {1, 2}
-    assert not SemanticMapQuery(clipped).get_passable_neighbors(1, "left")
-    assert not GraphBuilder(include_neighbors=True).build(clipped).edge_relations
-    assert external == {1: {"left_neighbors": {2}}, 2: {relation: {1}}}
-
-    for local, links in (
-        MapFilter(mode="clip").extract(source, box(6, -1, 9, 5)),
-        MapFilter().extract(source, disjoint),
-    ):
-        assert local.lanes[1].left_neighbors == {2}
-        assert getattr(local.lanes[2], relation) == {1}
-        assert not links
+    local, external = MapFilter(mode=mode).extract(source, region)
+    assert set(local.lanes) == {1, 2}
+    assert local.lanes[1].left_neighbors == ({2} if linked else set())
+    assert getattr(local.lanes[2], relation) == ({1} if linked else set())
+    if linked:
+        assert not external
+    else:
+        assert not SemanticMapQuery(local).get_passable_neighbors(1, "left")
+        assert not GraphBuilder(include_neighbors=True).build(local).edge_relations
+        assert external == {1: {"left_neighbors": {2}}, 2: {relation: {1}}}
     assert first.left_neighbors == {2}
     assert getattr(second, relation) == {1}
-
-
-def test_clipped_lateral_point_contact_is_not_passable():
-    source = Map()
-    first = Lane(1, LineString([(0, 2), (10, 2)]), LineString([(0, 0), (10, 0)]))
-    second = Lane(2, LineString([(10, 4), (20, 4)]), LineString([(10, 2), (20, 2)]))
-    first.left_neighbors.add(2)
-    second.right_neighbors.add(1)
-    source.add_lane(first)
-    source.add_lane(second)
-    local, links = MapFilter(mode="clip").extract(source, box(2, -1, 21, 5))
-    assert not local.lanes[1].left_neighbors
-    assert not local.lanes[2].right_neighbors
-    assert links == {1: {"left_neighbors": {2}}, 2: {"right_neighbors": {1}}}
 
 
 def test_sumo_multistage_turn_requires_every_internal_lane(tmp_path):
@@ -460,20 +456,7 @@ def test_explicit_map_boundary_roundtrip(tmp_path, suffix, signal_only):
     assert source.boundary == bounds
 
 
-def test_legacy_map_without_boundary_uses_geometry(tmp_path):
-    source = Map()
-    source.add_lane(Lane(1, LineString([(0, 1), (10, 1)]), LineString([(0, -1), (10, -1)])))
-    path = tmp_path / "legacy.tactics"
-    builder(source).build(start_time_ms=0, duration_s=0.2, fps=10).save(path)
-    with gzip.open(path, "rt") as stream:
-        record = json.load(stream)
-    record.pop("map_boundary")
-    with gzip.open(path, "wt") as stream:
-        json.dump(record, stream)
-    assert Scenario.load(path).map_.boundary == pytest.approx((0, 10, -1, 1))
-
-
-def test_sumo_internal_path_blocks_cuts_and_ordinary_road_detours():
+def test_sumo_turn_requires_an_intact_internal_path():
     source = NetXMLParser().parse(str(CASES / "NetXMLSamples/lefthand.net.xml"))
     tags = next(
         c.custom_tags
@@ -490,14 +473,27 @@ def test_sumo_internal_path_blocks_cuts_and_ordinary_road_detours():
     assert not Movements(source.lanes).has_sumo(tags)
 
 
-@pytest.mark.parametrize("bounds", [(1, 0, 0, 1), (0, 1, 2), (0, 1, 0, float("inf"))])
-def test_invalid_stored_map_boundary_is_rejected(tmp_path, bounds):
-    path = tmp_path / "invalid.tactics"
-    builder(Map()).build(start_time_ms=0, duration_s=0.2, fps=10).save(path)
+@pytest.mark.parametrize(
+    "bounds",
+    [None, (1, 0, 0, 1), (0, 1, 2), (0, 1, 0, float("inf"))],
+    ids=["legacy", "reversed", "incomplete", "nonfinite"],
+)
+def test_stored_map_boundary(tmp_path, bounds):
+    source = Map()
+    if bounds is None:
+        source.add_lane(Lane(1, LineString([(0, 1), (10, 1)]), LineString([(0, -1), (10, -1)])))
+    path = tmp_path / "bounds.tactics"
+    builder(source).build(start_time_ms=0, duration_s=0.2, fps=10).save(path)
     with gzip.open(path, "rt") as stream:
         record = json.load(stream)
-    record["map_boundary"] = bounds
+    if bounds is None:
+        record.pop("map_boundary")
+    else:
+        record["map_boundary"] = bounds
     with gzip.open(path, "wt") as stream:
         json.dump(record, stream)
-    with pytest.raises(ValueError, match="Invalid map boundary"):
-        Scenario.load(path)
+    if bounds is None:
+        assert Scenario.load(path).map_.boundary == pytest.approx((0, 10, -1, 1))
+    else:
+        with pytest.raises(ValueError, match="Invalid map boundary"):
+            Scenario.load(path)

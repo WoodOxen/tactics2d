@@ -47,17 +47,21 @@ def test_param_poly3_sampling_keeps_the_default_and_endpoints():
         ParamPoly3.get_curve(**args, n_interpolation=1)
 
 
-@pytest.mark.parametrize("count", [2, 3])
-def test_b_spline_sampling(count):
+@pytest.mark.parametrize("count", [None, 2, 3], ids=["default", "endpoints", "midpoint"])
+def test_two_point_b_spline(count):
     controls = np.array([[0.0, 1.0], [2.0, 5.0]])
     original = controls.copy()
-    curve = BSpline.get_curve(
-        control_points=controls,
-        knot_vectors=np.array([0.0, 0.0, 1.0, 1.0]),
-        degree=1,
-        n_interpolation=count,
-    )
-    np.testing.assert_allclose(curve, np.linspace(controls[0], controls[1], count))
+    if count is None:
+        # The default degree is zero, so each control point occupies half the samples.
+        np.testing.assert_array_equal(BSpline.get_curve(controls), np.repeat(original, 50, axis=0))
+    else:
+        curve = BSpline.get_curve(
+            control_points=controls,
+            knot_vectors=np.array([0.0, 0.0, 1.0, 1.0]),
+            degree=1,
+            n_interpolation=count,
+        )
+        np.testing.assert_allclose(curve, np.linspace(original[0], original[1], count))
     np.testing.assert_array_equal(controls, original)
 
 
@@ -67,14 +71,6 @@ def test_b_spline_quadratic_with_repeated_knots():
     curve = BSpline.get_curve(controls, knots, degree=2, n_interpolation=5)
     np.testing.assert_allclose(curve[:, 0], np.linspace(0, 2, 5))
     np.testing.assert_allclose(curve[:, 1], [0, 0.375, 0.5, 0.375, 0])
-
-
-def test_b_spline_defaults():
-    controls = np.array([[0.0, 1.0], [2.0, 5.0]])
-    curve = BSpline.get_curve(controls)
-    assert curve.shape == (100, 2)
-    np.testing.assert_array_equal(curve[:50], np.tile(controls[0], (50, 1)))
-    np.testing.assert_array_equal(curve[50:], np.tile(controls[1], (50, 1)))
 
 
 @pytest.mark.parametrize(
@@ -126,42 +122,52 @@ def test_bezier_matches_bernstein_polynomial(points, count):
 
 
 @pytest.mark.parametrize(
-    "controls, kwargs, message",
+    "sample, shape, kwargs, message",
     [
-        (np.zeros((2, 2)), {"order": 0}, "Order must be greater"),
-        (np.zeros((4, 2)), {"order": 2}, "Number of control points"),
-        (np.zeros((4, 3)), {}, "Control points should have shape"),
-        (np.zeros(3), {}, "Control points should have shape"),
-        (np.zeros((3, 2)), {"n_interpolation": 1}, "n_interpolation must be at least 2"),
+        (Bezier.get_curve, (2, 2), {"order": 0}, "Order must be greater"),
+        (Bezier.get_curve, (4, 2), {"order": 2}, "Number of control points"),
+        (Bezier.get_curve, (4, 3), {}, "Control points should have shape"),
+        (Bezier.get_curve, (3,), {}, "Control points should have shape"),
+        (Bezier.get_curve, (3, 2), {"n_interpolation": 1}, "n_interpolation must be at least 2"),
+        (Bezier.get_curves, (1, 1, 2), {}, "Control points should have shape"),
+        (
+            Bezier.get_curves,
+            (1, 2, 2),
+            {"n_interpolation": 1},
+            "n_interpolation must be at least 2",
+        ),
+    ],
+    ids=["zero-order", "wrong-order", "xyz", "flat", "one-sample", "batch-point", "batch-sample"],
+)
+def test_bezier_invalid_inputs(sample, shape, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        sample(np.zeros(shape), **kwargs)
+
+
+@pytest.mark.parametrize(
+    "options, heights",
+    [
+        pytest.param({}, 1 - abs(np.linspace(-1, 1, 100)), id="default"),
+        pytest.param({"boundary_type": 1, "n_interpolation": 2}, [0, 0], id="endpoints"),
+        # With zero second derivatives at the ends the first segment is (3x - x³) / 2.
+        pytest.param(
+            {
+                "first_derivatives": (0.0, 0.0),
+                "boundary_type": CubicSpline.BoundaryType.Natural,
+                "n_interpolation": 5,
+            },
+            [0, 11 / 16, 1, 11 / 16, 0],
+            id="natural",
+        ),
     ],
 )
-def test_bezier_invalid_inputs(controls, kwargs, message):
-    with pytest.raises(ValueError, match=message):
-        Bezier.get_curve(controls, **kwargs)
-
-
-def test_bezier_batch_requires_control_polygons_and_two_samples():
-    with pytest.raises(ValueError, match="Control points should have shape"):
-        Bezier.get_curves(np.zeros((1, 1, 2)))
-    with pytest.raises(ValueError, match="n_interpolation must be at least 2"):
-        Bezier.get_curves(np.zeros((1, 2, 2)), n_interpolation=1)
-
-
-def test_cubic_spline_natural_boundary():
+def test_three_point_cubic_spline(options, heights):
     controls = np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]])
     original = controls.copy()
-    curve = CubicSpline.get_curve(
-        control_points=controls,
-        first_derivatives=(0.0, 0.0),
-        boundary_type=CubicSpline.BoundaryType.Natural,
-        n_interpolation=5,
-    )
-    # With zero second derivatives at the ends the first segment is (3x - x³) / 2.
-    np.testing.assert_allclose(curve[:, 0], [0, 0.5, 1, 1.5, 2])
-    np.testing.assert_allclose(curve[:, 1], [0, 11 / 16, 1, 11 / 16, 0], atol=1e-12)
+    curve = CubicSpline.get_curve(control_points=controls, **options)
+    expected = np.column_stack((np.linspace(0, 2, len(heights)), heights))
+    np.testing.assert_allclose(curve, expected, atol=1e-12)
     np.testing.assert_array_equal(controls, original)
-    endpoints = CubicSpline.get_curve(controls, boundary_type=1, n_interpolation=2)
-    np.testing.assert_allclose(endpoints, controls[[0, -1]], atol=1e-12)
 
 
 @pytest.mark.parametrize("boundary", [2, 3], ids=["clamped", "not-a-knot"])
@@ -170,12 +176,6 @@ def test_cubic_spline_polynomial(boundary):
     curve = CubicSpline.get_curve(np.column_stack((x, x**3)), (12, 27), boundary, n_interpolation=9)
     samples = np.linspace(x[0], x[-1], 9)
     np.testing.assert_allclose(curve, np.column_stack((samples, samples**3)), atol=1e-12)
-
-
-def test_cubic_spline_three_point_default():
-    curve = CubicSpline.get_curve(np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]))
-    assert curve.shape == (100, 2)
-    np.testing.assert_allclose(curve[:, 1], 1 - abs(curve[:, 0] - 1), atol=1e-12)
 
 
 @pytest.mark.parametrize(
@@ -250,7 +250,7 @@ def test_path_sampling_stationary_pose(planner_type):
 @pytest.mark.parametrize("planner_type", [Dubins, ReedsShepp])
 @pytest.mark.parametrize("radius,distance,step_size", [(0.1, 0.01, 1e-6), (100, 10, 1.0)])
 def test_straight_path_sampling(planner_type, radius, distance, step_size):
-    # Exercise micrometre steps on a short segment to keep allocations bounded.
+    # Exercise micrometer steps on a short segment to keep allocations bounded.
     path = planner_type(radius).get_curve(
         np.zeros(2), 10 * np.pi, np.array([distance, 0.0]), 20 * np.pi, step_size=step_size
     )
@@ -298,23 +298,26 @@ def test_path_planner_get_curve_allows_no_path(planner_type, monkeypatch):
     assert planner.get_curve(np.array([0.0, 0.0]), 0.0, np.array([1.0, 0.0]), 0.0) is None
 
 
-def test_spiral_straight_line():
+@pytest.mark.parametrize(
+    "length, start, heading, curvature, count, end",
+    [
+        pytest.param(2.0, [1, 2], np.pi / 2, 0, 2, [1, 4], id="straight"),
+        # A quarter turn of radius 0.1 m has arc length pi / 20.
+        pytest.param(np.pi / 20, [0, 0], 0, 10, 3, [0.1, 0.1], id="left"),
+        pytest.param(np.pi / 20, [0, 0], 0, -10, 3, [0.1, -0.1], id="right"),
+    ],
+)
+def test_spiral_with_constant_curvature(length, start, heading, curvature, count, end):
     curve = Spiral.get_curve(
-        length=2.0,
-        start_point=np.array([1.0, 2.0]),
-        heading=np.pi / 2,
-        start_curvature=0.0,
-        gamma=0.0,
-        n_interpolation=2,
+        length=length,
+        start_point=np.asarray(start, dtype=float),
+        heading=heading,
+        start_curvature=curvature,
+        gamma=0,
+        n_interpolation=count,
     )
-    np.testing.assert_allclose(curve, [[1, 2], [1, 4]])
-
-
-@pytest.mark.parametrize("curvature", [10.0, -10.0])
-def test_spiral_circular_arc(curvature):
-    radius = 1 / abs(curvature)
-    curve = Spiral.get_curve(np.pi / 2 * radius, np.zeros(2), 0, curvature, 0, n_interpolation=3)
-    np.testing.assert_allclose(curve[-1], [radius, 1 / curvature])
+    assert curve.shape == (count, 2)
+    np.testing.assert_allclose(curve[[0, -1]], [start, end])
 
 
 @pytest.mark.smoke

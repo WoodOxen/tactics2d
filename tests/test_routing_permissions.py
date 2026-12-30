@@ -3,7 +3,7 @@
 
 """Tests for routing permissions."""
 
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from shapely.geometry import LineString
@@ -125,20 +125,27 @@ def test_gap_closing_respects_permissions():
     assert route.lane_ids == ["a", "b", "path", "c"]
 
 
-def test_both_endpoints_snap_to_permitted_lanes_within_twenty_meters():
+@pytest.mark.parametrize(
+    "participant, road_y, start_y, goal_y, expected",
+    [
+        pytest.param("car", None, 0, 0, [], id="no-accessible-lane"),
+        pytest.param(None, None, -30, -30, ["path"], id="unrestricted"),
+        pytest.param("car", 20, 0, 0, ["entry", "exit"], id="both-at-20m"),
+        pytest.param("car", 20, -0.1, 0, [], id="start-too-far"),
+        pytest.param("car", 20, 0, -0.1, [], id="goal-too-far"),
+    ],
+)
+def test_route_endpoint_access_radius(participant, road_y, start_y, goal_y, expected):
     map_ = Map()
     _add_lane(map_, "path", [(0, 0), (40, 0)], "walkway")
-    car = Router(participant="car")
-    assert car.plan(map_, (5, 0), (35, 0)).is_empty
-    assert Router().plan(map_, (5, -30), (35, -30)).lane_ids == ["path"]
+    if road_y is not None:
+        entry = _add_lane(map_, "entry", [(0, road_y), (20, road_y)])
+        _add_lane(map_, "exit", [(20, road_y), (40, road_y)])
+        entry.successors.add("exit")
 
-    entry = _add_lane(map_, "entry", [(0, 20), (20, 20)])
-    _add_lane(map_, "exit", [(20, 20), (40, 20)])
-    entry.successors.add("exit")
-
-    assert car.plan(map_, (5, 0), (35, 0)).lane_ids == ["entry", "exit"]
-    assert car.plan(map_, (5, -0.1), (35, 0)).is_empty
-    assert car.plan(map_, (5, 0), (35, -0.1)).is_empty
+    route = Router(participant=participant).plan(map_, (5, start_y), (35, goal_y))
+    assert route.lane_ids == expected
+    assert route.is_empty == (not expected)
 
 
 def test_candidate_distance_limit_is_opt_in():
@@ -149,18 +156,23 @@ def test_candidate_distance_limit_is_opt_in():
     assert map_.find_nearest_lane((5, 30), [1], search_radius=30, strict_radius=True) == 1
 
 
-def test_cost_callback_only_sees_permitted_lane_changes_and_successors():
+def test_cost_callback_skips_forbidden_edges():
     map_ = Map()
     source = _add_lane(map_, "source", [(0, 0), (10, 0)])
     left = _add_lane(map_, "left", [(0, 2), (10, 2)])
     right = _add_lane(map_, "right", [(0, -2), (10, -2)], "bicycle_lane")
     _add_lane(map_, "path", [(10, 0), (20, 0)], "walkway")
+    exit_lane = _add_lane(map_, "exit", [(10, 0), (20, 1)])
     source.left_neighbors.add("left")
     source.right_neighbors.add("right")
     right.left_neighbors.add("source")
-    source.successors.add("path")
+    source.successors.update({"path", "exit"})
     cost = Mock(return_value=1.0)
     graph = GraphBuilder(participant="car", cost_fn=cost).build(map_)
 
-    assert set(graph.lane_ids) == {"source", "left"}
-    cost.assert_called_once_with(map_, source, left, "neighbor")
+    assert set(graph.lane_ids) == {"source", "left", "exit"}
+    assert cost.call_count == 2
+    cost.assert_has_calls(
+        [call(map_, source, left, "neighbor"), call(map_, source, exit_lane, "successor")],
+        any_order=True,
+    )

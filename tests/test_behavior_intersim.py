@@ -124,7 +124,7 @@ def test_rollout_orders_direct_contacts_before_indirect_contacts():
 
 
 @pytest.mark.integration
-def test_relevance_persists_when_an_external_ego_plan_avoids_contact():
+def test_relevance_survives_an_external_ego_plan():
     """Keep vehicle 1 relevant so its later encounter with vehicle 2 is discovered."""
     config = InterSimConfig(
         planning_warmup_steps=1, planning_interval=6, horizon_steps=4, scenario_steps=12
@@ -207,7 +207,7 @@ def test_relation_forward_many_matches_single_scores():
     np.testing.assert_array_equal(np.argmax(actual, axis=1), np.argmax(expected, axis=1))
 
 
-def test_road_features_include_window_edges_and_retain_lane_metadata():
+def test_road_features_at_window_boundaries():
     """Sample the closed window spanning ±150 m laterally and -60 to 170 m longitudinally."""
     map_ = Map(name="road_grid")
     lanes = [(-151, "road"), (-150, "road"), (150, "bicycle_lane"), (151, "highway")]
@@ -237,10 +237,15 @@ def test_current_state_uses_latest_frame_not_after_request():
     assert current_state(participant, 999).frame == 400
 
 
+@pytest.fixture
+def lane_access_model():
+    return InterSimBehaviorModel(InterSimConfig(respect_lane_access=True, horizon_steps=10))
+
+
 @pytest.mark.parametrize(
     "vehicle_type, expected_y", [("vehicle", 3.0), ("bus", 0.0), ("emergency", 0.0)]
 )
-def test_intersim_matches_the_nearest_permitted_lane(vehicle_type, expected_y):
+def test_intersim_matches_the_nearest_permitted_lane(lane_access_model, vehicle_type, expected_y):
     map_ = Map()
     bus_lane = _lane("bus", (0, 0), (100, 0))
     bus_lane.subtype = "bus_lane"
@@ -248,33 +253,46 @@ def test_intersim_matches_the_nearest_permitted_lane(vehicle_type, expected_y):
     map_.add_lane(_lane("road", (0, 3), (100, 3)))
     vehicle = _moving_participant("ego", 1, 1.4, 0, 5, 1)
     vehicle.type_ = vehicle_type
-    model = InterSimBehaviorModel(InterSimConfig(respect_lane_access=True, horizon_steps=10))
 
-    trajectory = model.predict({"ego": vehicle}, map_, 0)["ego"]
+    trajectory = lane_access_model.predict({"ego": vehicle}, map_, 0)["ego"]
 
     assert trajectory.last_state.y == pytest.approx(expected_y)
     assert trajectory.last_state.x > 1
 
 
-def test_intersim_distinguishes_prohibited_matches_from_no_map_coverage():
+def test_intersim_holds_vehicles_on_prohibited_lanes(lane_access_model):
     map_ = Map()
     path = _lane("walkway", (0, 0), (100, 0))
     path.subtype = "walkway"
     map_.add_lane(path)
     map_.add_lane(_lane("parallel", (0, 4), (100, 4)))
     vehicle = _moving_participant("ego", 1, 0, 0, 5, 1)
+
+    trajectory = lane_access_model.predict({"ego": vehicle}, map_, 0)["ego"]
+
+    assert len(trajectory) == lane_access_model.config.horizon_steps
+    for state in trajectory.history_states.values():
+        assert (state.x, state.y, state.speed) == pytest.approx((1, 0, 0))
+
+
+@pytest.mark.parametrize("map_", [None, Map()], ids=["missing-map", "empty-map"])
+def test_intersim_drives_straight_without_lanes(lane_access_model, map_):
+    vehicle = _moving_participant("ego", 1, 0, 0, 5, 1)
+
+    trajectory = lane_access_model.predict({"ego": vehicle}, map_, 0)["ego"]
+
+    assert trajectory.last_state.x > 1
+    assert trajectory.last_state.y == pytest.approx(0)
+
+
+def test_intersim_treats_pedestrians_as_context(lane_access_model):
+    vehicle = _moving_participant("ego", 1, 0, 0, 5, 1)
     pedestrian = Pedestrian("walker", "pedestrian", trajectory=vehicle.trajectory)
-    model = InterSimBehaviorModel(InterSimConfig(respect_lane_access=True, horizon_steps=10))
 
-    blocked = model.plan({"ego": vehicle, "walker": pedestrian}, map_, 0)
+    result = lane_access_model.plan({"ego": vehicle, "walker": pedestrian}, None, 0)
 
-    assert "walker" in blocked.scene_agent_ids
-    assert set(blocked.trajectories) == {"ego"}
-    for state in blocked.trajectories["ego"].history_states.values():
-        assert (state.x, state.y, state.speed) == (1, 0, 0)
-    for uncovered in (None, Map()):
-        trajectory = model.predict({"ego": vehicle}, uncovered, 0)["ego"]
-        assert trajectory.last_state.x > 1
+    assert "walker" in result.scene_agent_ids
+    assert set(result.trajectories) == {"ego"}
 
 
 @pytest.mark.parametrize(
@@ -322,8 +340,8 @@ def test_intersim_brakes_before_a_prohibited_successor(start, speed):
     assert all(state.x <= limit + 1e-8 for state in trajectory.history_states.values())
 
 
-@pytest.mark.parametrize("blocked", [False, True])
-def test_intersim_gap_links_are_local_and_preserve_explicit_restrictions(blocked):
+@pytest.mark.parametrize("blocked", [False, True], ids=["gap", "restricted-successor"])
+def test_intersim_gap_links_respect_lane_access(blocked):
     map_ = Map()
     entry = _lane("entry", (0, 0), (15, 0))
     map_.add_lane(entry)

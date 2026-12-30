@@ -16,7 +16,7 @@ from .trajectory_parse_result import TrajectoryParseResult
 
 
 class InteractionParser:
-    """This class implements a parser for INTERACTION dataset.
+    """Read INTERACTION vehicle and pedestrian tracks.
 
     !!! quote "Reference"
         Zhan, Wei, et al. "Interaction dataset: An international, adversarial and cooperative motion dataset in interactive driving scenarios with semantic maps." arXiv preprint arXiv:1910.03088 (2019).
@@ -113,10 +113,10 @@ class InteractionParser:
     def parse_trajectory(
         self, file: int | str, folder: str | Path, time_range: tuple[int, int] | None = None
     ) -> TrajectoryParseResult:
-        """Parse the trajectory data of the INTERACTION dataset, collected at 10 Hz.
+        """Read INTERACTION trajectories at 10 Hz.
 
-        Read whichever vehicle and pedestrian files exist. The type guesser
-        distinguishes cyclists from pedestrians. Their IDs follow first appearance
+        The parser uses whichever vehicle and pedestrian files exist. It distinguishes
+        cyclists from pedestrians by their motion. Their IDs follow first appearance
         in the selected rows, starting after the largest selected vehicle ID.
         The original track ID is kept as `source_id`.
 
@@ -126,8 +126,7 @@ class InteractionParser:
             time_range: Inclusive bounds in milliseconds. If omitted, parse the whole recording.
 
         Returns:
-            Participants by ID and inclusive millisecond bounds, or `(inf, -inf)`
-            for the bounds when no observations match.
+            Participants by ID and the time range across all selected track files.
 
         Raises:
             FileNotFoundError: Neither track file exists for the recording.

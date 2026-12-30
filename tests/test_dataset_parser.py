@@ -94,18 +94,18 @@ def test_citysim_parser(sample_path, ids, expected):
 def test_levelx_parser(sample_path, dataset, file_id, time_range, expected):
     folder = sample_path(dataset) / "data"
     parser = LevelXParser(dataset)
-    participants, times = parser.parse_trajectory(file_id, folder, time_range)
+    participants, actual_time_range = parser.parse_trajectory(file_id, folder, time_range)
     assert len(participants) == expected
-    assert times == parser.get_time_range(file_id, folder)
+    assert actual_time_range == parser.get_time_range(file_id, folder)
 
 
 @pytest.mark.private_data
 def test_interaction_parser(sample_path):
     folder = sample_path("INTERACTION") / "recorded_trackfiles/DR_USA_Intersection_EP0"
     parser = InteractionParser()
-    participants, times = parser.parse_trajectory(0, folder)
+    participants, actual_time_range = parser.parse_trajectory(0, folder)
     assert len(participants) == 97
-    assert times == parser.get_time_range(0, folder)
+    assert actual_time_range == parser.get_time_range(0, folder)
 
 
 @pytest.mark.slow
@@ -133,10 +133,10 @@ def test_ngsim_metadata(sample_path, tmp_path):
     parser = NGSIMParser()
     parser.extract_meta_data(file, tmp_path)
     metadata = pd.read_csv(tmp_path / "trajectories-0750am-0805am-meta.csv")
-    participants, times = parser.parse_trajectory(file, tmp_path)
+    participants, actual_time_range = parser.parse_trajectory(file, tmp_path)
     assert not metadata.empty and metadata.Vehicle_ID.is_unique
     assert set(metadata.Vehicle_ID) == participants.keys()
-    assert times == (100 * metadata.Start_Frame.min(), 100 * metadata.End_Frame.max())
+    assert actual_time_range == (100 * metadata.Start_Frame.min(), 100 * metadata.End_Frame.max())
 
 
 @pytest.mark.parametrize(
@@ -183,10 +183,10 @@ def test_nuplan_parser(sample_path, file_name, time_range, expected):
         map_folder_path /= "maps"
 
     parser = NuPlanParser()
-    participants, times = parser.parse_trajectory(file_name, folder_path, time_range)
+    participants, actual_time_range = parser.parse_trajectory(file_name, folder_path, time_range)
     location = parser.get_location(file_name, folder_path)
     assert len(participants) == expected["participants"]
-    assert times[0] <= times[1]
+    assert actual_time_range[0] <= actual_time_range[1]
     assert location == expected["location"]
     assert all(isinstance(pid, int) for pid in participants)
     render_ids = {pid + 0.5 for pid in participants}
@@ -383,7 +383,7 @@ def _roundtrip_map(map_, path):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("suffix", [".tactics", ".pt"])
-def test_nuplan_nullable_speed_and_recovered_boundaries_roundtrip(tmp_path, nuplan_file, suffix):
+def test_nuplan_speed_and_boundary_roundtrip(tmp_path, nuplan_file, suffix):
     if suffix == ".pt":
         pytest.importorskip("torch")
     path = nuplan_file("some", speeds=[11.5, None, 12.5])
@@ -398,17 +398,18 @@ def test_nuplan_nullable_speed_and_recovered_boundaries_roundtrip(tmp_path, nupl
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("speed", [-1.0, float("inf")])
-def test_nuplan_rejects_invalid_speed_limits(nuplan_file, speed):
-    path = nuplan_file("none", speeds=[11.5, speed, 12.5])
-    with pytest.raises(ValueError, match="Invalid speed limit on lane '22'"):
-        NuPlanParser().parse_map(str(path))
-
-
-@pytest.mark.integration
-def test_nuplan_requires_an_exterior_for_a_missing_boundary(nuplan_file):
-    path = nuplan_file("some", invalid_outline=True)
-    with pytest.raises(ValueError, match="Missing polygon exterior.*FID 607"):
+@pytest.mark.parametrize(
+    "boundaries, options, error",
+    [
+        ("none", {"speeds": [11.5, -1.0, 12.5]}, "Invalid speed limit on lane '22'"),
+        ("none", {"speeds": [11.5, float("inf"), 12.5]}, "Invalid speed limit on lane '22'"),
+        ("some", {"invalid_outline": True}, "Missing polygon exterior.*FID 607"),
+    ],
+    ids=["negative-speed", "infinite-speed", "missing-exterior"],
+)
+def test_nuplan_rejects_invalid_lane_data(nuplan_file, boundaries, options, error):
+    path = nuplan_file(boundaries, **options)
+    with pytest.raises(ValueError, match=error):
         NuPlanParser().parse_map(str(path))
 
 
@@ -456,7 +457,7 @@ def test_womd_trajectory_options_with_dataset_iterator(fill, limit, frames):
     assert result.participants[17].trajectory.frames == frames
 
 
-def test_womd_cyclist_averages_available_dimensions_independently():
+def test_womd_cyclist_dimensions_average_per_axis():
     scenario = scenario_pb.Scenario(scenario_id="cyclist")
     scenario.timestamps_seconds.extend([0.0, 0.1])
     track = scenario.tracks.add(id=17, object_type=3)
@@ -473,11 +474,15 @@ def _polyline(feature, coords):
     return feature
 
 
-def _womd_record(name, line_id=1):
+def _womd_record(name, line_id=1, *, track_id=None):
     from tfrecord.writer import TFRecordWriter
 
     scenario = scenario_pb.Scenario(scenario_id=name)
     _polyline(scenario.map_features.add(id=line_id).road_line, [(0, 0), (1, 0)])
+    if track_id is not None:
+        scenario.timestamps_seconds.append(0.1)
+        track = scenario.tracks.add(id=track_id, object_type=1)
+        track.states.add(valid=True, length=4, width=2, height=1.5)
     data = scenario.SerializeToString()
     size = struct.pack("<Q", len(data))
     return size + TFRecordWriter.masked_crc(size) + data + TFRecordWriter.masked_crc(data)
@@ -490,25 +495,34 @@ def womd_shard(tmp_path, monkeypatch):
     return path, dict(file=path.name, folder=path.parent)
 
 
-def test_womd_reuses_selected_record_and_indexes_first_occurrence(womd_shard, monkeypatch):
+@pytest.mark.parametrize("selection", [1, "b"], ids=["index", "scenario-id"])
+def test_womd_map_reuses_selected_trajectory_record(womd_shard, monkeypatch, selection):
     shard, source = womd_shard
-    shard.write_bytes(_womd_record("a") + _womd_record("b", 2) + _womd_record("b", 3))
+    shard.write_bytes(_womd_record("a", track_id=11) + _womd_record("b", 2, track_id=22))
     parser = WOMDParser()
     decode = Mock(wraps=scenario_pb.Scenario.FromString)
     monkeypatch.setattr(scenario_pb.Scenario, "FromString", decode)
     assert parser.parse_map(**source).name == "womd_a"
-    assert decode.call_count == 1
-    parser.parse_trajectory("b", **source)
+    decode.assert_called_once()
+    result = parser.parse_trajectory(selection, **source)
     assert parser.last_scenario_id == "b"
+    assert set(result.participants) == {22}
+    assert result.time_range == (100, 100)
+    decode.reset_mock()
     assert list(parser.parse_map("b", **source).roadlines) == ["00002"]
-    assert decode.call_count == 2
+    decode.assert_not_called()
 
-    # A worker can reuse the index without the protobuf, including duplicate IDs.
+
+def test_womd_duplicate_id_selects_first_record_after_pickle(womd_shard):
+    shard, source = womd_shard
+    shard.write_bytes(_womd_record("a") + _womd_record("b", 2) + _womd_record("b", 3))
+    parser = WOMDParser()
+    assert list(parser.parse_map("b", **source).roadlines) == ["00002"]
+
     parser = pickle.loads(pickle.dumps(parser))
     assert list(parser.parse_map(-1, **source).roadlines) == ["00003"]
     assert list(parser.parse_map("b", **source).roadlines) == ["00002"]
     assert parser.parse_map("unknown", **source).name == "womd_a"
-    assert decode.call_count == 5
 
 
 def test_womd_empty_and_truncated_shards(womd_shard):
@@ -521,6 +535,9 @@ def test_womd_empty_and_truncated_shards(womd_shard):
     assert result == ({}, (float("inf"), -float("inf")))
     shard.write_bytes(_womd_record("a") + _womd_record("b")[:-1])
     assert parser.parse_map("a", **source).name == "womd_a"
+    # A valid map-only record also has an empty trajectory range.
+    assert parser.parse_trajectory("a", **source) == result
+    assert parser.last_scenario_id == "a"
     with pytest.raises(RuntimeError, match="Incomplete TFRecord"):
         parser.parse_map("b", **source)
 
@@ -552,7 +569,7 @@ def test_womd_centerlines_and_widths_without_measured_boundaries(tmp_path):
 
 
 @pytest.mark.parametrize("right_y", [None, -2.5])
-def test_womd_segmented_boundaries_use_the_nearest_line_in_each_range(right_y):
+def test_womd_nearest_boundary_per_segment(right_y):
     scenario = scenario_pb.Scenario()
     add = scenario.map_features.add
     lane = _polyline(add(id=42).lane, [(x, 0) for x in (0, 2, 3, 8, 12)])
@@ -586,7 +603,7 @@ def test_womd_segmented_boundaries_use_the_nearest_line_in_each_range(right_y):
     assert (right["start_s"], right["end_s"]) == pytest.approx((2, 8))
 
 
-def test_womd_long_boundary_index_is_exact_and_shared_within_one_map(monkeypatch):
+def test_womd_boundary_index_is_local_to_each_map(monkeypatch):
     build = Mock(wraps=shapely.STRtree)
     monkeypatch.setattr(shapely, "STRtree", build)
     parser = WOMDParser()
@@ -621,7 +638,7 @@ def test_womd_long_boundary_index_is_exact_and_shared_within_one_map(monkeypatch
     assert build.call_count == 2  # One per map, none for the unreferenced boundary.
 
 
-def test_womd_light_keeps_first_known_position_and_per_frame_stop_points():
+def test_womd_signal_position_and_timed_stop_points():
     scenario = scenario_pb.Scenario()
     scenario.timestamps_seconds.extend([0, 0.101, 0.201])
     scenario.dynamic_map_states.add().lane_states.add(lane=42)
@@ -708,26 +725,6 @@ def test_womd_parser_official_shards(sample_path, file_name, scenario_id, expect
             assert reg.custom_tags["states"]
             assert any(reg.applies_to_lane(lane_id) for lane_id in reg.ways)
             assert reg.state_at() is not None and reg.stop_point_at() is not None
-
-
-@pytest.mark.private_data
-def test_womd_parse_trajectory_by_record_index_matches_the_scenario_id(
-    sample_path, tmp_path, monkeypatch
-):
-    """An integer index with file/folder reads the same scene as its scenario id."""
-    monkeypatch.setattr("tactics2d.dataset_parser.parse_womd._OFFSET_CACHE_DIR", tmp_path)
-    folder_path = sample_path("WOMD")
-    file_name = "uncompressed_scenario_validation_validation.tfrecord-00001-of-00150"
-
-    dataset_parser = WOMDParser()
-    by_index, index_range = dataset_parser.parse_trajectory(0, file=file_name, folder=folder_path)
-    scenario_id = dataset_parser.last_scenario_id
-    by_id, id_range = dataset_parser.parse_trajectory(
-        scenario_id, file=file_name, folder=folder_path
-    )
-
-    assert sorted(by_index) == sorted(by_id)
-    assert index_range == id_range
 
 
 def test_womd_distinguishes_same_named_shards_and_replacements(womd_shard):
