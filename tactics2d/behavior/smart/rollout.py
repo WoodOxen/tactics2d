@@ -15,7 +15,7 @@ from tactics2d.participant.element import Vehicle
 
 from ..joint_replay import JointReplayState
 from ..results import BehaviorRolloutResult, rollout_result
-from ..rollout_metrics import collision_kind
+from ..rollout_metrics import collision_kind, pose_available
 from ..selection import validate_controlled_ids
 from ..trajectory_processing import resample_participants, trajectory_from_poses
 from .config import SmartConfig
@@ -46,7 +46,7 @@ def _build_replay_snapshot(config, state, ego_id, current):
             poses[:, :2],
             poses[:, 3],
             frames,
-            availabilities=poses[:, 0] != -1,
+            availabilities=pose_available(poses),
             speeds=[
                 state.speed_at(agent_id, i, range(1, 6), config.step_ms / 1000.0) for i in indices
             ],

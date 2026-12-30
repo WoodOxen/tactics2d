@@ -125,6 +125,34 @@ def test_parking_collision_precedes_arrival(seeded_map):
 
 
 @pytest.mark.env
+def test_racing_centerline_has_no_zero_length_segments(seeded_map):
+    with RacingEnv(render_mode="none") as env:
+        env.reset(seed=7)
+        path = env.scenario_manager.map_.roadlines["centerline"].geometry
+        assert path.is_closed
+        assert np.all(np.linalg.norm(np.diff(path.coords, axis=0), axis=1) > 0)
+
+
+@pytest.mark.env
+def test_racing_reverse_across_start_does_not_complete_a_lap(seeded_map):
+    with RacingEnv(render_mode="none") as env:
+        initial, _ = env.reset(seed=7)
+        manager = env.scenario_manager
+        stationary, *_ = env.step(np.zeros(2, dtype=np.float32))
+        # A stationary camera sees the same track on reset and after one step.
+        assert np.ptp(initial) > 0
+        np.testing.assert_array_equal(initial, stationary)
+        predecessor = next(iter(manager.map_.lanes["0000"].predecessors))
+        for _ in range(24):
+            _, reward, terminated, truncated, _ = env.step(np.array([0, -4], dtype=np.float32))
+            assert not terminated and not truncated
+            assert reward == pytest.approx(0.1 * (manager.num_visited_tile - manager.cnt_step))
+        visited = {key for key, seen in manager.tile_visited.items() if seen}
+        assert predecessor in visited
+        assert len(visited) <= 3
+
+
+@pytest.mark.env
 def test_racing_counts_skipped_tiles_without_a_full_lap(seeded_map):
     with RacingEnv(render_mode="none") as env:
         env.reset(seed=7)
@@ -213,8 +241,19 @@ def test_environment_ego_snapshot(env_type, perception_range, seeded_map, monkey
         snapshot = snapshots[0]
         state = info["state"]
         ego = snapshot.participants[snapshot.ego_participant_id]
-        assert ego.geometry == list(env.scenario_manager.agent.get_pose().coords)
+        # Renderers rotate and translate this local outline exactly once.
+        c, s = np.cos(ego.rotation), np.sin(ego.rotation)
+        world = np.asarray(ego.geometry) @ [[c, s], [-s, c]] + ego.position
+        np.testing.assert_allclose(world, env.scenario_manager.agent.get_pose().coords)
         assert ego.velocity == (state.vx, state.vy)
         assert ego.position == snapshot.cameras[0].position == (state.x, state.y)
         assert ego.rotation == snapshot.cameras[0].yaw == state.heading
         assert snapshot.cameras[0].perception_range == perception_range
+        manager = env.scenario_manager
+        assert manager.get_active_participants(state.frame) == [ego.id_]
+        _, _, _, _, info = env.step(np.zeros(2, dtype=np.float32))
+        snapshot = env._build_snapshot()
+        assert snapshot.frame == 1
+        assert snapshot.timestamp_ms == info["state"].frame == state.frame + 100
+        assert manager.get_active_participants(snapshot.timestamp_ms) == [ego.id_]
+        assert manager.get_active_participants(snapshot.timestamp_ms + 1) == []

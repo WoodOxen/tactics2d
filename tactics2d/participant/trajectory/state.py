@@ -32,12 +32,16 @@ class State:
         speed (float): The scalar speed value. The unit is meter per second (m/s). This attribute can be set while initialization or by `set_speed`. If it is not set while vx and vy are available, speed will be obtained by sqrt(vx$^2$+vy$^2$). Otherwise, the speed will be None.
         ax (float): The acceleration in the x-axis. The unit is meter per second squared (m/s$^2$).
         ay (float): The acceleration in the y-axis. The unit is meter per second squared (m/s$^2$).
-        accel (float): The scalar acceleration value. The unit is meter per second squared (m/s$^2$). This attribute can be set while initialization or by `set_accel`. If it is not set while ax and ay are available, accel will be obtained by sqrt(ax$^2$+ay$^2$). Otherwise, the accel will be None.
+        accel (float): Magnitude of a measured (ax, ay) vector in m/s². When the
+            vector is absent, this is the signed longitudinal acceleration supplied
+            at initialization, or None if no acceleration is available.
         yaw_rate (float, optional): The yaw rate (angular velocity of the heading). The unit is radian per second (rad/s). Defaults to None. Used by the single-track dynamics/drift models to carry the yaw rate between integration steps; other participants leave it None.
         slip_angle (float, optional): The slip angle at the center of the vehicle. The unit is radian. Defaults to None. Used by the single-track dynamics/drift models to carry the slip angle between integration steps; other participants leave it None.
         location (Tuple[float, float]): The location. The unit is meter. This attribute is **read-only**.
         velocity (Tuple[float, float]): The velocity vector (vx, vy). The unit is meter per second (m/s). If vx and vy are not available but speed and heading are available, the velocity will be obtained by (speed * cos(heading), speed * sin(heading)). Otherwise, the velocity will be None. This attribute is **read-only**.
-        acceleration (Tuple[float, float]): The acceleration vector (ax, ay). The unit is meter per second squared (m/s$^2$). If ax and ay are not available, the acceleration will be None. This attribute is **read-only**.
+        acceleration (Tuple[float, float]): Acceleration along the map axes in m/s².
+            When only longitudinal acceleration is available, project it onto the
+            map axes using the vehicle heading. Returns None if unavailable.
     """
 
     __annotations__ = {
@@ -195,11 +199,8 @@ class State:
             self._cached_accel = np.linalg.norm([self.ax, self.ay])
             return self._cached_accel
 
-        if self.acceleration is not None:
-            self._cached_accel = np.linalg.norm(self.acceleration)
-            return self._cached_accel
-
-        return None
+        # Taking the norm after projecting a brake command would lose its sign.
+        return self._accel
 
     @property
     def acceleration(self) -> Tuple[float, float]:
@@ -237,7 +238,7 @@ class State:
         """This function sets ax, ay and calculate the scalar value of acceleration."""
         self.ax = ax
         self.ay = ay
-        self._accel = np.linalg.norm([self.ax, self.ay])
+        self._accel = None
 
 
 def state_from_observation(frame, x, y, heading, vx, vy, speed, ax, ay) -> State:

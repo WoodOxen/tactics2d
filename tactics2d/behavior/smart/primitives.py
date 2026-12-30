@@ -5,7 +5,6 @@
 
 """Tensor-level graph primitives for radius queries and sparse ops."""
 
-import warnings
 from typing import Optional
 
 import torch
@@ -299,12 +298,8 @@ def segment_softmax(
         expanded = expanded.unsqueeze(-1)
     expanded = expanded.expand_as(src)
     shape = (num_nodes,) + src.shape[1:]
-    # ``scatter_reduce_`` is the only core-torch per-group maximum; it warns as
-    # beta on torch 1.12, which the caller does not need to hear.
     group_max = torch.full(shape, float("-inf"), dtype=src.dtype, device=src.device)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        group_max.scatter_reduce_(0, expanded, src.detach(), reduce="amax", include_self=True)
+    group_max.scatter_reduce_(0, expanded, src.detach(), reduce="amax", include_self=True)
     # A group with no members shifts by zero, not by -inf.
     group_max = torch.where(torch.isinf(group_max), torch.zeros_like(group_max), group_max)
     weights = (src - group_max.gather(0, expanded)).exp()

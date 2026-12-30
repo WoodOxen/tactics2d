@@ -4,6 +4,7 @@
 """Tests for SMART map encoding and closed-loop replay."""
 
 import pickle
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -13,9 +14,11 @@ from shapely.geometry import LineString
 torch = pytest.importorskip("torch", reason="SMART tests require torch.")
 
 from tactics2d.behavior import SmartBehaviorModel, SmartConfig
+from tactics2d.behavior.smart.batch_builder import SmartBatchBuilder
 from tactics2d.behavior.smart.map_decoder import SmartMapDecoder
 from tactics2d.behavior.smart.map_tokenizer import MapTokenizer, reuse_map_geometry
 from tactics2d.behavior.smart.prediction import SmartPrediction
+from tactics2d.behavior.smart.primitives import segment_softmax
 from tactics2d.behavior.smart.rollout import SmartRolloutRunner
 from tactics2d.behavior.smart.tokens import LightType
 from tactics2d.map.element import Lane, Map, Regulatory
@@ -24,6 +27,28 @@ from tactics2d.participant.trajectory import State, Trajectory
 
 # SMART assets are downloaded separately; ``asset_root`` points at them.
 ASSET_ROOT = Path(__file__).resolve().parent.parent / "tactics2d/data/checkpoints/smart"
+
+
+def test_segment_softmax_keeps_numerical_warnings_visible(monkeypatch):
+    original = torch.Tensor.scatter_reduce_
+
+    def reduce_with_warning(self, *args, **kwargs):
+        warnings.warn("numeric diagnostic", RuntimeWarning)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "scatter_reduce_", reduce_with_warning)
+    with pytest.warns(RuntimeWarning):
+        weights = segment_softmax(torch.tensor([10.0, 11.0, -5.0]), torch.tensor([1, 1, 3]))
+    assert weights[:2].sum().item() == pytest.approx(1)
+    assert weights[2].item() == pytest.approx(1)
+
+
+def test_smart_short_history_pads_before_the_first_observation():
+    """Padding should precede even an irregularly observed history."""
+    builder = SmartBatchBuilder(motion_tokenizer=object(), map_tokenizer=object())
+    frames = builder.history_frames(1300, [1000, 1100, 1250, 1400])
+    assert frames == [*range(200, 1000, 100), 1000, 1100, 1250]
+    assert builder.history_frames(1300, [1400]) == list(range(300, 1400, 100))
 
 
 def _lane(lane_id, y):

@@ -109,7 +109,7 @@ def trajectory_from_poses(
         raise ValueError("speeds must match frames.")
     if step_ms is None and count > 1:
         step_ms = int(round(float(np.median(np.diff(frames)))))
-    fps = None if not step_ms else round(1000.0 / step_ms, 3)
+    fps = None if not step_ms else 1000.0 / step_ms
     result = Trajectory(id_=agent_id, fps=fps, stable_freq=True)
     previous = None
     previous_frame = None

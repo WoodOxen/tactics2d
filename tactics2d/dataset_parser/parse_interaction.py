@@ -11,7 +11,8 @@ import polars as pl
 from tactics2d.participant.element import Cyclist, Pedestrian, Vehicle
 from tactics2d.participant.guess_type import GuessType
 
-from .trajectory_assembly import _get_file_id, assemble_trajectories, observation_range
+from .identifiers import _get_file_id
+from .trajectory_assembly import assemble_trajectories, observation_range
 from .trajectory_parse_result import TrajectoryParseResult
 
 
@@ -52,6 +53,7 @@ class InteractionParser:
 
         Raises:
             FileNotFoundError: Neither track file exists for the recording.
+            ValueError: The recording number is ambiguous or missing.
         """
         frames = [
             pl.read_csv(path, columns=["timestamp_ms"])["timestamp_ms"].cast(pl.Int64)
@@ -130,6 +132,7 @@ class InteractionParser:
 
         Raises:
             FileNotFoundError: Neither track file exists for the recording.
+            ValueError: The recording number is ambiguous or missing.
         """
         participants = {}
         bounds = []

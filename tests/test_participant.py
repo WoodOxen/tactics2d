@@ -194,6 +194,36 @@ def test_empty_trajectory():
         trajectory.add_state(None)
 
 
+def test_reset_does_not_destroy_a_track_on_invalid_input():
+    track = Trajectory(0)
+    track.reset()
+    assert track.frames == [] and track.get_state() is None
+    track.add_state(State(0))
+    track.add_state(State(100, speed=4))
+    assert track.average_speed == pytest.approx(4)
+    with pytest.raises(ValueError):
+        track.reset(state=object())
+    assert track.frames == [0, 100]
+    assert track.get_state().frame == 100
+
+
+def test_trajectory_features_ignore_heading_wrap(monkeypatch):
+    features = []
+
+    class Classifier:
+        def predict(self, batch):
+            features.extend(batch)
+            return ["pedestrian"]
+
+    monkeypatch.setattr("tactics2d.participant.guess_type.joblib.load", lambda _: Classifier())
+    track = Trajectory(1)
+    for frame, angle in enumerate([177, 179, -179, -177]):
+        track.add_state(State(frame * 100, speed=1, heading=np.deg2rad(angle)))
+    GuessType().guess_by_trajectory(track)
+    # Each step turns by two degrees, so the standard deviation is zero.
+    assert features[0][-1] == pytest.approx(0, abs=1e-12)
+
+
 def test_participant_get_state():
     participant = Other(0)
     assert participant.id_ == 0

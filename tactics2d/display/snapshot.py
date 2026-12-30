@@ -44,7 +44,7 @@ class ParticipantElement:
     Attributes:
         id_: Unique identifier.
         shape: Geometry shape type ("polygon" | "circle").
-        geometry: Footprint vertices in local/world coordinates.
+        geometry: Footprint vertices in local coordinates relative to the participant.
         position: World position (x, y).
         rotation: Heading angle in radians.
         type_: Entity type ("vehicle" | "cyclist" | "pedestrian").
@@ -52,6 +52,7 @@ class ParticipantElement:
         velocity: Optional velocity vector (vx, vy) in m/s.
         length: Vehicle length in meters.
         width: Vehicle width in meters.
+        radius: Circle radius in meters.
     """
 
     id_: str | int
@@ -64,6 +65,7 @@ class ParticipantElement:
     velocity: tuple[float, float] | None = None
     length: float | None = None
     width: float | None = None
+    radius: float | None = None
 
 
 @dataclasses.dataclass
@@ -119,7 +121,7 @@ class CameraMetadata:
     id_: str
     position: tuple[float, float]
     yaw: float
-    perception_range: float
+    perception_range: float | tuple[float, float, float, float]
     viewport_aspect: float = 16.0 / 9.0
 
 
@@ -187,7 +189,21 @@ class SceneSnapshot:
 
     def to_json(self) -> str:
         """Serialize to a JSON string (for WebSocket transport)."""
-        return json.dumps(dataclasses.asdict(self), default=str)
+        data = dataclasses.asdict(self)
+        for participant in data["participants"].values():
+            if participant["radius"] is None:
+                del participant["radius"]
+        # JSON object keys cannot distinguish 1 from "1". Keep ordinary keys
+        # unchanged, using the typed id_ field for lossless reconstruction.
+        for name in ("road_elements", "participants", "traffic_lights"):
+            items = data[name]
+            for key in list(items):
+                if not isinstance(key, str) and str(key) in items:
+                    alias = f"#{key}"
+                    while alias in items:
+                        alias = "#" + alias
+                    items[alias] = items.pop(key)
+        return json.dumps(data, default=str)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SceneSnapshot:
@@ -197,23 +213,25 @@ class SceneSnapshot:
             if isinstance(obj, dict) and not isinstance(obj, cls_type):
                 field_set = {f.name for f in dataclasses.fields(cls_type)}
                 filtered = {k: v for k, v in obj.items() if k in field_set}
+                for name in ("position", "velocity", "perception_range"):
+                    if isinstance(filtered.get(name), list):
+                        filtered[name] = tuple(filtered[name])
+                for name in ("geometry", "points"):
+                    if name in filtered:
+                        filtered[name] = [tuple(point) for point in filtered[name]]
                 return cls_type(**filtered)
             return obj
 
-        road_elements = {
-            k: _dict_to_typed(v, RoadElement) for k, v in data.get("road_elements", {}).items()
-        }
-        participants = {
-            k: _dict_to_typed(v, ParticipantElement)
-            for k, v in data.get("participants", {}).items()
-        }
+        def _elements(name, element_type):
+            elements = (_dict_to_typed(item, element_type) for item in data.get(name, {}).values())
+            return {element.id_: element for element in elements}
+
+        road_elements = _elements("road_elements", RoadElement)
+        participants = _elements("participants", ParticipantElement)
+        traffic_lights = _elements("traffic_lights", TrafficLightState)
         point_clouds = [
             _dict_to_typed(pc, PointCloudElement) for pc in data.get("point_clouds", [])
         ]
-        traffic_lights = {
-            k: _dict_to_typed(v, TrafficLightState)
-            for k, v in data.get("traffic_lights", {}).items()
-        }
         cameras = [_dict_to_typed(c, CameraMetadata) for c in data.get("cameras", [])]
 
         return cls(
@@ -233,3 +251,84 @@ class SceneSnapshot:
             debug_overlays=data.get("debug_overlays", {}),
             extra=data.get("extra", {}),
         )
+
+    def _geometry_data(self) -> dict[str, Any]:
+        """Build local participant shapes and world map data for the native renderers."""
+        # Build road_elements
+        road_elements = []
+        for road_id, re in self.road_elements.items():
+            if not re.geometry:
+                continue
+            element = {
+                "id": road_id,
+                "shape": re.shape,
+                "type": re.type_,
+                "geometry": re.geometry,
+                "color": re.color or re.type_,
+                "line_width": re.line_width,
+            }
+            if re.line_style:
+                element["line_style"] = re.line_style
+            road_elements.append(element)
+
+        # Build participants
+        participants = []
+        for pid, pe in self.participants.items():
+            participant = {
+                "id": pid,
+                "shape": pe.shape,
+                "type": pe.type_,
+                "geometry": pe.geometry,
+                "position": list(pe.position),
+                "rotation": pe.rotation,
+                "color": pe.color or pe.type_,
+                "line_width": 1.0,
+            }
+            if pe.shape == "circle":
+                participant["radius"] = pe.radius if pe.radius is not None else 0.5
+            elif len(pe.geometry) < 3:
+                continue
+            participants.append(participant)
+
+        # Build point clouds
+        point_clouds = []
+        for pc in self.point_clouds:
+            point_clouds.append(
+                {
+                    "id": pc.id_,
+                    "points": pc.points,
+                    "color": pc.color,
+                    "point_size": pc.point_size,
+                    "alpha": pc.alpha,
+                    "type": "lidar_point_cloud",
+                }
+            )
+
+        # Camera position
+        sensor_position = [0.0, 0.0]
+        sensor_yaw = 0.0
+        perception_range = None
+        if self.cameras:
+            cam = self.cameras[0]
+            sensor_position = list(cam.position)
+            sensor_yaw = cam.yaw
+            perception_range = cam.perception_range
+
+        return {
+            "metadata": {
+                "sensor_position": sensor_position,
+                "sensor_yaw": sensor_yaw,
+                "perception_range": perception_range,
+            },
+            "map_data": {
+                "road_id_to_remove": self.road_ids_to_remove,
+                "road_elements": road_elements,
+            },
+            "participant_data": {
+                "participant_id_to_create": self.participant_ids_to_create
+                or list(self.participants),
+                "participant_id_to_remove": self.participant_ids_to_remove,
+                "participants": participants,
+                "point_clouds": point_clouds,
+            },
+        }

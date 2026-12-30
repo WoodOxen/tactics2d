@@ -579,9 +579,11 @@ def rollout_participants(result, participants):
     # InterSim exports trajectories for relevant neighbors and keeps the ego in poses.
     ego_id = result.ego_id
     if ego_id in result.committed_ids and ego_id not in result.trajectories:
+        from tactics2d.behavior.rollout_metrics import pose_available
+
         poses = result.poses[ego_id][: len(result.frames)]
         rendered[ego_id].trajectory = trajectory_from_poses(
-            ego_id, poses[:, :2], poses[:, 3], result.frames, availabilities=poses[:, 0] != -1
+            ego_id, poses[:, :2], poses[:, 3], result.frames, availabilities=pose_available(poses)
         )
     return rendered
 

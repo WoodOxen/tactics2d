@@ -81,6 +81,47 @@ def test_sampling_search(planner, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("planner", [RRT, RRTStar, RRTConnect, PRM])
+@pytest.mark.parametrize("start, goal", [([-0.1, 0], [1, 1]), ([0, 0], [1, 1.1])])
+def test_sampling_rejects_endpoints_outside_boundary(planner, start, goal):
+    def collision(*_):
+        pytest.fail("Endpoints must be checked before expansion")
+
+    with pytest.raises(ValueError):
+        planner.plan(start, goal, [0, 1, 0, 1], None, collision, max_iter=1)
+
+
+def test_prm_includes_one_sided_nearest_neighbors(monkeypatch):
+    # The sample at x=6 selects x=9, but x=9 selects the goal.
+    monkeypatch.setattr(np.random, "uniform", lambda *_: np.array([[9, 0], [6, 0]]))
+    result = PRM.plan(
+        [0, 0], [10, 0], [0, 10, 0, 1], None, lambda *_: False, n_samples=2, k_nearest=1
+    )
+    assert result.success
+    np.testing.assert_array_equal(result.path, [[0, 0], [6, 0], [9, 0], [10, 0]])
+    assert result.total_cost == pytest.approx(10)
+
+
+def test_rrt_star_rewiring_updates_descendant_costs(monkeypatch):
+    monkeypatch.setattr(np.random, "uniform", np.random.RandomState(1).uniform)
+    result = RRTStar.plan(
+        [0, 0],
+        [11, 6],
+        [0, 12, 0, 12],
+        None,
+        lambda *_: False,
+        extension_step=1,
+        max_iter=150,
+        radius=2,
+    )
+    assert result.success
+    nodes = result.structure.nodes
+    assert nodes[-1][3] == pytest.approx(result.total_cost)
+    for x, y, parent, cost in nodes[1:]:
+        px, py, _, parent_cost = nodes[parent]
+        assert cost == pytest.approx(parent_cost + np.hypot(x - px, y - py))
+
+
 @pytest.mark.parametrize(
     "goal_y, obstacle", [(4, (4, 5)), (6, (4, 5)), (5, (1, 5))], ids=["right", "left", "blocked"]
 )
@@ -119,6 +160,33 @@ def test_hybrid_a_star(goal_y, obstacle):
     # Returned headings are signed. Each one-metre step turns by tan(steer) / wheelbase.
     assert np.any((goal_y - start[1]) * heading > 0)
     assert np.all(np.abs(np.diff(heading)) <= np.tan(steering) / wheelbase + 1e-12)
+
+
+def test_hybrid_a_star_uses_arc_length_for_a_quarter_turn():
+    result = HybridAStar.plan(
+        [0, 0, 0],
+        [1, 1, np.pi / 2],
+        [-1, 2, -1, 2],
+        [],
+        collides,
+        step_size=np.pi / 2,
+        wheelbase=1,
+        steering_angles=[np.pi / 4],
+    )
+    assert result.success and result.total_cost == pytest.approx(np.pi / 2)
+    np.testing.assert_allclose(result.path[-1], [1, 1, np.pi / 2], atol=1e-12)
+    with pytest.raises(ValueError, match="outside boundary"):
+        HybridAStar.plan([-0.01, 0, 0], [1, 1, 0], [0, 2, 0, 2], [], collides)
+
+
+def test_hybrid_a_star_accepts_equivalent_headings():
+    # An unwrapped trajectory and a map may count different numbers of turns.
+    start, goal = [0, 0, 4 * np.pi], [2, 0, -2 * np.pi]
+    result = HybridAStar.plan(start, goal, [0, 2, -1, 1], [], collides, steering_angles=[0])
+    assert result.success
+    assert result.total_cost == pytest.approx(2)
+    np.testing.assert_allclose(result.path[:, 2], start[2])
+    assert HybridAStar._heuristic(start, goal) == pytest.approx(2)
 
 
 def test_mcts_selects_the_better_branch_within_budget(monkeypatch):

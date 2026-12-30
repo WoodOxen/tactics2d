@@ -3,6 +3,8 @@
 
 """Tests for vehicle controllers."""
 
+import math
+
 import pytest
 from shapely.geometry import LineString
 
@@ -126,6 +128,23 @@ class TestAccelerationController:
         # Should accelerate to reach target speed
         assert acceleration > 0.0
 
+    def test_braking_continues_across_physics_steps(self):
+        controller = AccelerationController(target_speed=0)
+        model = SingleTrackKinematics(1.2, 1.4)
+        state = State(0, speed=10, accel=0)
+        for i in range(1, 6):
+            control = controller.step(state)
+            assert control.acceleration == pytest.approx(
+                -i * controller.accel_change_rate * controller.delta_t
+            )
+            state = model.step(state, control).next_state
+
+    def test_lateral_acceleration_does_not_change_cruise_speed(self):
+        controller = AccelerationController(target_speed=5)
+        ego = State(0, speed=5, heading=math.pi / 2, ax=3, ay=0)
+        assert controller.step(ego).acceleration == pytest.approx(0)
+        assert controller.step(State(0, speed=5)).acceleration == pytest.approx(0)
+
     def test_step_adaptive_cruise_control(self):
         """Test step method with adaptive cruise control (with leading vehicle)."""
         controller = AccelerationController(target_speed=10.0)
@@ -210,6 +229,13 @@ class TestIDMController:
 
         assert acceleration < 0.0  # Should decelerate
 
+    def test_closing_on_a_slower_car_requires_more_space(self):
+        controller = IDMController(desired_speed=10)
+        ego = State(0, speed=5)
+        slow = controller.step(ego, leading_state=State(0, x=12, speed=2))
+        fast = controller.step(ego, leading_state=State(0, x=12, speed=8))
+        assert slow.acceleration < 0 < fast.acceleration
+
     def test_configure(self):
         """Test configure method."""
         controller = IDMController()
@@ -226,6 +252,42 @@ class TestIDMController:
 @pytest.mark.controller
 class TestPurePursuitController:
     """Tests for PurePursuitController."""
+
+    def test_pre_aiming_point_on_a_bend(self):
+        # Five metres to the left turn and five metres beyond it. The chord to
+        # the target (15, 5) is shorter than the 10 m travelled along the path.
+        ego = State(0, x=10, y=0, heading=0, speed=5, accel=0)
+        controller = PurePursuitController(min_pre_aiming_distance=10)
+        full = LineString([(0, 0), (15, 0), (15, 30)])
+        remaining = LineString([(10, 0), (15, 0), (15, 30)])
+        control = controller.step(ego, full, wheel_base=2.5)
+        assert control == pytest.approx(controller.step(ego, remaining, wheel_base=2.5))
+        assert control.steering == pytest.approx(math.atan(2.5 / 5))
+
+    def test_return_to_the_centerline(self):
+        # Project (20, 2) onto (20, 0), then look 10 m ahead. The car must steer
+        # right toward (30, 0) even though it is parallel to the centerline.
+        ego = State(0, x=20, y=2, heading=0, speed=5, accel=0)
+        road = LineString([(0, 0), (50, 0)])
+        control = PurePursuitController().step(ego, road, wheel_base=2.5)
+        assert control.steering == pytest.approx(math.atan(-2 * 2.5 * 2 / (10**2 + 2**2)))
+
+    def test_look_ahead_across_the_finish_line(self):
+        # At 12 m/s the one-second preview extends 8 m into the next lap.
+        track = LineString([(0, 0), (20, 0), (20, 20), (0, 20), (0, 0)])
+        ego = State(0, x=0, y=4, heading=-math.pi / 2, speed=12, accel=0)
+        control = PurePursuitController().step(ego, track, wheel_base=2.5)
+        assert control.steering == pytest.approx(math.atan(2 * 2.5 * 8 / (8**2 + 4**2)))
+
+    def test_end_of_an_open_path(self):
+        controller = PurePursuitController()
+        path = LineString([(0, 0), (10, 0)])
+        ego = State(0, x=10, y=0, heading=0, speed=5, accel=0)
+        assert controller.step(ego, path).steering == 0
+        with pytest.raises(ValueError, match="waypoints"):
+            controller.step(ego, LineString())
+        with pytest.raises(ValueError, match="waypoints"):
+            controller.step(ego, LineString([(1, 2), (1, 2)]))
 
     def test_initialization(self):
         """Test initialization with default and custom parameters."""

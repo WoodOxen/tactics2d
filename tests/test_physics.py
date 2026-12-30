@@ -12,6 +12,7 @@ import pytest
 from shapely import hausdorff_distance
 from shapely.geometry import LineString
 
+from docs.tutorial.physics_diagnostics import VEHICLE_ACTION_LIST
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State
 from tactics2d.physics import (
@@ -42,17 +43,6 @@ PEDESTRIAN_ACTION_LIST = [
     ((1, 1), 500), ((2, 2), 500), ((-2, -2), 2000), ((-1, 2), 500), ((2, -1), 500)
 ]
 
-# The kinematic, dynamic and drift models share the same manoeuvres.
-# Each entry pairs VehicleControl(steering in radians, acceleration in m/s²) with duration in ms.
-VEHICLE_ACTION_LIST = [
-    (VehicleControl(0, 0), 1000),
-    (VehicleControl(0, 1), 1000), (VehicleControl(0, -1), 1000),
-    (VehicleControl(0, 4), 1000), (VehicleControl(0, -4), 1000),
-    (VehicleControl(0, 15), 2000), (VehicleControl(0, -15), 500),
-    (VehicleControl(0, 1), 1000),
-    (VehicleControl(0.3, 0.1), 5000), (VehicleControl(-0.3, 0.1), 5000),
-    (VehicleControl(0.6, 0.1), 5000), (VehicleControl(-0.6, 0.1), 5000),
-]
 # fmt: on
 
 
@@ -70,18 +60,68 @@ def test_point_mass(speed_range, accel_range, interval, delta_t):
     line_newton = [[state.x, state.y]]
     for action, duration in PEDESTRIAN_ACTION_LIST:
         for _ in np.arange(0, duration, interval):
+            last = state
             state = model_newton.step(state, action, interval)
+            assert model_newton.verify_state(state, last)
             line_newton.append([state.x, state.y])
 
     state = initial_state
     line_euler = [[state.x, state.y]]
     for action, duration in PEDESTRIAN_ACTION_LIST:
         for _ in np.arange(0, duration, interval):
+            last = state
             state = model_euler.step(state, action, interval)
+            assert model_euler.verify_state(state, last)
             line_euler.append([state.x, state.y])
 
     distance = hausdorff_distance(LineString(line_newton), LineString(line_euler))
     assert distance < 0.01, f"Hausdorff distance {distance:.6f} exceeds threshold 0.01"
+
+
+@pytest.mark.parametrize("backend", ["newton", "euler"])
+def test_point_mass_limits_acceleration_along_the_requested_direction(backend):
+    model = PointMass(accel_range=2.0, backend=backend)
+    last = State(0, x=500000, y=5500000, speed=0)
+    state = model.step(last, (3, -4), interval=100)
+    assert state.velocity == pytest.approx((0.12, -0.16))
+    assert state.location == pytest.approx((500000.006, 5499999.992), abs=1e-8)
+    assert model.verify_state(state, last)
+    state.vx = 2
+    assert not model.verify_state(state, last)
+
+
+@pytest.mark.parametrize("backend", ["newton", "euler"])
+def test_point_mass_at_the_speed_limit_uses_velocity_direction(backend):
+    # A pedestrian can face east while moving north.
+    model = PointMass(speed_range=5, accel_range=2, backend=backend)
+    last = State(0, vx=0, vy=5, heading=0)
+    state = model.step(last, (0, 1))
+    assert state.location == pytest.approx((0, 0.5))
+    assert state.velocity == pytest.approx((0, 5))
+    assert model.verify_state(state, last)
+
+
+@pytest.mark.parametrize("backend", ["newton", "euler"])
+def test_point_mass_stops_braking_at_minimum_speed(backend):
+    # Free motion would go from 2 to -2 m/s, so checking just the final
+    # magnitude misses the entire interval below the lower limit.
+    model = PointMass(speed_range=(1, 3), accel_range=4, backend=backend, delta_t=60)
+    last = State(0, vx=2, vy=0)
+    end = model.step(last, (-4, 0), interval=1000)
+    assert end.velocity == pytest.approx((1, 0))
+    # Brake for 0.25 s at an average of 1.5 m/s, then coast for 0.75 s.
+    assert end.location == pytest.approx((1.125, 0))
+    assert model.verify_state(end, last)
+
+
+def test_single_track_honors_individually_configured_limits():
+    last = State(0, speed=5)
+    speed_limited = SingleTrackKinematics(1, 1, speed_range=6)
+    assert not speed_limited.verify_state(State(100, speed=7), last)
+    accel_limited = SingleTrackKinematics(1, 1, accel_range=1)
+    assert not accel_limited.verify_state(State(100, speed=5.5), last)
+    assert not accel_limited.verify_state(State(100, x=1, speed=5), last)
+    assert accel_limited.verify_state(State(100, x=0.505, speed=5.1), last)
 
 
 def test_step_size_insensitivity():
@@ -207,13 +247,7 @@ def test_drift_converges_at_fine_step():
     "model_cls", [SingleTrackKinematics, SingleTrackDynamics, SingleTrackDrift]
 )
 def test_single_track_smoke(model_cls):
-    """A range-constrained model of each class steps the full action list without NaN/errors.
-
-    Replaces three near-identical tests: builds the model from the medium_car template with the
-    vehicle's steer/speed/accel ranges, runs the whole VEHICLE_ACTION_LIST, asserts every state
-    stays finite with increasing frames, and finishes with an interval=9 (delta_t=5) step that
-    exercises the ``interval % delta_t`` remainder sub-step.
-    """
+    """Every step of the diagnostic drive must pass the model's own reachability check."""
     vehicle = Vehicle(0)
     vehicle.load_from_template("medium_car")
     lf = vehicle.length / 2 - vehicle.front_overhang
@@ -240,6 +274,11 @@ def test_single_track_smoke(model_cls):
     for control, duration in VEHICLE_ACTION_LIST:
         for _ in range(0, duration, 100):
             result = model.step(state, control, interval=100, **wheels)
+            assert model.verify_state(result.next_state, state), (
+                state.frame,
+                control,
+                result.control,
+            )
             if isinstance(result, DriftStep):
                 wheels = dict(omega_wf=result.next_omega_wf, omega_wr=result.next_omega_wr)
             state = result.next_state
@@ -249,7 +288,9 @@ def test_single_track_smoke(model_cls):
             frame = state.frame
 
     # A 5 ms sub-step plus the remaining 4 ms.
+    last = state
     state = model.step(state, VehicleControl(0.1, 1.0), interval=9, **wheels).next_state
+    assert model.verify_state(state, last)
     assert state.frame == frame + 9
     assert math.isfinite(state.x) and math.isfinite(state.y) and math.isfinite(state.speed)
 
@@ -283,10 +324,11 @@ def test_verify_state_rejects_out_of_range(model_cls):
     # reachability box paired the max speed with the extreme steering angle. With a straight
     # travel bound (Euclidean displacement <= arc length) it is accepted.
     fast_last = State(frame=0, x=0, y=0, heading=0, speed=10.0, vx=10.0, vy=0)
-    control = VehicleControl(0.1, 1.0)
-    good = constrained.step(fast_last, control, interval=100)
-    assert good.control == control
-    assert constrained.verify_state(good.next_state, fast_last) is True
+    for steer in (0.1, 0.3, -0.3):
+        control = VehicleControl(steer, 1.0)
+        good = constrained.step(fast_last, control, interval=100)
+        assert good.control == control
+        assert constrained.verify_state(good.next_state, fast_last) is True
 
     # A teleport far beyond one step of travel is still rejected by the distance bound.
     teleport = State(
@@ -297,6 +339,101 @@ def test_verify_state_rejects_out_of_range(model_cls):
         speed=fast_last.speed,
     )
     assert constrained.verify_state(teleport, fast_last) is False
+
+
+@pytest.mark.parametrize("speed", [10, -10])
+def test_kinematic_heading_at_the_steering_limits(speed):
+    # With a 3 m wheelbase, tan(delta) = 3/4 and lr = 1 m, tan(beta) = 1/4.
+    # At the vehicle center this gives curvature 1/sqrt(17) per metre.
+    delta = math.atan(3 / 4)
+    model = SingleTrackKinematics(
+        2, 1, steer_range=(-0.1, delta), speed_range=12.0, accel_range=2.0
+    )
+    last = State(0, heading=2 * math.pi - 0.1, speed=speed)
+    turn = model.step(last, VehicleControl(delta, 0)).next_state
+    yaw = math.remainder(turn.heading - last.heading, 2 * math.pi)
+    assert yaw == pytest.approx(speed * 0.1 / math.sqrt(17))
+    assert model.verify_state(turn, last)
+    # Reversing the yaw would require the same steering angle to the right.
+    turn.heading = (last.heading - yaw) % (2 * math.pi)
+    assert not model.verify_state(turn, last)
+
+
+@pytest.mark.parametrize("speed", [10, 20])
+def test_kinematic_turn_with_braking_and_grip(speed):
+    model = SingleTrackKinematics(
+        1.2, 1.4, mu=0.5, steer_range=0.5, speed_range=(10, 20), accel_range=(-8, 3)
+    )
+    last = State(0, speed=speed)
+    turn = model.step(last, VehicleControl(0.5, -8), interval=103).next_state
+    # As the car slows down, the grip-limited yaw rate mu*g/v increases.
+    assert turn.heading > 0.5 * 9.81 / speed * 0.103
+    assert model.verify_state(turn, last)
+    turn.heading = 0.1
+    assert not model.verify_state(turn, last)
+
+
+def test_displacement_is_bounded_even_at_the_speed_limit():
+    model = SingleTrackKinematics(
+        1.2, 1.4, steer_range=0.5, speed_range=(-2, 4), accel_range=(-8, 3)
+    )
+    last = State(0, speed=4)
+    end = model.step(last, VehicleControl(0, 3), interval=2000).next_state
+    assert end.speed == 4
+    assert model.verify_state(end, last)
+    end.x = 11  # Would require accelerating for two seconds without a speed limit.
+    assert not model.verify_state(end, last)
+
+
+def test_drift_rejects_an_impossible_speed_or_spin():
+    vehicle = Vehicle(0)
+    vehicle.load_from_template("medium_car")
+    model = vehicle.build_physics_model(SingleTrackDrift)
+    last = State(0, speed=10, yaw_rate=0)
+    assert not model.verify_state(State(100, speed=20), last)
+    assert not model.verify_state(State(100, speed=10, heading=math.pi), last)
+    assert not model.verify_state(State(100, speed=10, yaw_rate=math.inf), last)
+
+
+@pytest.mark.parametrize("speed,accel,interval", [(10, 3, 5), (18, -3, 100), (0.05, 0, 100)])
+def test_dynamic_turn_at_full_lock(speed, accel, interval):
+    # A tire force can increase the yaw rate beyond the initial kinematic value.
+    vehicle = Vehicle(0)
+    vehicle.load_from_template("medium_car")
+    model = vehicle.build_physics_model(SingleTrackDynamics)
+    last = State(0, speed=speed, heading=2 * math.pi - 0.01)
+    for angle in vehicle.steer_range:
+        turn = model.step(last, VehicleControl(angle, accel), interval=interval).next_state
+        assert model.verify_state(turn, last)
+
+
+def test_dynamic_reverse_turn():
+    # With equal axle distances and loads, reversing at constant speed reverses
+    # the yaw rate. A small initial yaw disturbance must decay in both directions.
+    model = SingleTrackDynamics(
+        1.25, 1.25, 1500, 0.5, steer_range=0.5, speed_range=10.0, accel_range=3.0
+    )
+    for speed in (-1, 1):
+        state = State(0, speed=speed, yaw_rate=0.05, slip_angle=0)
+        turn = model.step(state, VehicleControl(0.3, 0)).next_state
+        assert turn.yaw_rate == pytest.approx(speed * 0.3 / 2.5, abs=1e-5)
+        assert model.verify_state(turn, state)
+
+
+def test_dynamic_turn_from_rest():
+    # The first 100 ms cross from the low-speed approximation to tire forces.
+    # The yaw rate should stay close to the fine-step solution across that change.
+    vehicle = Vehicle(0)
+    vehicle.load_from_template("medium_car")
+    model = vehicle.build_physics_model(SingleTrackDynamics)
+    fine = vehicle.build_physics_model(SingleTrackDynamics, delta_t=1)
+    last = State(0, speed=0)
+    control = VehicleControl(0.3, 3.0)
+    turn = model.step(last, control, interval=100).next_state
+    reference = fine.step(last, control, interval=100).next_state
+    assert turn.yaw_rate == pytest.approx(reference.yaw_rate, abs=1e-4)
+    assert turn.heading == pytest.approx(reference.heading, abs=1e-4)
+    assert model.verify_state(turn, last)
 
 
 def test_grip_cap():

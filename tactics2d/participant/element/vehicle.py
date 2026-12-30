@@ -110,7 +110,7 @@ class Vehicle(ParticipantBase):
         super().__init__(id_, type_, trajectory, **kwargs)
 
     def _configure_motion(self):
-        self._pose_cache = None  # (frame, pose) cached per frame; see get_pose
+        self._pose_cache = None
 
         self.max_steer = np.round(np.pi / 6, 3) if self.max_steer is None else self.max_steer
         self.max_speed = 55.56 if self.max_speed is None else self.max_speed
@@ -332,10 +332,8 @@ class Vehicle(ParticipantBase):
     def get_pose(self, frame: int = None) -> LinearRing:
         """This function gets the pose of the vehicle at the requested frame.
 
-        The pose is cached per frame and invalidated whenever the trajectory is
-        mutated (``add_state`` / ``bind_trajectory`` / ``reset``) or the bounding
-        box is rebuilt (``load_from_template``), so repeated queries within one
-        simulation step reuse the same Shapely ``affine_transform``.
+        An omitted frame refers to the current state. Reuse the transformed
+        outline while its position, heading and vehicle geometry are unchanged.
 
         Args:
             frame (int, optional): The frame to get the vehicle's pose.
@@ -343,12 +341,15 @@ class Vehicle(ParticipantBase):
         Returns:
             pose (LinearRing): The vehicle's bounding box which is rotated and moved based on the current state.
         """
-        if self._pose_cache is not None and self._pose_cache[0] == frame:
+        # A replay can advance the trajectory directly, and a measured pose can
+        # be corrected at the same timestamp. A frame number alone misses both.
+        state = self.trajectory.get_state(frame)
+        transform = (state.x, state.y, state.heading)
+        if self._pose_cache is not None and self._pose_cache[0] == transform:
             return self._pose_cache[1]
 
-        state = self.trajectory.get_state(frame)
-        pose = _place_outline(self._bbox, *state.location, state.heading)
-        self._pose_cache = (frame, pose)
+        pose = _place_outline(self._bbox, *transform)
+        self._pose_cache = (transform, pose)
         return pose
 
     def get_trace(self, frame_range: Tuple[int, int] = None) -> LinearRing:

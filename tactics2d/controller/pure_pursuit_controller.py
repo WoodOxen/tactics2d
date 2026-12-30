@@ -66,12 +66,15 @@ class PurePursuitController(ControllerBase):
         Returns:
             float: Steering angle in radians.
         """
-        pre_aiming_angle = np.arctan2(
-            pre_aiming_point.y - ego_state.y, pre_aiming_point.x - ego_state.x
-        )
-        distance = np.linalg.norm(
-            (pre_aiming_point.y - ego_state.y, pre_aiming_point.x - ego_state.x)
-        )
+        # The steering circle passes through the vehicle and the pre-aiming point.
+        # Its chord, unlike the look-ahead distance along the path, can vanish at the goal.
+        dx = pre_aiming_point.x - ego_state.x
+        dy = pre_aiming_point.y - ego_state.y
+        distance = np.hypot(dx, dy)
+        if distance < 1e-9:
+            return 0.0
+
+        pre_aiming_angle = np.arctan2(dy, dx)
         steering = np.arctan(
             2.0 * wheel_base * np.sin(pre_aiming_angle - ego_state.heading) / distance
         )
@@ -89,20 +92,36 @@ class PurePursuitController(ControllerBase):
         """Track a path with pure pursuit and optionally follow a leading vehicle.
 
         Args:
-            ego_state (State): Current state of the ego vehicle.
-            waypoints (LineString): Path to follow as a Shapely LineString.
+            ego_state (State): Vehicle position and heading, speed in m/s and optional
+                acceleration in m/s². With no measurement, assume zero prior acceleration.
+            waypoints (LineString): Full path or remaining path in metres, ordered in the
+                direction of travel. Look ahead from the nearest point to the vehicle.
+                At a crossing, supply the intended branch if the projection is ambiguous.
             wheel_base (float, optional): The wheelbase of the ego vehicle in meters.
                 Defaults to 2.637 (medium car).
-            leading_state (State, optional): State of the leading vehicle for adaptive
-                cruise control. Omit it to track the target speed.
+            leading_state (State, optional): Position, speed and acceleration of the
+                leading vehicle for adaptive cruise control. Omit it to track the target speed.
 
         Returns:
             VehicleControl: Steering angle in radians and longitudinal acceleration in m/s².
+                At the end of an open path, a coincident target gives zero steering.
+                Speed control remains independent of the path length.
+
+        Raises:
+            ValueError: If waypoints is empty, invalid or has no length.
         """
-        # TODO: set an automatic reference point catcher
-        pre_aiming_distance = ego_state.speed * self.interval
-        pre_aiming_distance = np.max([pre_aiming_distance, self.min_pre_aiming_distance])
-        pre_aiming_point = waypoints.interpolate(pre_aiming_distance)
+        length = waypoints.length
+        if not np.isfinite(length) or length <= 0 or not waypoints.is_valid:
+            raise ValueError("waypoints must be a valid path of positive finite length")
+
+        # Both distances are arc lengths measured along the reference path. On a
+        # racing circuit the finish line is also the start of the next lap.
+        s = waypoints.project(Point(ego_state.location))
+        pre_aiming_distance = max(ego_state.speed * self.interval, self.min_pre_aiming_distance)
+        target_s = s + pre_aiming_distance
+        if waypoints.is_closed:
+            target_s %= length
+        pre_aiming_point = waypoints.interpolate(min(target_s, length))
 
         control = self._longitudinal_control.step(ego_state, leading_state=leading_state)
         steering = self._lateral_control(ego_state, pre_aiming_point, wheel_base)

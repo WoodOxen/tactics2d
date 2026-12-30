@@ -764,7 +764,11 @@ def concatenate(
             continue
 
         previous = merged[-1]
-        if np.allclose(previous[-1], polyline[0]):
+        # Endpoint tolerance is a distance. A UTM northing of 5,500,000 m
+        # must not turn a gap of several metres into a shared endpoint.
+        if np.allclose(previous[-1], polyline[0], rtol=0, atol=1e-8):
+            if len(polyline) == 1:
+                continue
             n_tail = min(3, len(previous))
             n_head = min(3, len(polyline))
             arc = smooth_joint(previous[-n_tail:], polyline[:n_head], kink_angle_threshold_deg)

@@ -22,8 +22,20 @@ PROGRESS_END = 80
 MAX_PROGRESS_STEP = 20.0
 
 
+def pose_available(poses: np.ndarray):
+    """Return a boolean per (x, y, z, yaw) row, or one boolean for a single pose.
+
+    Joint replay fills missing rows entirely with -1. Every planar observation
+    has z = 0, even when x, y or the heading happens to equal -1.
+    """
+    return np.any(poses != -1, axis=-1)
+
+
 def classify_collision(ego_yaw: float, other_yaw: float) -> int:
     """Classify a contact by the relative heading of the two bodies.
+
+    Parallel headings indicate a rear-end contact, opposing headings a
+    head-on contact, and crossing headings a side impact.
 
     Args:
         ego_yaw (float): Heading of the agent the collision is judged from, in rad.
@@ -37,8 +49,8 @@ def classify_collision(ego_yaw: float, other_yaw: float) -> int:
     if diff < REAR_TOL:
         return 2
     if diff > SIDE_TOL:
-        return 1
-    return 0
+        return 0
+    return 1
 
 
 def bodies_overlap(
@@ -113,13 +125,13 @@ def collision_kind(
     """
 
     ego_pose = poses[ego_id][index]
-    if ego_pose[0] == -1:
+    if not pose_available(ego_pose):
         return None
     for other_id in poses:
         if other_id == ego_id:
             continue
         other_pose = poses[other_id][index]
-        if other_pose[0] == -1:
+        if not pose_available(other_pose):
             continue
         if not bodies_overlap(ego_pose, dims[ego_id], other_pose, dims[other_id], shrink):
             continue
@@ -167,7 +179,7 @@ def progress_window(
             break
         pose_i = array[index]
         pose_j = array[index + 1]
-        if pose_i[0] == -1 or pose_j[0] == -1:
+        if not pose_available(pose_i) or not pose_available(pose_j):
             break
         distance = float(np.hypot(pose_i[0] - pose_j[0], pose_i[1] - pose_j[1]))
         if distance >= max_step:

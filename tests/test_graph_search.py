@@ -101,6 +101,18 @@ def test_graph_preserves_zero_and_duplicate_edge_semantics():
 
 
 @pytest.mark.parametrize("planner", [Dijkstra, AStar, DStar])
+def test_decimal_resolution_preserves_last_grid_cell(planner):
+    options = {} if planner is Dijkstra else {"heuristic_fn": lambda *_: 0.0}
+    graph = grid_to_csr(np.ones((3, 3)))
+    result = planner.plan(
+        (0, 0), (0.2, 0.2), (0, 0.3, 0, 0.3), graph, grid_resolution=0.1, **options
+    )
+    assert result.success
+    np.testing.assert_allclose(result.path[[0, -1]], [[0, 0], [0.2, 0.2]])
+    assert result.total_cost == 4.0
+
+
+@pytest.mark.parametrize("planner", [Dijkstra, AStar, DStar])
 def test_fractional_grid_and_disconnected_cells(planner):
     options = {} if planner is Dijkstra else {"heuristic_fn": lambda *_: 0.0}
     graph = grid_to_csr(np.array([[1.0, 3.0, 1.0, np.nan, 2.0]]))
@@ -167,6 +179,16 @@ def test_grid_masks_obstacle_sentinels(grid, sentinel, indptr, indices, data):
     np.testing.assert_array_equal(graph.indices, indices)
     np.testing.assert_array_equal(graph.data, data)
     np.testing.assert_array_equal(grid, original)
+
+
+def test_dstar_does_not_report_an_unsettled_detour_as_optimal():
+    graph = grid_to_csr(np.array([[6, 6, 1], [2, 4, 4], [6, 3, 1]]))
+    args = ([0, 0], [2, 2], [0, 3, 0, 3], graph, lambda *_: 0.0, 1)
+    # At pop 8 the route via the top row costs 14.5. The queued cell
+    # below the start still offers a route costing 8.5 + 4 = 12.5.
+    assert DStar.plan(*args, max_iter=8).status == "iteration_limit"
+    result = DStar.plan(*args)
+    assert result.success and result.total_cost == pytest.approx(12.5)
 
 
 def test_dstar_preserves_equal_key_expansion_order_and_budget():

@@ -11,6 +11,8 @@ import numpy as np
 
 from tactics2d.geometry import spatial
 
+from ..rollout_metrics import pose_available
+
 # Adapted from InterSim (github.com/Tsinghua-MARS-Lab/InterSim), MIT,
 # Copyright (c) 2022 Tsinghua MARS Lab.
 
@@ -134,7 +136,7 @@ def detect_relation_edges(
 
     Args:
         poses: Agent id to planned pose array with shape ``(S, 4)`` storing
-            ``[x, y, z, yaw]`` per step. Invalid slots use ``x == -1``.
+            ``[x, y, z, yaw]`` per step. Missing rows contain four -1 values.
         shapes: Agent id to ``(length, width)`` in meters.
         is_vehicle: Whether each agent is a motorized vehicle.
         pair_pool: Optional candidate ``(id_a, id_b)`` pairs. Defaults to all
@@ -242,6 +244,8 @@ def _collision_pairs(
     largest_gap = max(len(poses_a), len(poses_b)) - 1
     if max_gap is not None:
         largest_gap = min(largest_gap, max_gap)
+    visible_a = pose_available(poses_a)
+    visible_b = pose_available(poses_b)
     # Search by increasing time difference.  The first hit is therefore the
     # same minimum-gap pair the previous exhaustive scan retained.
     for diff in range(largest_gap + 1):
@@ -253,15 +257,13 @@ def _collision_pairs(
         for idx_a, idx_b in pairs:
             if idx_b < 0 or idx_b >= len(poses_b):
                 continue
-            pose_a = poses_a[idx_a]
-            if pose_a[0] == -1:
+            if not visible_a[idx_a] or not visible_b[idx_b]:
                 continue
+            pose_a = poses_a[idx_a]
             body_a = AgentBody(
                 float(pose_a[0]), float(pose_a[1]), float(pose_a[3]), length_a, width_a
             )
             pose_b = poses_b[idx_b]
-            if pose_b[0] == -1:
-                continue
             if circle_limit_sq is not None:
                 dx = float(pose_b[0] - pose_a[0])
                 dy = float(pose_b[1] - pose_a[1])
@@ -291,8 +293,10 @@ def _corridor_entry(
 
     half = 0.5 * (shape_a[1] + shape_b[1]) * margin + 1e-6
     distance_sq = np.sum((poses_a[:, None, :2] - poses_b[None, :, :2]) ** 2, axis=-1)
-    hits_a = np.flatnonzero(np.any(distance_sq <= half * half, axis=1))
-    hits_b = np.flatnonzero(np.any(distance_sq <= half * half, axis=0))
+    hits = distance_sq <= half * half
+    hits &= pose_available(poses_a)[:, None] & pose_available(poses_b)[None, :]
+    hits_a = np.flatnonzero(np.any(hits, axis=1))
+    hits_b = np.flatnonzero(np.any(hits, axis=0))
     entry_a = int(hits_a[0]) if hits_a.size else None
     entry_b = int(hits_b[0]) if hits_b.size else None
     return entry_a, entry_b
@@ -302,7 +306,7 @@ def _nearest_same_index_gap(poses_a: np.ndarray, poses_b: np.ndarray) -> float:
     """Return the minimum center distance between two trajectories at equal time."""
 
     common = min(len(poses_a), len(poses_b))
-    valid = (poses_a[:common, 0] != -1) & (poses_b[:common, 0] != -1)
+    valid = pose_available(poses_a[:common]) & pose_available(poses_b[:common])
     if not np.any(valid):
         return float("inf")
     delta = poses_a[:common, :2][valid] - poses_b[:common, :2][valid]

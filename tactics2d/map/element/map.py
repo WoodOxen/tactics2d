@@ -26,7 +26,7 @@ from shapely.geometry import Point
 
 from .area import Area
 from .junction import Junction
-from .lane import Lane
+from .lane import Lane, _lane_level
 from .node import Node
 from .regulatory import Regulatory
 from .roadline import RoadLine
@@ -118,22 +118,20 @@ class Map:
             finally:
                 self._pending_elements = None
 
-    def _register_element(self, element, collection: dict, kind: MapElement):
+    def _register_element(
+        self, element, collection: dict, kind: MapElement, *, warn_on_replace: bool = True
+    ):
         id_ = element.id_
         if id_ in self.ids:
             name = kind.name.capitalize()
             if id_ not in collection:
                 raise KeyError(f"The id of {name} {id_} is used by the other road element.")
-            if kind in (MapElement.NODE, MapElement.ROADLINE, MapElement.JUNCTION):
-                verb = "Replaced"
-            else:
-                verb = "Replacing"
-            warnings.warn(
-                f"{name} {id_} already exists! {verb} the {name.lower()} with new data.",
-                stacklevel=2,
-            )
+            if warn_on_replace:
+                warnings.warn(
+                    f"{name} {id_} already exists! Replacing the {name.lower()} with new data.",
+                    stacklevel=3,
+                )
             # A replacement may shrink the map's previous extent.
-            self._boundary = None
             self._min_x = self._max_x = self._min_y = self._max_y = None
 
         if kind is MapElement.LANE:
@@ -308,7 +306,8 @@ class Map:
             return []
         if not isinstance(point, Point):
             point = Point(point)
-        indices = self._spatial_index.query(point.buffer(buffer))
+        # A zero-width Shapely buffer is empty, but the point itself can match.
+        indices = self._spatial_index.query(point if buffer == 0 else point.buffer(buffer))
         return [self._spatial_ids[i] for i in indices]
 
     def query_bbox(self, bbox):
@@ -401,8 +400,13 @@ class Map:
             distance = geometry.distance(query)
             if distance < best_distance:
                 best_id, best_distance = lane_id, distance
-        if strict_radius and best_distance > search_radius:
-            return None
+        if best_distance > search_radius:
+            if strict_radius:
+                return None
+            # A bend's bounding box can overlap the query while the entire
+            # centerline lies farther away than a lane outside the box.
+            if candidate_lane_ids is None and lane_ids is not self.lanes:
+                return self.find_nearest_lane(point, self.lanes)
         return best_id
 
     def find_lane_at_pose(
@@ -415,7 +419,11 @@ class Map:
         *,
         candidate_lane_ids: Optional[Collection[Union[str, int]]] = None,
     ) -> Optional[Tuple[object, float]]:
-        """Return the closest candidate agreeing with the pose, and its local s in metres."""
+        """Return the closest matching lane and distance along it in metres.
+
+        Position and radius use metres. Compare the pose heading in radians
+        against the travel tangent, with a tolerance specified in degrees.
+        """
 
         tolerance = np.radians(heading_tolerance_deg)
         best = None
@@ -453,6 +461,8 @@ class Map:
     ) -> Optional[Union[str, int]]:
         """Score eligible lanes by distance, heading, and optional route preference.
 
+        Position and radius use metres. The heading is in radians, so
+        `heading_weight` converts angular error to a distance penalty in metres.
         When supplied, `candidate_lane_ids` limits both spatial matches and
         nearby connected lanes, including those on the preferred route.
         For equal minimum scores, the first lane in map insertion order wins.
@@ -557,6 +567,12 @@ class Map:
         """
         self._register_element(lane, self.lanes, MapElement.LANE)
 
+    def _replace_lane_geometry(self, lane_id, left_side, right_side, ring):
+        """Update an existing lane's outline and refresh its spatial index entry."""
+        lane = self.lanes[lane_id]
+        lane.left_side, lane.right_side, lane.geometry = left_side, right_side, ring
+        self._register_element(lane, self.lanes, MapElement.LANE, warn_on_replace=False)
+
     def build_lane_topology(self) -> None:
         """Add reciprocal lane connections from travel-oriented boundaries in place.
 
@@ -593,8 +609,7 @@ class Map:
         coordinates = shapely.get_coordinates(endpoints, include_z=True).reshape(-1, 4, 3).tolist()
         for index, points, dims in zip(np.flatnonzero(valid), coordinates, dimensions):
             lane = lanes[index]
-            tags = lane.custom_tags or {}
-            level = (str(tags.get("layer", 0)), str(tags.get("level", 0)))
+            level = _lane_level(lane)
             left_start, left_end, right_start, right_end = (
                 tuple(point[:dim]) for point, dim in zip(points, dims)
             )

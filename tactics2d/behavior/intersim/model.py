@@ -14,6 +14,7 @@ from tactics2d.map.element import Map
 from tactics2d.map.query import SemanticMapQuery
 from tactics2d.participant.trajectory import State, Trajectory
 
+from ..rollout_metrics import pose_available
 from . import scene
 from .config import InterSimConfig
 from .planner import (
@@ -385,7 +386,7 @@ class InterSimBehaviorModel(BehaviorModelBase):
                 break
             pose_a = poses_a[step]
             pose_b = poses_b[step]
-            if pose_a[0] == -1 or pose_b[0] == -1:
+            if not pose_available(pose_a) or not pose_available(pose_b):
                 continue
             dx = float(pose_b[0] - pose_a[0])
             dy = float(pose_b[1] - pose_a[1])
@@ -415,16 +416,14 @@ class InterSimBehaviorModel(BehaviorModelBase):
         self, record: AgentRecord, speeds: np.ndarray, poses: np.ndarray, frame: int
     ) -> Trajectory:
         config = self.config
-        trajectory = Trajectory(
-            id_=record.agent_id, fps=round(1.0 / config.dt, 3), stable_freq=True
-        )
+        trajectory = Trajectory(id_=record.agent_id, fps=1000.0 / config.step_ms, stable_freq=True)
         for step in range(1, config.horizon_steps + 1):
             pose = poses[step]
             speed = float(speeds[step - 1])
             heading = spatial.normalize_angle(float(pose[3]))
             trajectory.add_state(
                 State(
-                    frame=int(round(frame + step * config.step_ms)),
+                    frame=frame + step * config.step_ms,
                     x=float(pose[0]),
                     y=float(pose[1]),
                     heading=heading,

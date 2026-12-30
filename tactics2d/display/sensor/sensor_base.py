@@ -172,7 +172,7 @@ class SensorBase(ABC):
     def _set_position_heading(self, position: Optional[Point], heading: Optional[float]) -> None:
         """Set sensor position and heading with default values.
 
-        If position or heading is None, sets default position (map center) and heading (π/2).
+        Default to the map center and a heading along the positive map x-axis (0 rad).
         Calls _update_transform_matrix() after setting values.
 
         Args:

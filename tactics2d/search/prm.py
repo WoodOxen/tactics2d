@@ -13,6 +13,7 @@ from scipy.sparse import csr_matrix
 from scipy.spatial import KDTree
 
 from .graph_search import shortest_path
+from .graph_utils import _validate_sampling_bounds
 from .search_result import Roadmap, SearchCallback, SearchEvent, SearchResult
 
 
@@ -68,7 +69,8 @@ class PRM:
             obstacles: Environment passed to the collision checker.
             collide_fn: Return True if the segment (p1, p2) collides with obstacles.
             n_samples: Number of additional points. Blocked points can remain isolated.
-            k_nearest: Neighbor count when no radius is supplied.
+            k_nearest: Neighbor count per node when no radius is supplied. Either
+                endpoint can select an undirected edge.
             connection_radius: Optional neighborhood radius in metres.
             max_iter: Heap-pop budget for graph search after roadmap construction.
             callback: Receive sampling, connecting, searching and completion events.
@@ -80,18 +82,8 @@ class PRM:
         Raises:
             ValueError: For invalid bounds, endpoints outside them or nonpositive parameters.
         """
-        xmin, xmax, ymin, ymax = np.asarray(boundary)
-        if xmin >= xmax or ymin >= ymax:
-            raise ValueError(
-                f"Invalid boundary: {boundary}. Must satisfy x_min < x_max and y_min < y_max"
-            )
+        xmin, xmax, ymin, ymax = _validate_sampling_bounds(start, target, boundary)
         nodes = [np.asarray(start).tolist(), np.asarray(target).tolist()]
-        for name, point in zip(("start", "target"), nodes):
-            for value, axis, low, high in zip(point, "xy", (xmin, ymin), (xmax, ymax)):
-                if not low - 1e-9 <= value <= high + 1e-9:
-                    raise ValueError(
-                        f"{name} {axis}-coordinate {value} is outside boundary {axis}-range [{low}, {high}]"
-                    )
         if n_samples <= 0:
             raise ValueError(f"n_samples must be positive, got {n_samples}")
         if k_nearest <= 0:
@@ -121,11 +113,25 @@ class PRM:
                 emit("sampling", iteration, current_sample=nodes[-1].copy())
 
         points = np.asarray(nodes, dtype=float)
+        checked = set()
         for i, neighbors in enumerate(_neighborhoods(points, k_nearest, connection_radius)):
             for j in neighbors:
-                if i < j and not collide_fn(points[i], points[j], obstacles):
-                    distance = np.linalg.norm(points[i] - points[j])
-                    edges.append((i, int(j), float(distance)))
+                if i == j:
+                    continue
+                # Only radius neighborhoods are symmetric. A nearest neighbor
+                # may be selected exclusively by the higher-indexed node.
+                if connection_radius is None:
+                    a, b = sorted((i, int(j)))
+                    if (a, b) in checked:
+                        continue
+                    checked.add((a, b))
+                elif i < j:
+                    a, b = i, int(j)
+                else:
+                    continue
+                if not collide_fn(points[a], points[b], obstacles):
+                    distance = np.linalg.norm(points[a] - points[b])
+                    edges.append((a, b, float(distance)))
             if callback is not None and i % 10 == 0:
                 emit("connecting", i, current_node=nodes[i].copy())
 

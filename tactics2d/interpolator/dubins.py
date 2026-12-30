@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from tactics2d.geometry import circle
+from .path_sampling import _sample_segments
 
 
 class DubinsPath:
@@ -34,73 +34,18 @@ class DubinsPath:
             start_point (np.ndarray): The start point of the curve. The shape is (2,).
             start_heading (float): The heading of the start point in radians.
             step_size (float, optional): The maximum sampling step in meters. Defaults to 0.1.
+
+        Raises:
+            ValueError: If step_size is not a positive finite distance.
         """
-
-        def get_arc(point, heading, radius, radian, action):
-            # Handle zero-length arcs directly
-            if abs(radian) < 1e-15:
-                arc_curve = np.array([point])
-                yaw = np.array([heading])
-                end_point = point.copy()
-                end_heading = heading
-                return arc_curve, yaw, end_point, end_heading
-
-            circle_center, _ = circle.Circle.get_circle(
-                tangent_point=point, tangent_heading=heading, radius=radius, side=action
-            )
-            clockwise = action == "R"
-            start_angle = (heading + np.pi / 2) if action == "R" else (heading - np.pi / 2)
-            arc_curve = circle.Circle.get_arc(
-                circle_center, radius, radian, start_angle, clockwise, step_size
-            )
-
-            # Ensure at least one point (for zero-length arcs)
-            if arc_curve.shape[0] == 0:
-                arc_curve = np.array([point])
-
-            end_angle = (start_angle - radian) if clockwise else (start_angle + radian)
-            end_point = circle_center + np.array([np.cos(end_angle), np.sin(end_angle)]) * radius
-            end_heading = (heading - radian) if clockwise else (heading + radian)
-            yaw = np.linspace(heading, end_heading, arc_curve.shape[0])
-
-            return arc_curve, yaw, end_point, end_heading
-
-        def get_straight_line(point, heading, radius, length):
-            # Handle zero-length segments directly
-            if abs(length) < 1e-15:
-                straight_line = np.array([point])
-                yaw = np.array([heading])
-                end_point = point.copy()
-                return straight_line, yaw, end_point, heading
-
-            end_point = point + np.array([np.cos(heading), np.sin(heading)]) * radius * length
-            total_length = np.linalg.norm(end_point - point)
-            num_points = max(1, int(np.ceil(total_length / step_size)))
-            x = np.linspace(point[0], end_point[0], num_points)
-            y = np.linspace(point[1], end_point[1], num_points)
-            straight_line = np.vstack((x, y)).T
-            yaw = np.ones_like(x) * heading
-
-            return straight_line, yaw, end_point, heading
-
-        next_point = start_point
-        next_heading = start_heading
-        curves = []
-        yaws = []
-        for i, action in enumerate(self.curve_type):
-            if action == "S":
-                curve, yaw, next_point, next_heading = get_straight_line(
-                    next_point, next_heading, self.radius, abs(self.segments[i])
-                )
-            else:
-                curve, yaw, next_point, next_heading = get_arc(
-                    next_point, next_heading, self.radius, abs(self.segments[i]), action
-                )
-            curves.append(curve)
-            yaws.append(yaw)
-
-        self.curve = np.concatenate(curves)
-        self.yaw = np.concatenate(yaws)
+        self.curve, self.yaw = _sample_segments(
+            start_point,
+            start_heading,
+            self.radius,
+            self.curve_type,
+            np.abs(self.segments),
+            step_size,
+        )
 
 
 class Dubins:
@@ -123,7 +68,7 @@ class Dubins:
             ValueError: The minimum turning radius must be positive.
         """
         self.radius = radius
-        if self.radius <= 0:
+        if not np.isfinite(self.radius) or self.radius <= 0:
             raise ValueError("The minimum turning radius must be positive.")
 
     def _RSR(self, alpha, beta, dist):
@@ -222,7 +167,9 @@ class Dubins:
 
         p = np.mod(2 * np.pi - np.arccos(discriminant), 2 * np.pi)
 
-        tmp = np.arctan2(np.cos(alpha) - np.cos(beta), dist + np.sin(alpha) - np.sin(beta))
+        # The left circle centers are (-sin α, cos α) and (d - sin β, cos β).
+        # Their bearing changes sign when reflecting the RLR construction.
+        tmp = np.arctan2(np.cos(beta) - np.cos(alpha), dist + np.sin(alpha) - np.sin(beta))
 
         t = np.mod(-alpha + tmp + p / 2, 2 * np.pi)
         q = np.mod(beta - alpha - t + p, 2 * np.pi)

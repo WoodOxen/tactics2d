@@ -5,15 +5,14 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import numpy as np
+from shapely.geometry import Point
 
 from tactics2d.display.renderers import RenderManager
 from tactics2d.display.sensor import BEVCamera, SingleLineLidar
 
 from ..backend import DisplayBackend
-from ..snapshot import ParticipantElement, SceneSnapshot
+from ..snapshot import SceneSnapshot
 
 
 class PygameBackend(DisplayBackend):
@@ -85,18 +84,13 @@ class PygameBackend(DisplayBackend):
                 else cam.perception_range
             )
 
-        self._camera = BEVCamera(
-            id_=0,
-            map_=None,  # will be set via the first render call
-            perception_range=perception_range,
-        )
+        self._camera = BEVCamera(id_=0, map_=None, perception_range=perception_range)
         self._manager.add_sensor(
             self._camera,
             window_size=self._sensor_window_size,
             off_screen=self._off_screen,
             main_sensor=True,
         )
-        self._manager.bind(0, 0)
 
         if self._lidar_enabled:
             self._lidar = SingleLineLidar(
@@ -108,7 +102,6 @@ class PygameBackend(DisplayBackend):
             self._manager.add_sensor(
                 self._lidar, window_size=self._sensor_window_size, off_screen=self._off_screen
             )
-            self._manager.bind(1, 0)
 
     def render(self, snapshot: SceneSnapshot) -> np.ndarray | None:
         """Render the snapshot.
@@ -125,28 +118,21 @@ class PygameBackend(DisplayBackend):
         if self._manager is None:
             return None
 
-        # Build a participants-like dict from the snapshot for the manager
-        # (this is only used for bound sensor position tracking)
-        participants = self._snapshot_to_participants(snapshot)
-        participant_ids = list(participants.keys())
-
-        # We need to work around the fact that the sensor needs a map_ reference.
-        # Currently snapshot doesn't include a map_ object, so we render via the
-        # manager.get_observation() path instead.
-        if self._off_screen:
-            # For off-screen mode, just return the camera observation if available
-            # The manager.update + manager.render() combo is needed for pygame
-            pass
-
-        # For interactive mode, still blit to screen
-        self._manager.update(participants, participant_ids, snapshot.frame)
+        # A snapshot already contains the sensor output. Looking up a bound
+        # agent here would discard an unbound camera or require a simulator map.
+        data = snapshot._geometry_data()
+        camera = snapshot.cameras[0] if snapshot.cameras else None
+        position = Point(camera.position) if camera else None
+        heading = camera.yaw if camera else None
+        renderer = self._manager._renderers[self._camera.id_]
+        renderer.render(data, position, heading)
+        if self._lidar is not None:
+            clouds = data["participant_data"]["point_clouds"]
+            self._manager._renderers[self._lidar.id_].render(
+                {"participant_data": {"point_clouds": clouds}}, position, heading, (0, 0, 0)
+            )
         self._manager.render()
-
-        if self._off_screen:
-            obs_list = self._manager.get_observation()
-            if obs_list:
-                return obs_list[0]
-        return None
+        return renderer.get_observation() if self._off_screen else None
 
     def close(self) -> None:
         """Release pygame resources."""
@@ -155,65 +141,3 @@ class PygameBackend(DisplayBackend):
             self._manager = None
         self._camera = None
         self._lidar = None
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _snapshot_to_participants(snapshot: SceneSnapshot) -> dict[int, Any]:
-        """Build a minimal participants-like dict from SceneSnapshot.
-
-        This creates a duck-typed participant with enough interface to satisfy
-        ``BEVCamera.update()`` trajectory lookups.
-        """
-        participants: dict[int, Any] = {}
-        for pid, pe in snapshot.participants.items():
-            participants[pid] = _SnapshotParticipant(pe)
-        return participants
-
-
-class _SnapshotParticipant:
-    """Minimal participant wrapper for snapshot-based rendering."""
-
-    def __init__(self, element: ParticipantElement):
-        self.id_ = element.id_
-        self.length = element.length or 4.5
-        self.width = element.width or 1.8
-
-        class _State:
-            x = element.position[0]
-            y = element.position[1]
-            heading = element.rotation
-            location = (element.position[0], element.position[1])
-            frame = 0
-
-        self._state = _State()
-        self.current_state = self._state
-        self.trajectory = self
-
-    def get_pose(self, frame: int = None):
-        """Return footprint as a shapely polygon."""
-        from shapely.geometry import Polygon
-
-        geom = self._state_geometry()
-        return Polygon(geom) if len(geom) >= 3 else Polygon()
-
-    def _state_geometry(self):
-        hw = self.width / 2
-        hh = self.length / 2
-        cx, cy = self._state.x, self._state.y
-        cos_t = np.cos(self._state.heading)
-        sin_t = np.sin(self._state.heading)
-        return [
-            (cx + (-hh * cos_t - hw * sin_t), cy + (-hh * sin_t + hw * cos_t)),
-            (cx + (+hh * cos_t - hw * sin_t), cy + (+hh * sin_t + hw * cos_t)),
-            (cx + (+hh * cos_t + hw * sin_t), cy + (+hh * sin_t - hw * cos_t)),
-            (cx + (-hh * cos_t + hw * sin_t), cy + (-hh * sin_t - hw * cos_t)),
-        ]
-
-    def is_active(self, frame: int) -> bool:
-        return True
-
-    def get_state(self, frame: int):
-        return self._state

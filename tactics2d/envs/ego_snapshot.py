@@ -17,13 +17,12 @@ def build_ego_snapshot(manager, *, perception_range: float) -> SceneSnapshot:
     """Capture a single-vehicle environment with a camera range in metres."""
     agent = manager.agent
     state = agent.current_state
-    pose = agent.get_pose()
     position = (state.x, state.y)
     participants = {
         pid: ParticipantElement(
             id_=pid,
             shape="polygon",
-            geometry=list(pose.coords) if pid == 0 else [],
+            geometry=list(p.geometry.coords),
             position=position,
             rotation=state.heading,
             type_="vehicle",
@@ -37,7 +36,11 @@ def build_ego_snapshot(manager, *, perception_range: float) -> SceneSnapshot:
         id_="ego-camera", position=position, yaw=state.heading, perception_range=perception_range
     )
     return SceneSnapshot(
-        frame=manager.cnt_step, participants=participants, cameras=[camera], ego_participant_id=0
+        frame=manager.cnt_step,
+        timestamp_ms=state.frame,
+        participants=participants,
+        cameras=[camera],
+        ego_participant_id=0,
     )
 
 

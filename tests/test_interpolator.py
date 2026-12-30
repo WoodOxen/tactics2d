@@ -230,8 +230,8 @@ def test_path_sampling(planner_type, start_heading, end_point, end_heading):
     assert path.length == pytest.approx(min(p.length for p in candidates if p is not None))
     np.testing.assert_allclose(path.curve[0], start, atol=1e-12)
     assert path.yaw[0] == pytest.approx(start_heading)
-    # The last arc sample can be up to one sampling step short of the goal.
-    assert np.linalg.norm(path.curve[-1] - goal) <= step_size
+    np.testing.assert_allclose(path.curve[-1], goal, rtol=0, atol=1e-9)
+    assert np.all(np.linalg.norm(np.diff(path.curve, axis=0), axis=1) <= step_size + 1e-12)
     assert np.exp(1j * path.yaw[-1]) == pytest.approx(np.exp(1j * end_heading), abs=1e-10)
     measured = np.linalg.norm(np.diff(path.curve, axis=0), axis=1).sum()
     assert measured == pytest.approx(path.length, rel=0.01)
@@ -255,10 +255,41 @@ def test_straight_path_sampling(planner_type, radius, distance, step_size):
         np.zeros(2), 10 * np.pi, np.array([distance, 0.0]), 20 * np.pi, step_size=step_size
     )
     assert path.length == pytest.approx(distance)
-    assert len(path.curve) >= distance / step_size
+    assert np.max(np.diff(path.curve[:, 0])) <= step_size + 1e-12
     np.testing.assert_allclose(path.curve[:, 1], 0, atol=1e-12)
     np.testing.assert_allclose(path.curve[[0, -1], 0], [0, distance], atol=1e-12)
     assert np.all(np.diff(path.curve[:, 0]) >= -1e-12)
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_arc_positions_and_yaw_are_sampled_together(direction):
+    # The rear axle starts at (0, 0), with the center of the left turn at (0, 2).
+    # Reversing with the steering held fixed traverses the same circle clockwise.
+    path = ReedsSheppPath((np.pi / 2, 0, 0), np.diag([direction, 1, 1]), "LSL", "CSC", 2)
+    path.sample(np.zeros(2), 0, step_size=1)
+    assert path.yaw[-1] == pytest.approx(direction * np.pi / 2)
+    expected = np.column_stack((2 * np.sin(path.yaw), 2 - 2 * np.cos(path.yaw)))
+    np.testing.assert_allclose(path.curve, expected, atol=1e-12)
+    assert np.all(2 * np.abs(np.diff(path.yaw)) <= 1)
+
+
+@pytest.mark.parametrize("planner", [Dubins, ReedsShepp])
+@pytest.mark.parametrize("step_size", [0, -1, np.inf, np.nan])
+def test_path_step_is_a_positive_distance(planner, step_size):
+    with pytest.raises(ValueError, match="step_size"):
+        planner(2).get_curve(np.zeros(2), 0, np.array([3, 0]), 0, step_size=step_size)
+
+
+@pytest.mark.parametrize("planner", [Dubins, ReedsShepp])
+def test_each_feasible_candidate_reaches_the_requested_pose(planner):
+    start, goal = np.zeros(2), np.array([3, 1])
+    paths = planner(2).get_all_paths(start, 0, goal, np.pi / 2)
+    for path in paths:
+        if path is None:
+            continue
+        path.sample(start, 0, step_size=0.25)
+        np.testing.assert_allclose(path.curve[-1], goal, rtol=0, atol=1e-10)
+        assert np.exp(1j * path.yaw[-1]) == pytest.approx(1j, abs=1e-10)
 
 
 def test_reeds_shepp_can_reverse():

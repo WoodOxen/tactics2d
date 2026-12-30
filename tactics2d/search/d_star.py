@@ -41,7 +41,9 @@ class DStar:
         """Plan on an undirected grid with bounds xmin, xmax, ymin, ymax.
 
         Inputs and the resulting XY path are in metres. The heuristic receives
-        grid coordinates. Equal-key queue entries each count towards max_iter.
+        grid coordinates and should be a consistent lower bound on travel cost.
+        Equal-key queue entries each count towards max_iter. If the budget
+        expires with a potentially cheaper route queued, return iteration_limit.
         Each event reports the current D* consistency state.
         """
         graph = graph.tocsr()
@@ -104,14 +106,9 @@ class DStar:
             k1, k2, node = heapq.heappop(queue)
             if active.get(node) != (k1, k2):
                 continue
+            if (k1, k2) > key(source) and g[source] == rhs[source]:
+                break
             iteration += 1
-            if (k1, k2) > key(source):
-                update(node)
-                if active.get(node) == (k1, k2):
-                    # The same entry would repeat without changing costs or emitting events.
-                    iteration = max_iter
-                    break
-                continue
             # Equal-key entries count until an update changes or invalidates their key.
             if g[node] > rhs[node] + _FP_TOLERANCE:
                 g[node] = rhs[node]
@@ -125,8 +122,19 @@ class DStar:
             if callback is not None:
                 emit(node)
 
+        # A finite rhs can describe the first detour found. A cheaper unfinished
+        # path must still traverse an edge into the source. Its cost is bounded
+        # below by both the queue estimate and the cost of that last edge.
+        settled = np.isfinite(rhs[source])
+        if settled and g[source] != rhs[source] and iteration >= max_iter:
+            last_edge = min((w for _, w in neighbors(graph, source)), default=np.inf)
+            settled = all(
+                max(estimate, cost + last_edge) >= rhs[source] - _FP_TOLERANCE
+                for node, (estimate, cost) in active.items()
+                if node != source and g[node] != rhs[node]
+            )
         path = [source]
-        while np.isfinite(rhs[source]) and path[-1] != goal and len(path) <= size:
+        while settled and path[-1] != goal and len(path) <= size:
             other, _ = best_successor(path[-1])
             if other is None:
                 break

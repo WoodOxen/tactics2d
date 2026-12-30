@@ -19,6 +19,14 @@ instruction files should point here instead of duplicating these rules.
   and global coordinates. State units in the public documentation of new fields.
 - Preserve the orientation relationship among lane boundaries, centerlines, and travel
   direction. Keep trajectory frames ordered and unique.
+- Trace a quantity from its source to its consumers before changing how it is stored
+  or derived. Distinguish measured, inferred and missing values. A vector's magnitude
+  loses the sign of longitudinal acceleration. A negative coordinate can be valid.
+- Reading or printing state must leave subsequent results unchanged. Recompute derived
+  values or invalidate them when any input changes, including a pose correction within
+  the same frame. Validate an update before replacing the previous valid state.
+- Use elapsed time for rates and interpolation. Check that the source guarantees a
+  fixed sampling interval before deriving time from frame counts.
 - Do not mutate caller-owned trajectories, arrays, or geometry objects unless the API
   explicitly documents in-place behavior.
 - Do not silently repair invalid geometry when the intended shape cannot be recovered
@@ -26,6 +34,12 @@ instruction files should point here instead of duplicating these rules.
 
 ## Public API and optional dependencies
 
+- Check callers, examples and notebooks for hidden setup. Put preparation intrinsic
+  to the algorithm in the implementation. For example, Pure Pursuit should locate the
+  vehicle on a complete path. Document and validate any remaining input requirements.
+- Check the documented contract and actual callers before preserving an incidental
+  difference between implementations. Branch on state, return values or exception
+  types. Avoid coupling control flow or tests to the wording of a warning or error.
 - When adding a public class or function, update the nearest package `__init__.py` export
   when appropriate. Keep public parameter names, defaults, return types, and exception
   behavior stable unless a breaking change is explicitly requested.
@@ -64,12 +78,35 @@ instruction files should point here instead of duplicating these rules.
 - Document public interfaces and non-obvious behavior. Include parameter meaning,
   units, return values, and directly raised exceptions when they are not evident from
   the signature.
-- Comments should capture useful constraints, invariants, units, or necessary design
-  rationale. Do not restate the code or preserve change history in source comments.
+- Keep mathematical cases explicit when readers can check signs, symmetries or path
+  families against a derivation. Share common operations such as sampling and state
+  updates once their assumptions agree.
+- Preserve the reasoning behind formulas, coordinate transforms, dataset conventions
+  and corrections to published equations. Keep it next to the relevant code. For
+  example, explain why a box orientation and a vehicle heading can differ. Do not
+  restate the code or preserve change history in source comments.
+- State where an approximation applies and where it can fail. Check the implementation
+  and test the boundary before documenting a guarantee such as maximum sample spacing.
 
 ## Tests
 
 - Add or update focused pytest coverage for behavior changes and bug fixes.
+- Start with a small case whose expected result follows from a hand calculation,
+  a physical invariant or an independent reference. Show how the expected value was
+  obtained. A finite result, a plausible plot or agreement with the same helper
+  cannot establish correctness on its own.
+- For stateful models, exercise a sequence of actions across limits and reversals.
+  Check each legal transition with the model's validator when available, and check
+  that it rejects a deliberately infeasible transition. Independently assert physical
+  outcomes such as braking distance, turn direction and the control actually applied.
+- Test the full scope of a claim. For a path sampler, check the target position,
+  wrapped heading and maximum spacing on every feasible candidate in the test case,
+  including candidates the shortest-path selection would discard.
+- Vary assumptions that could hide a bug. Translate geometry to large map coordinates,
+  introduce a time gap or read a cached property before an update. When a case fails,
+  check other callers and implementations that rely on the same assumption.
+- Retain useful diagnostic plots as optional, headless outputs. Pair them with
+  numerical assertions that run without rendering or manual inspection.
 - Prefer readable arrange-act-assert tests with direct assertions. Use fixtures for
   shared setup rather than hidden global state.
 - Apply existing pytest markers when a test belongs to a marked subsystem or has
@@ -85,8 +122,9 @@ instruction files should point here instead of duplicating these rules.
   If pytest-xdist is unavailable, split disjoint test modules across processes instead.
 - Unit tests must not access the network, download assets, or depend on machine-specific
   absolute paths. Use `pytest.importorskip` or an explicit skip for optional resources.
-- Seed randomized tests. Use justified numeric tolerances for floating-point and
-  geometric results rather than exact equality.
+- Seed randomized tests and reduce failures to reproducible regression cases.
+  Justify tolerances in the units of the quantity being checked. For a fixed spatial
+  tolerance, disable relative tolerance so the map origin cannot change the result.
 - A bug fix should include a regression test that fails for the original behavior.
 - Keep transient test output under ignored runtime or temporary directories; do not
   commit downloaded datasets, model checkpoints, caches, or generated build output.

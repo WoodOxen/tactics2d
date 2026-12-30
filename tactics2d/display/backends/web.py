@@ -214,6 +214,8 @@ class BrowserBackend(DisplayBackend):
                 "position": list(pe.position),
                 "rotation": pe.rotation,
             }
+            if pe.shape == "circle":
+                participant["radius"] = pe.radius if pe.radius is not None else 0.5
             if pe.color:
                 participant["color"] = pe.color
             if pe.velocity:

@@ -109,8 +109,9 @@ class IDMController(ControllerBase):
         dy = leading_state.y - ego_state.y
         distance = np.hypot(dx, dy)
 
-        # Relative speed (positive if leading vehicle is faster)
-        dv = v_lead - v
+        # In IDM, Δv is the closing speed. A slower leader increases the
+        # required braking distance even when the measured gap is unchanged.
+        dv = v - v_lead
 
         # Desired dynamic distance: s* = s0 + v*T + (v*dv)/(2*sqrt(a_max*b))
         # Ensure s_star is at least min_spacing

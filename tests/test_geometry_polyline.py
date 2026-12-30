@@ -335,6 +335,10 @@ def test_concatenate_joins_touching_polylines():
 
     gapped = concatenate([np.array([[0.0, 0.0], [1.0, 0.0]]), np.array([[5.0, 0.0], [6.0, 0.0]])])
     assert gapped.shape == (4, 2)
+    origin = np.array([500000, 5500000])
+    shifted = concatenate([origin + gapped[:2], origin + gapped[2:]])
+    np.testing.assert_allclose(shifted - origin, gapped)
+    np.testing.assert_allclose(concatenate([merged[:2], merged[1:2], merged[1:]]), merged)
 
     kinked = concatenate([np.array([[0.0, -4.0], [0.0, 0.0]]), np.array([[0.0, 0.0], [4.0, 0.0]])])
     assert kinked.shape[0] > 3

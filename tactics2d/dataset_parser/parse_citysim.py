@@ -17,6 +17,7 @@ from defusedxml import ElementTree
 
 from tactics2d.participant.element import Vehicle
 
+from .identifiers import _integer_ids
 from .trajectory_assembly import assemble_trajectories, observation_range
 from .trajectory_parse_result import TrajectoryParseResult
 
@@ -204,7 +205,7 @@ class CitySimParser:
     def _read_grid(self, path, columns, *, time_range=None, ids=None):
         stamp, selected, invalid = self._grid_expressions()
         if ids is not None:
-            selected &= pl.col("carId").is_in([int(i) for i in ids])
+            selected &= pl.col("carId").is_in(_integer_ids(ids))
         if time_range is not None:
             selected &= stamp.is_between(*time_range)
 
@@ -265,6 +266,7 @@ class CitySimParser:
         df = df.with_columns(
             (pl.col("carCenterXft") * 0.3048).alias("carCenterX (m)"),
             (pl.col("carCenterYft") * 0.3048).alias("carCenterY (m)"),
+            # Local XY uses image axes. The CSV heading column uses geographic north.
             (pl.col("course") * np.pi / 180).alias("heading (radian)"),
             (pl.col("speed") * 0.44704).alias("speed (m/s)"),
             *[
@@ -292,6 +294,9 @@ class CitySimParser:
 
         The parser converts frame numbers to whole milliseconds before filtering.
         Each vehicle's dimensions come from its first selected bounding box.
+        The [CitySim CSV](https://github.com/UCF-SST-Lab/UCF-SST-CitySim1-Dataset/wiki#trajectory)
+        uses feet for the `*ft` coordinates and miles per hour for `speed`.
+        The returned states use meters and meters per second.
 
         Args:
             file: CitySim CSV file name.
@@ -304,7 +309,9 @@ class CitySimParser:
             An empty selection returns an empty dictionary and `(inf, -inf)`.
 
         Raises:
-            ValueError: For invalid observations, duplicate vehicle timestamps or missing calibration.
+            ValueError: A vehicle ID is fractional, Boolean or an invalid integer string,
+                an observation is invalid, a vehicle timestamp is duplicated or calibration
+                is missing.
         """
         data = self._read_tracks(Path(folder) / file, time_range, ids)
         corners = [f"boundingBox{i}{axis} (m)" for i in range(1, 5) for axis in "XY"]
