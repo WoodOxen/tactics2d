@@ -18,7 +18,7 @@
 
 --8<-- "docs/tutorial/scenario_export.md:cli"
 
-[导出脚本](export_scenario.py)会打印窗口数量和首个样本的时间范围。
+[导出脚本](scenario_export.py)会打印窗口数量和首个样本的时间范围。
 [回放脚本](scenario_examples.py)读取 `samples/manifest.csv`，回放第一个窗口。
 下面介绍如何用两个脚本中的函数调整各个步骤。
 

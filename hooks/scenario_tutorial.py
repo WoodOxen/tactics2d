@@ -9,6 +9,8 @@ from pathlib import Path
 from textwrap import dedent
 
 TUTORIAL = Path(__file__).resolve().parents[1] / "docs/tutorial"
+EXPORT_SCRIPT = TUTORIAL / "scenario_export.py"
+REPLAY_SCRIPT = TUTORIAL / "scenario_examples.py"
 EXAMPLES = {
     "build-a-window": "quickstart",
     "parse-a-recording": "parse_av2",
@@ -23,7 +25,7 @@ EXAMPLES = {
 
 def commands():
     """Read the Bash example shared by the tutorial and its integration test."""
-    markdown = (TUTORIAL / "scenario_export.md").read_text(encoding="utf-8")
+    markdown = EXPORT_SCRIPT.with_suffix(".md").read_text(encoding="utf-8")
     (block,) = re.findall(r"^```bash\n(.*?)^```$", markdown, re.M | re.S)
     return block.strip()
 
@@ -31,8 +33,8 @@ def commands():
 def examples():
     """Extract functions without importing Tactics2D or executing the examples."""
     code = {}
-    for script in ("export_scenario.py", "scenario_examples.py"):
-        source = (TUTORIAL / script).read_text(encoding="utf-8")
+    for script in (EXPORT_SCRIPT, REPLAY_SCRIPT):
+        source = script.read_text(encoding="utf-8")
         lines = source.splitlines()
         for node in ast.parse(source, filename=script).body:
             if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "AV2_WINDOW":

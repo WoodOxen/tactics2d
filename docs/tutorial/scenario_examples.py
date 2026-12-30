@@ -48,7 +48,7 @@ def nuscenes_window(root, path, *, name="scene-0685", start_sample=7, frame_coun
 if __name__ == "__main__":
     from pathlib import Path
 
-    from export_scenario import read_first
+    from scenario_export import read_first
 
     count, scene = read_first(Path("samples/manifest.csv"))
     print(f"Window 1 of {count}, vehicle IDs {list(select_vehicles(scene))}")

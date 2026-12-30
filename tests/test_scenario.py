@@ -33,7 +33,6 @@ from tactics2d.scenario import (
 )
 
 pytestmark = pytest.mark.dataset_parser
-_TUTORIAL_DIR = Path(__file__).resolve().parents[1] / "docs" / "tutorial"
 
 
 def actor(key="AV", frames=(0,), fps=10, kind=Vehicle, x=0):
@@ -602,14 +601,15 @@ def av2_recording(tmp_path_factory):
 @pytest.mark.integration
 def test_av2_export_tutorial(av2_recording, tmp_path, monkeypatch, capsys):
     source = str(av2_recording[0].parent)
+    tutorial = scenario_tutorial.TUTORIAL
     monkeypatch.chdir(tmp_path)
     # Match script imports without invoking pytest's legacy pkg_resources hook.
-    monkeypatch.setattr(sys, "path", [str(_TUTORIAL_DIR), *sys.path])
+    monkeypatch.setattr(sys, "path", [str(tutorial), *sys.path])
     for line in scenario_tutorial.commands().splitlines():
         interpreter, script, *args = shlex.split(line)
         assert interpreter == "python"
-        path = (_TUTORIAL_DIR.parents[1] / script).resolve()
-        assert path.parent == _TUTORIAL_DIR and path.suffix == ".py"
+        path = (tutorial.parents[1] / script).resolve()
+        assert path in (scenario_tutorial.EXPORT_SCRIPT, scenario_tutorial.REPLAY_SCRIPT)
         args = [source if arg == "$AV2_SCENE" else arg for arg in args]
         monkeypatch.setattr(sys, "argv", [str(path), *args])
         run_path(str(path), run_name="__main__")
@@ -635,7 +635,7 @@ def test_scenario_tutorial_replay(av2_recording, tmp_path, monkeypatch, capsys):
     output = capsys.readouterr().out.splitlines()
     assert [int(line.split()[0]) for line in output] == list(range(0, 4000, 100))
 
-    examples = run_path(str(_TUTORIAL_DIR / "scenario_examples.py"))
+    examples = run_path(str(scenario_tutorial.REPLAY_SCRIPT))
     scene = Scenario.load(tmp_path / "window.tactics")
     assert scene.map_ is None
     assert set(examples["select_vehicles"](scene)) == {"AV", "far"}
@@ -654,7 +654,7 @@ def test_scenario_tutorial_replay(av2_recording, tmp_path, monkeypatch, capsys):
 
 @pytest.mark.integration
 def test_export_tutorial_json_profile(av2_recording, tmp_path, monkeypatch):
-    script = str(_TUTORIAL_DIR / "export_scenario.py")
+    script = str(scenario_tutorial.EXPORT_SCRIPT)
     source, output = av2_recording[0].parent, tmp_path / "samples"
     config = tmp_path / "profile.json"
     profile = {"sample_rate_hz": 10, "history_steps": 30, "future_steps": 50}
@@ -667,7 +667,7 @@ def test_export_tutorial_json_profile(av2_recording, tmp_path, monkeypatch):
 
 
 def test_export_tutorial_missing_yaml(tmp_path, monkeypatch, capsys):
-    script = _TUTORIAL_DIR / "export_scenario.py"
+    script = scenario_tutorial.EXPORT_SCRIPT
     config = tmp_path / "config.yaml"
     config.write_text("sample_rate_hz: 10")
     monkeypatch.setitem(sys.modules, "yaml", None)

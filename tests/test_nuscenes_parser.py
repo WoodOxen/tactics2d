@@ -5,12 +5,12 @@
 
 import json
 from math import inf, pi, sqrt
-from pathlib import Path
 from runpy import run_path
 
 import pytest
 from shapely import Point, Polygon, box, is_prepared
 
+from hooks.scenario_tutorial import REPLAY_SCRIPT
 from tactics2d.dataset_parser import NuScenesParser, TrajectoryParseResult
 from tactics2d.map.extraction import validate_map
 from tactics2d.map.parser import NuScenesMapParser
@@ -308,7 +308,6 @@ def _write_map(root, points, *, location="test-city", **layers):
 
 @pytest.mark.integration
 def test_nuscenes_window_tutorial(tmp_path):
-    tutorial = Path(__file__).resolve().parents[1] / "docs/tutorial/scenario_examples.py"
     _write_metadata(tmp_path / "v1.0-trainval", _tables())
     _write_map(
         tmp_path,
@@ -318,7 +317,7 @@ def test_nuscenes_window_tutorial(tmp_path):
         drivable_area=[dict(token="road", polygon_tokens=["p"])],
     )
     path = tmp_path / "window.tactics"
-    build = run_path(str(tutorial))["nuscenes_window"]
+    build = run_path(str(REPLAY_SCRIPT))["nuscenes_window"]
     sample = build(tmp_path, path, name="scene-0001", start_sample=0, frame_count=2)
 
     scene = Scenario.load(path)

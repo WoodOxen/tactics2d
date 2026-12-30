@@ -168,6 +168,8 @@ plugins:
             separate_signature: true
             docstring_section_style: list
   - mkdocs-jupyter:
+      # Publish scenario scripts as downloads. The Markdown tutorial owns the page URL.
+      ignore: ["tutorial/scenario_*.py"]
       execute: false
       ignore_h1_titles: true
       toc_depth: 2

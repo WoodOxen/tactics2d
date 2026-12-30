@@ -18,12 +18,12 @@ Run these commands from the repository root with a new or empty `samples` direct
 
 <!-- --8<-- [start:cli] -->
 ```bash
-python docs/tutorial/export_scenario.py "$AV2_SCENE" samples --workers 2
+python docs/tutorial/scenario_export.py "$AV2_SCENE" samples --workers 2
 python docs/tutorial/scenario_examples.py
 ```
 <!-- --8<-- [end:cli] -->
 
-The [export script](export_scenario.py) prints the number of windows and the first
+The [export script](scenario_export.py) prints the number of windows and the first
 sample's time range. The [replay script](scenario_examples.py) reads `samples/manifest.csv`
 and plays the first window. The functions below show how to customize this workflow.
 

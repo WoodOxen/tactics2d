@@ -10,10 +10,10 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 from griffe import Extensions, load
 
-from docs.tutorial.export_scenario import argument_parser
+from docs.tutorial.scenario_export import argument_parser
 
 from .api_exports import LazyExports
-from .scenario_tutorial import commands, examples
+from .scenario_tutorial import EXPORT_SCRIPT, REPLAY_SCRIPT, commands, examples
 
 
 def _references(source, markdown):
@@ -43,6 +43,9 @@ def _pages(site, page):
 
 
 def _check_examples(site):
+    for script in (EXPORT_SCRIPT, REPLAY_SCRIPT):
+        if (site / "tutorial" / script.name).read_bytes() != script.read_bytes():
+            raise ValueError(f"Published script differs from {script}")
     expected = list(examples().values())
     cli = commands()
     # Check arguments even in the docs-only job. Pytest also runs both commands.
