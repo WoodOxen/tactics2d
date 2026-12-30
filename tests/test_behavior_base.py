@@ -29,7 +29,7 @@ from tactics2d.participant.trajectory import Trajectory
         (Pedestrian, "adult_male", None),
     ],
 )
-def test_lane_access_by_participant_type(kind, name, expected):
+def test_routing_class_by_participant_type(kind, name, expected):
     participant = kind(1, type_=name)
     assert participant.type_ == name
     assert routing_participant(participant) == expected
@@ -141,7 +141,7 @@ def test_rollout_declares_the_shared_arguments():
     assert call.arguments["controlled_ids"] is None
 
 
-def test_rollout_start_frame_is_keyword_only():
+def test_rollout_result_start_frame_is_keyword_only():
     trajectory = Trajectory(7)
     plans = {100: [(200, 1.0, 2.0)]}
     args = (7, [100, 200], [7], {7: trajectory}, 1, None, trajectory, plans)

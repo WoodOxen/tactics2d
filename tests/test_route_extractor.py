@@ -207,13 +207,13 @@ def test_reference_frame_selects_current_visit():
 def test_reference_frame_with_short_visits(reference, window, expected):
     # At 10 Hz the two matches on B straddle an unmatched sample at 300 ms.
     vehicle = _visiting_vehicle([10, 10, 70, 150, 70, 10, 10, 70, 150])
-    routes = extract_all_lane_sequences(
+    sequences = extract_all_lane_sequences(
         {0: vehicle}, _corridor_map(), reference, min_dwell_frames=2, **window
     )
-    assert routes == {0: expected}
+    assert sequences == {0: expected}
 
 
-def test_routes_for_eligible_vehicles_at_reference():
+def test_lane_sequences_for_eligible_vehicles():
     map_ = _corridor_map()
     absent = _vehicle(2, range(600, 1600, 100))
     off_map = _vehicle(3, range(0, 5100, 100), x=500.0)

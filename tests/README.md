@@ -18,6 +18,9 @@ a regression test fails on the broken version. A missing optional dependency
 can skip its own integration check. Exercise the missing-dependency error
 explicitly when that error is part of the interface.
 
+When a test file covers one package or module, keep its spelling and word order.
+For example, tests for `graph_search.py` belong in `test_graph_search.py`.
+
 Use a short `test_` name that identifies the behavior and the condition that
 distinguishes it. Put input variants in pytest parameter IDs and explain
 non-obvious fixtures or expected values next to the assertions. If a name

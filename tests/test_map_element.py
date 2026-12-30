@@ -70,7 +70,7 @@ def test_lane_outline_and_relationships():
     assert not lane.is_related("4")
 
 
-def test_lane_width_sample_spacing():
+def test_lane_width_by_sample_count():
     left = LineString([(0, 2), (2, 2), (2, 4)])
     lane = map_element.Lane("A", left, LineString([(0, 0), (6, 0)]))
     assert lane.get_width(1) == pytest.approx((2 + np.sqrt(32)) / 2)

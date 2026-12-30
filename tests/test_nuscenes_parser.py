@@ -307,7 +307,7 @@ def _write_map(root, points, *, location="test-city", **layers):
 
 
 @pytest.mark.integration
-def test_nuscenes_window_tutorial(tmp_path):
+def test_scenario_tutorial_nuscenes_window(tmp_path):
     _write_metadata(tmp_path / "v1.0-trainval", _tables())
     _write_map(
         tmp_path,

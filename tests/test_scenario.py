@@ -252,7 +252,7 @@ def test_builder_rejects_empty_selection_even_with_map():
     [(10, 4000, [0, 4000], 40), (30, 1000, [0], 1000 / 30 + 0.1)],
     ids=["integer-period", "fractional-period"],
 )
-def test_config_export_frame_grid(tmp_path, fps, duration_ms, starts, invalid_period):
+def test_export_config_frame_grid(tmp_path, fps, duration_ms, starts, invalid_period):
     count = fps * duration_ms // 1000
     frames = [i * 1000 // fps for i in range(count * len(starts))]
     builder = ScenarioBuilder({"AV": actor(frames=frames, fps=fps)}, recording_id="test")
@@ -599,7 +599,7 @@ def av2_recording(tmp_path_factory):
 
 
 @pytest.mark.integration
-def test_av2_export_tutorial(av2_recording, tmp_path, monkeypatch, capsys):
+def test_scenario_tutorial_commands(av2_recording, tmp_path, monkeypatch, capsys):
     source = str(av2_recording[0].parent)
     tutorial = scenario_tutorial.TUTORIAL
     monkeypatch.chdir(tmp_path)
@@ -625,7 +625,7 @@ def test_av2_export_tutorial(av2_recording, tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.integration
-def test_scenario_tutorial_replay(av2_recording, tmp_path, monkeypatch, capsys):
+def test_scenario_quickstart_annotation_and_replay(av2_recording, tmp_path, monkeypatch, capsys):
     # Execute the same standalone code block a reader copies from either language.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("AV2_SCENE", str(av2_recording[0].parent))
@@ -653,7 +653,7 @@ def test_scenario_tutorial_replay(av2_recording, tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.integration
-def test_export_tutorial_json_profile(av2_recording, tmp_path, monkeypatch):
+def test_scenario_export_json_profile(av2_recording, tmp_path, monkeypatch):
     script = str(scenario_tutorial.EXPORT_SCRIPT)
     source, output = av2_recording[0].parent, tmp_path / "samples"
     config = tmp_path / "profile.json"
@@ -666,7 +666,7 @@ def test_export_tutorial_json_profile(av2_recording, tmp_path, monkeypatch):
     assert Scenario.load(output / "scene_0.tactics").time_range == (0, 8000)
 
 
-def test_export_tutorial_missing_yaml(tmp_path, monkeypatch, capsys):
+def test_scenario_export_yaml_requires_pyyaml(tmp_path, monkeypatch, capsys):
     script = scenario_tutorial.EXPORT_SCRIPT
     config = tmp_path / "config.yaml"
     config.write_text("sample_rate_hz: 10")
