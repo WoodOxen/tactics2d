@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from .parse_ngsim import NGSIMParser
     from .parse_nuplan import NuPlanParser
     from .parse_nuscenes import NuScenesParser, NuScenesRecording
+    from .parse_swiftraj import SWIFTrajParser
     from .parse_womd import WOMDParser
 
 _LAZY = {
@@ -43,6 +44,7 @@ _LAZY = {
     "NuPlanParser": ".parse_nuplan",
     "NuScenesParser": ".parse_nuscenes",
     "NuScenesRecording": ".parse_nuscenes",
+    "SWIFTrajParser": ".parse_swiftraj",
     "WOMDParser": ".parse_womd",
 }
 

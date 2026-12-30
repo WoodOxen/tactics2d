@@ -332,7 +332,9 @@ class CitySimParser:
         if rows.is_empty():
             return TrajectoryParseResult({})
 
-        trajectories = assemble_trajectories(rows, fps=float(self.target_fps), stable_freq=False)
+        trajectories = assemble_trajectories(
+            rows, fps=float(self.target_fps), stable_freq=False, grid_origin_ms=0
+        )
         # Size comes from the first observed box in the requested interval.
         first = rows.unique("track_id", keep="first", maintain_order=True)
         boxes = first.select(corners).to_numpy().reshape(-1, 4, 2)

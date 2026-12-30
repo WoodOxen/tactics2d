@@ -177,7 +177,7 @@ def _participant_record(participant):
     return [type(participant).__name__, attributes, states, participant.trajectory.stable_freq]
 
 
-def _restore(record, fps):
+def _restore(record, fps, grid_origin_ms):
     name, attrs, states, stable = record
     cls = _PARTICIPANT_CLASSES[name]
     if any(k.startswith("_") or k in {"trajectory", "physics_model", "verify"} for k in attrs):
@@ -185,7 +185,7 @@ def _restore(record, fps):
     participant = cls(**attrs)
     for key, value in attrs.items():
         setattr(participant, key, value)
-    traj = Trajectory(participant.id_, fps, stable)
+    traj = Trajectory(participant.id_, fps, stable, grid_origin_ms=grid_origin_ms)
     for row in states:
         measured = {}
         if len(row) == len(_STATE_FIELDS) + 1:
@@ -278,6 +278,8 @@ def save(scenario, path):
     ]
     fields["map_"] = _map_record(scenario.map_)
     record = {"schema": "tactics2d.scenario/1", "data": _encode(fields)}
+    if scenario.grid_origin_ms is not None:
+        record["grid_origin_ms"] = _encode(scenario.grid_origin_ms)
     # Keep the v1 map tuple readable by earlier readers that ignore optional fields.
     if scenario.map_ is not None:
         record["map_boundary"] = _map_boundary(scenario.map_.boundary)
@@ -314,9 +316,12 @@ def load(path):
     if not isinstance(record, dict) or record.get("schema") != "tactics2d.scenario/1":
         raise ValueError("Unsupported scenario schema")
     fields = _decode(record["data"])
+    if "grid_origin_ms" in record:
+        fields["grid_origin_ms"] = record["grid_origin_ms"]
+    origin = record.get("grid_origin_ms", fields["time_range"][0])
     participants = {}
     for item in fields["participants"]:
-        participant = _restore(item, fields["fps"])
+        participant = _restore(item, fields["fps"], origin)
         if participant.id_ in participants:
             raise ValueError(f"Duplicate participant {participant.id_!r}")
         participants[participant.id_] = participant

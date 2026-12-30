@@ -14,6 +14,8 @@ import pytest
 
 from tactics2d.dataset_parser import CitySimCatalog, CitySimParser, TrajectoryParseResult
 from tactics2d.display.renderers.web.preview import load_dataset_preview_scene
+from tactics2d.scenario import Scenario, ScenarioBuilder
+from tactics2d.traffic import ScenarioReplay
 from tools.citysim.build_catalog import build, raw_issues
 
 pytestmark = pytest.mark.dataset_parser
@@ -106,6 +108,33 @@ def test_clock_and_units(tmp_path, options, stamps):
     assert parser.parse_trajectory(file, tmp_path, (100, 100))[1] == (100, 100)
     assert parser.parse_trajectory(file, tmp_path, (101, 102)) == ({}, (math.inf, -math.inf))
     assert parser.parse_trajectory(file, tmp_path, ids=[]) == ({}, (math.inf, -math.inf))
+
+
+def test_citysim_clock_survives_windows_and_reload(tmp_path):
+    file = _write_recording(tmp_path, range(1, 7))
+    participants = CitySimParser().parse_trajectory(file, tmp_path).participants
+    builder = ScenarioBuilder(participants)
+    options = dict(duration_s=0.1, fps=30, ego_id=7, max_gap_ms=0)
+    first, second = builder.windows(**options)
+    assert first.frames == first.ego.trajectory.frames == [33, 66, 100]
+    assert second.frames == second.ego.trajectory.frames == [133, 166, 200]
+
+    # Frame 3 is at 100 ms, even though rounding from 33 ms would give 99 ms.
+    shorter = ScenarioBuilder(participants, time_range=(33, 99))
+    assert list(shorter.windows(**options)) == []
+    shifted = builder.build(start_time_ms=34, **options)
+    assert shifted.frames == [34, 67, 100]
+    assert shifted.ego.trajectory.frames == [100]
+
+    path = tmp_path / "clock.tactics"
+    first.save(path)
+    restored = Scenario.load(path)
+    assert restored.frames == first.frames
+    replay = ScenarioReplay(restored)
+    for _ in restored.frames[1:]:
+        replay.update()
+    for track in (restored.ego.trajectory, replay.agent.trajectory):
+        assert track.resample(restored.time_range, 30, max_gap_ms=0).frames == first.frames
 
 
 @pytest.mark.parametrize("ids", [["7"], []])

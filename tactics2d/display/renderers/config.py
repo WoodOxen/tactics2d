@@ -179,6 +179,9 @@ DEFAULT_ORDER = {
     "allway_stop": 2,
     # default zorder for area class subtypes
     "area": 2,
+    # Reference overlays sit above road surfaces (3) and below markings (4).
+    "lane_annotation": 3.2,
+    "workzone": 3.3,
     "hole": 3,
     "parking": 3,
     "parkingSpace": 3,

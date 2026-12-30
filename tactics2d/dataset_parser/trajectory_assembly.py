@@ -23,6 +23,7 @@ def assemble_trajectories(
     fps: float,
     stable_freq: bool = True,
     y_scale: float | None = None,
+    grid_origin_ms: int | None = None,
 ) -> dict:
     """Build tracks in source order using milliseconds, metres and radians.
 
@@ -43,7 +44,9 @@ def assemble_trajectories(
     trajectories = {}
     for track_id, frame, x, y, heading, vx, vy, speed, ax, ay in rows.iter_rows():
         if track_id not in trajectories:
-            trajectories[track_id] = Trajectory(track_id, fps=fps, stable_freq=stable_freq)
+            trajectories[track_id] = Trajectory(
+                track_id, fps=fps, stable_freq=stable_freq, grid_origin_ms=grid_origin_ms
+            )
         if y_scale is not None:
             source_vy, source_ay = vy, ay
             vy = None if vy is None else vy * y_scale
