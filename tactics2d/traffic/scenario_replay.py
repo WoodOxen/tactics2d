@@ -16,10 +16,11 @@ from .status import ScenarioStatus, TrafficStatus
 
 
 class ScenarioReplay(ScenarioManager):
-    """Replay a sample in absolute milliseconds with optional ego state replacement.
+    """Replay a scenario on its recorded grid with optional ego state replacement.
 
-    The recorded map is shared read-only. Each reset builds independent participant
-    histories. Observations include only participants with a state at the current grid point.
+    Read the initial states with `get_observation()`, then call `update()` until
+    `scenario_status` reaches `ScenarioStatus.COMPLETED` at the last grid point.
+    The replay shares the scenario's map. Treat it as read-only.
     """
 
     def __init__(self, scenario: Scenario):
@@ -36,7 +37,11 @@ class ScenarioReplay(ScenarioManager):
         return self.frames[self.cnt_step]
 
     def reset(self, *, start_time_ms: int | None = None) -> dict:
-        """Start a new replay at a grid point, defaulting to the first one."""
+        """Clear participant histories and return the observation at the starting frame.
+
+        Omit `start_time_ms` to start at the first frame. An absolute timestamp in
+        milliseconds outside the scenario's grid raises `ValueError`.
+        """
         self.cnt_step = 0 if start_time_ms is None else self.frames.index(start_time_ms)
         self._actors = {}
         for key, original in self.scenario.participants.items():
@@ -71,15 +76,17 @@ class ScenarioReplay(ScenarioManager):
         """Advance by one recorded interval.
 
         Args:
-            action: Optional ego state at the next absolute timestamp in milliseconds.
-                If omitted, use the recorded state.
+            action: Optional state for the annotated ego at the next absolute
+                timestamp in milliseconds. It overrides the recording for one
+                step. Omit it to resume recorded playback.
 
         Returns:
             Active states keyed by participant ID, including any static obstacles.
 
         Raises:
             RuntimeError: If the last grid point has already been reached.
-            ValueError: If the override has no matching ego or next timestamp.
+            ValueError: If an override is supplied without an annotated ego or
+                is not a `State` for the next grid point.
         """
         if self.scenario_status == ScenarioStatus.COMPLETED:
             raise RuntimeError("The replay is complete. Call reset() to start again.")
@@ -94,7 +101,12 @@ class ScenarioReplay(ScenarioManager):
         return self._record_frame(action)
 
     def get_observation(self) -> dict:
-        """Return copies of the active states, indexed by native participant ID."""
+        """Return independent state copies keyed by active participant ID at `frame`.
+
+        Moving participants with a missing state are absent from this observation.
+        Static obstacles remain visible throughout their declared lifetimes, even
+        after a reset.
+        """
         return {
             key: deepcopy(actor.trajectory.get_state(self.frame))
             for key, actor in self._actors.items()
@@ -102,7 +114,11 @@ class ScenarioReplay(ScenarioManager):
         }
 
     def check_status(self) -> tuple[ScenarioStatus, TrafficStatus]:
-        """Report grid completion. Replay alone does not classify traffic events."""
+        """Return scenario and traffic status.
+
+        Replay leaves traffic status at `TrafficStatus.UNKNOWN`. Evaluate traffic
+        events separately.
+        """
         return self.scenario_status, self.traffic_status
 
     def render(self, ax=None):

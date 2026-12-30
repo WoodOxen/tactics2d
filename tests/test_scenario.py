@@ -7,14 +7,17 @@ import csv
 import gzip
 import json
 import math
+import shlex
 import sys
 from fractions import Fraction
 from pathlib import Path
+from runpy import run_path
 
 import numpy as np
 import pytest
 from shapely.geometry import LinearRing, LineString, box
 
+from hooks import scenario_tutorial
 from tactics2d.map.element import Area, Junction, Lane, Map, Node, Regulatory, RoadLine
 from tactics2d.map.extraction import MapFilter
 from tactics2d.map.parser import XODRParser
@@ -30,6 +33,7 @@ from tactics2d.scenario import (
 )
 
 pytestmark = pytest.mark.dataset_parser
+_TUTORIAL_DIR = Path(__file__).resolve().parents[1] / "docs" / "tutorial"
 
 
 def actor(key="AV", frames=(0,), fps=10, kind=Vehicle, x=0):
@@ -564,10 +568,105 @@ def test_invalid_participant_filter(options, error):
         ParticipantFilter(**options)
 
 
-def test_export_tutorial_missing_yaml(tmp_path, monkeypatch, capsys):
-    from runpy import run_path
+@pytest.fixture(scope="module")
+def av2_recording(tmp_path_factory):
+    import pandas as pd
 
-    script = Path(__file__).parents[1] / "docs/tutorial/export_scenario.py"
+    source = tmp_path_factory.mktemp("av2")
+    track, map_file = source / "tracks.parquet", source / "map.json"
+    # The pedestrian needs the extra 5 m buffer around the 15 m ego region.
+    tracks = [("AV", "vehicle", 0), ("001", "pedestrian", 18), ("far", "vehicle", 40)]
+    rows = [
+        dict(
+            track_id=key,
+            object_type=kind,
+            timestep=i,
+            position_x=i / 10,
+            position_y=y,
+            heading=0.0,
+            velocity_x=1.0,
+            velocity_y=0.0,
+        )
+        for key, kind, y in tracks
+        for i in range(80)
+    ]
+    pd.DataFrame(rows).to_parquet(track, engine="fastparquet", index=False)
+    areas = {}
+    for key, y in enumerate((0, 40), start=1):
+        bounds = [(-2, y - 2), (10, y - 2), (10, y + 20), (-2, y + 20)]
+        areas[str(key)] = dict(id=key, area_boundary=[dict(x=x, y=y0) for x, y0 in bounds])
+    map_file.write_text(json.dumps({"drivable_areas": areas}), encoding="utf-8")
+    return track, map_file
+
+
+@pytest.mark.integration
+def test_av2_export_tutorial(av2_recording, tmp_path, monkeypatch, capsys):
+    source = str(av2_recording[0].parent)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(_TUTORIAL_DIR))
+    for line in scenario_tutorial.commands().splitlines():
+        interpreter, script, *args = shlex.split(line)
+        assert interpreter == "python"
+        path = (_TUTORIAL_DIR.parents[1] / script).resolve()
+        assert path.parent == _TUTORIAL_DIR and path.suffix == ".py"
+        args = [source if arg == "$AV2_SCENE" else arg for arg in args]
+        monkeypatch.setattr(sys, "argv", [str(path), *args])
+        run_path(str(path), run_name="__main__")
+
+    output = capsys.readouterr().out.splitlines()
+    assert output[0].startswith("Exported 2 windows")
+    assert output[-1].startswith("3900 ")
+    scene = Scenario.load(tmp_path / "samples/scene_0.tactics")
+    assert scene.time_range == (0, 4000)
+    assert scene.metadata["recording_id"] == "av2/tracks"
+    assert scene.ego_id == "AV" and set(scene.participants) == {"AV", "001"}
+    assert set(scene.map_.areas) == {"1"}
+
+
+@pytest.mark.integration
+def test_scenario_tutorial_replay(av2_recording, tmp_path, monkeypatch, capsys):
+    # Execute the same standalone code block a reader copies from either language.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AV2_SCENE", str(av2_recording[0].parent))
+    script = tmp_path / "quickstart.py"
+    script.write_text(scenario_tutorial.examples()["build-a-window"], encoding="utf-8")
+    run_path(str(script), run_name="__main__")
+    output = capsys.readouterr().out.splitlines()
+    assert [int(line.split()[0]) for line in output] == list(range(0, 4000, 100))
+
+    examples = run_path(str(_TUTORIAL_DIR / "scenario_examples.py"))
+    scene = Scenario.load(tmp_path / "window.tactics")
+    assert scene.map_ is None
+    assert set(examples["select_vehicles"](scene)) == {"AV", "far"}
+
+    path = tmp_path / "annotated.tactics"
+    examples["annotate"](scene, path)
+    assert Scenario.load(tmp_path / "window.tactics").ego_id is None
+    restored = Scenario.load(path)
+    assert restored.ego_id == "AV" and restored.target_ids == ["AV"]
+    assert restored.groups == {"focus": ["AV"]}
+    frames, observations = zip(*examples["replay"](restored))
+    assert frames == tuple(scene.frames)
+    assert observations[-1]["AV"].x == pytest.approx(3.9)
+    assert [frame for frame, _ in examples["replay"](_single_frame({"AV": actor()}))] == [0]
+
+
+@pytest.mark.integration
+def test_export_tutorial_json_profile(av2_recording, tmp_path, monkeypatch):
+    script = str(_TUTORIAL_DIR / "export_scenario.py")
+    source, output = av2_recording[0].parent, tmp_path / "samples"
+    config = tmp_path / "profile.json"
+    profile = {"sample_rate_hz": 10, "history_steps": 30, "future_steps": 50}
+    config.write_text(json.dumps(profile), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [script, str(source), str(output), "--config", str(config)])
+    run_path(script, run_name="__main__")
+
+    assert validate_manifests(output / "manifest.csv") == 1
+    assert Scenario.load(output / "scene_0.tactics").time_range == (0, 8000)
+
+
+def test_export_tutorial_missing_yaml(tmp_path, monkeypatch, capsys):
+    script = _TUTORIAL_DIR / "export_scenario.py"
     config = tmp_path / "config.yaml"
     config.write_text("sample_rate_hz: 10")
     monkeypatch.setitem(sys.modules, "yaml", None)

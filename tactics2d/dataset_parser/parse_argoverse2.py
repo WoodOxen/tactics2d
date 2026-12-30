@@ -21,7 +21,10 @@ from .trajectory_parse_result import TrajectoryParseResult
 
 
 class Argoverse2Parser:
-    """This class implements a parser for Argoverse 2 dataset. The default size of the participants are referred to the [official visualization toolkit](https://github.com/argoverse/av2-api/blob/main/src/av2/datasets/motion_forecasting/viz/scenario_visualization.py).
+    """Read Argoverse 2 scenarios and local maps.
+
+    Default participant dimensions follow the
+    [official visualization toolkit](https://github.com/argoverse/av2-api/blob/main/src/av2/datasets/motion_forecasting/viz/scenario_visualization.py).
 
     !!! quote "Reference"
         Wilson, Benjamin, et al. "Argoverse 2: Next generation datasets for self-driving perception and forecasting." arXiv preprint arXiv:2301.00493 (2023).
@@ -59,15 +62,19 @@ class Argoverse2Parser:
     _REVERSED_MARKINGS = {"solid_dashed": "dashed_solid", "dashed_solid": "solid_dashed"}
 
     def parse_trajectory(self, file: str, folder: str) -> TrajectoryParseResult:
-        """This function parses trajectories from a single Argoverse parquet file. Because the duration of the scenario has been well articulated, the parser will not provide an option to select time range within a single scenario. The states were collected at 10Hz.
+        """Read a complete Argoverse 2 scenario at 10 Hz.
+
+        Buses are `Vehicle` instances with `type_="bus"`. Motorcyclists are
+        `Cyclist` instances with `type_="motorcycle"`. Unrecognized categories
+        retain their original label on an `Other` participant.
 
         Args:
-            file (str): The name of the trajectory data file. The file is expected to be a parquet file.
-            folder (str): The path to the folder containing the trajectory data.
+            file: Name of the Parquet file.
+            folder: Directory containing the file.
 
         Returns:
-            participants (dict): A dictionary of participants. The keys are the ids of the participants. The values are the participants.
-            time_range: Inclusive bounds in milliseconds or (inf, -inf) for no observations.
+            Participants keyed by track ID and the time range in milliseconds
+            (`timestep * 100`).
         """
         columns = [
             "track_id",

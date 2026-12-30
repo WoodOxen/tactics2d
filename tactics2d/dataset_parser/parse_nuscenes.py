@@ -385,11 +385,12 @@ class NuScenesParser:
                 measurement independently. By default read the whole scene.
 
         Returns:
-            Participants keyed by full instance token and `ego` for LIDAR_TOP
-                poses. Frames are rounded down to milliseconds. `state.timestamp_us`
-                retains the source time. Positions and box dimensions use meters,
-                headings use radians. Actor dimensions use the median selected box.
-                Velocities and ego dimensions are unmeasured and left unset.
+            Participants keyed by full instance token or `ego` for LIDAR_TOP poses,
+            and the time range of the selected measurements. The parser rounds timestamps
+            down to milliseconds and retains the source time in `state.timestamp_us`.
+            Positions and box dimensions use meters, and headings use radians. Each
+            dimension is the median across the participant's selected boxes. Velocities
+            and ego dimensions remain unset.
 
         Raises:
             ValueError: Unknown scene, broken sample chain or conflicting timestamps.
@@ -408,6 +409,8 @@ class NuScenesParser:
 
         Each selection uses the same arguments as `parse_trajectory`. The optional
         interval filters states only, preserving the original sample indices.
+        For offline replay, include the keyframe at or after the last requested
+        grid point so `to_scenario()` can interpolate poses and estimate velocity.
         """
         if isinstance(files, str):
             raise TypeError("Pass a collection of scenes, e.g. ['scene-0001']")

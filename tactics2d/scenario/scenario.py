@@ -58,14 +58,19 @@ def _validate_track(pid, p, valid):
 
 @dataclass
 class Scenario:
-    """A self-contained traffic sample.
+    """A self-contained sample of participants, trajectories, annotations and an optional map.
 
-    time_range is [start_ms, stop_ms) in absolute milliseconds. The last grid
-    timestamp is frames[-1].
-    IDs retain their integer or string types. fps is the output grid rate in Hz.
-    Participants may be absent on some frames. Positions are in map coordinates (meters) and headings in radians.
-    For a map-only sample, pass an empty participant dictionary and a map with
-    at least one registered element. The same frame grid and map checks apply.
+    `time_range` is the half-open interval `[start_ms, stop_ms)` in absolute milliseconds.
+    `frames` gives the full grid at `fps` Hz. A participant's `trajectory.frames` lists
+    only available states. `interpolated_frames` maps participant IDs to interpolated
+    timestamps. Positions use map coordinates in meters and headings use radians.
+
+    IDs retain their types, so `0`, `"0"` and `"001"` are distinct. Use `ego_id`,
+    `target_ids` and `groups` to annotate participants. `external_links` records lane
+    relations removed during map extraction.
+
+    For a map-only sample, pass an empty participant dictionary and a map with at
+    least one registered element. The same grid and map checks apply.
     """
 
     id_: str
@@ -127,7 +132,13 @@ class Scenario:
         self.groups[name] = checked_ids(participant_ids, self.participants)
 
     def validate(self):
-        """Return nonfatal diagnostics. Raise ValueError for invalid IDs, frames or geometry."""
+        """Return warnings about missing states, map bounds, geometry and topology.
+
+        Static obstacles count as present throughout their declared lifetimes.
+        For maps with lanes, the bounds check uses each participant's center.
+        Invalid annotations, tracks, map references, geometry or signal times
+        raise `ValueError`.
+        """
         if not isinstance(self.participants, Mapping):
             raise ValueError("Expected a participant dictionary")
         if not self.participants and (self.map_ is None or not self.map_.ids):
@@ -171,12 +182,27 @@ class Scenario:
         return warnings
 
     def save(self, path):
-        """Write a .tactics or .pt sample and return validation warnings."""
+        """Write a validated sample atomically and return validation warnings.
+
+        Both formats use the `tactics2d.scenario/1` schema. Choose `.tactics` for
+        gzip-compressed JSON with WKB geometry or `.pt` for PyTorch. Custom map
+        elements, arbitrary Python objects and model runtime state need separate adapters.
+
+        Metadata preserves NumPy array shapes, including empty axes. Supported types
+        include booleans, integers, Unicode and 16-, 32- or 64-bit floats. Object arrays,
+        extended-precision floats and non-finite numbers raise `ValueError` with
+        the field name.
+        """
         return io.save(self, path)
 
     @classmethod
     def load(cls, path):
-        """Load and validate an independent sample from a .tactics or .pt path."""
+        """Load and validate a `.tactics` or `.pt` sample without the source recording.
+
+        PyTorch files load on the CPU with `weights_only=True`. The optional
+        `map_boundary` field stores `(min_x, max_x, min_y, max_y)` in meters.
+        For older samples without this field, the map derives bounds from geometry.
+        """
         scene = cls(**io.load(path))
         scene.validate()
         return scene

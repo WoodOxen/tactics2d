@@ -17,6 +17,7 @@
 
 ### Changed
 
+- The scenario tutorial now covers parsing through replay with runnable examples. Parser, scenario and replay usage notes are available in the Python API and through `help()`.
 - Controllers return `VehicleControl(steering, acceleration)`. Pass it to `model.step(state, control)` and read `.next_state` and `.control`. Pass drift wheel speeds by keyword. Use `leading_state` for car following. PID rejects conflicting or invalid targets before updating either channel.
 - `RacingEnv.reset()` and `step()` return a single image as the observation. Read the ego state from `info["state"]`.
 - Trajectory parsers return an unpackable `TrajectoryParseResult(participants, time_range)`. Bounds are inclusive milliseconds or `(inf, -inf)` for empty selections. Use milliseconds for NGSIM filters and replace DriveInsightD's `stamp_range` with `time_range`.

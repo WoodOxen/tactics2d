@@ -5,6 +5,8 @@
 
 import json
 from math import inf, pi, sqrt
+from pathlib import Path
+from runpy import run_path
 
 import pytest
 from shapely import Point, Polygon, box, is_prepared
@@ -296,12 +298,34 @@ def _polygon(token, exterior, *holes):
     )
 
 
-def _write_map(root, points, **layers):
+def _write_map(root, points, *, location="test-city", **layers):
     nodes = [dict(token=str(i), x=x, y=y) for i, (x, y) in enumerate(points)]
-    path = root / "maps/expansion/test-city.json"
+    path = root / "maps" / "expansion" / f"{location}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(dict(version="1.3", node=nodes, **layers)), encoding="utf-8")
     return path
+
+
+@pytest.mark.integration
+def test_nuscenes_window_tutorial(tmp_path):
+    tutorial = Path(__file__).resolve().parents[1] / "docs/tutorial/scenario_examples.py"
+    _write_metadata(tmp_path / "v1.0-trainval", _tables())
+    _write_map(
+        tmp_path,
+        [(-1, -10), (50, -10), (50, 4), (-1, 4)],
+        location="boston-seaport",
+        polygon=[_polygon("p", "0123")],
+        drivable_area=[dict(token="road", polygon_tokens=["p"])],
+    )
+    path = tmp_path / "window.tactics"
+    build = run_path(str(tutorial))["nuscenes_window"]
+    sample = build(tmp_path, path, name="scene-0001", start_sample=0, frame_count=2)
+
+    scene = Scenario.load(path)
+    assert sample.frames == scene.frames == [START_MS, START_MS + 40]
+    assert scene.ego_id == "ego" and scene.ego.get_state(START_MS + 40).x == pytest.approx(40)
+    assert scene.interpolated_frames[CAR] == [START_MS + 40]
+    assert set(scene.map_.areas) == {"road"}
 
 
 def _straight(x):

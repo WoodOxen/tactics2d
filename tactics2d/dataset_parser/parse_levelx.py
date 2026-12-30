@@ -20,9 +20,10 @@ from .trajectory_parse_result import TrajectoryParseResult
 
 
 class LevelXParser:
-    """This class implements a parser for the series of datasets collected by the Institute for Automotive Engineering (ika) of RWTH Aachen University. Because the commercial version of the datasets are held by LevelXData, we call this series of datasets LevelX-series datasets. The datasets include: highD, inD, rounD, exiD, uniD.
+    """Read LevelX recordings from highD, inD, rounD, exiD and uniD.
 
-    Read the accompanying Lanelet2 maps with `OSMParser(lanelet2=True)`.
+    RWTH Aachen University's Institute for Automotive Engineering (ika) collected
+    these datasets. LevelXData distributes the commercial versions.
 
     !!! quote "Reference"
         Krajewski, Robert, et al. "The highd dataset: A drone dataset of naturalistic vehicle trajectories on german highways for validation of highly automated driving systems." 2018 21st international conference on intelligent transportation systems (ITSC). IEEE, 2018.
@@ -52,10 +53,13 @@ class LevelXParser:
     }
 
     def __init__(self, dataset: str):
-        """Initialize the parser.
+        """Select a LevelX dataset.
 
         Args:
-            dataset (str): The dataset you want to parse. The available choices are: highD, inD, rounD, exiD, uniD, ignorant of letter case.
+            dataset: A name from `LEVELX_DATASETS`, ignoring case.
+
+        Raises:
+            KeyError: The dataset name is unknown.
         """
         self.dataset = dataset.lower()
 
@@ -113,7 +117,9 @@ class LevelXParser:
         """Read only the recording metadata for a recording number or CSV filename.
 
         Returns:
-            Location ID, frame rate in Hz and an independent Lanelet2 map_config.
+            A dictionary with the location ID (`location`), frame rate in Hz (`fps`)
+            and an independent `map_config`. For Lanelet2 maps, initialize `OSMParser`
+            with `lanelet2=True` and pass `map_config` as `configs` to `parse()`.
 
         Raises:
             ValueError: Unsupported frame rate or incomplete UTM origin.
@@ -152,12 +158,14 @@ class LevelXParser:
             ids: Track IDs to include. If omitted, parse all tracks in the selected time range.
 
         Returns:
-            Participants by integer ID and inclusive millisecond bounds. The bounds
-            are `(inf, -inf)` when no observations match. Each participant retains
-            its original `category` and `source_dimensions`
-            (length, width in metres, with missing measurements set to None).
+            Participants by integer ID and the selected time range. Each participant
+            retains its original `category` and `source_dimensions`
+            (length and width in meters, with missing measurements set to `None`).
             Positions, headings and motion vectors use the map axes. For highD,
-            source_vy (m/s) and source_ay (m/s²) retain the original y components.
+            `source_vy` (m/s) and `source_ay` (m/s²) retain the original y components.
+
+        Raises:
+            KeyError: A selected track has an unknown participant class.
         """
         file_id = _get_file_id(file)
         folder = Path(folder)

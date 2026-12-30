@@ -60,12 +60,22 @@ class Region:
 
 @dataclass(frozen=True)
 class ParticipantFilter:
-    """Select participants by center position in meters, retaining all their in-window states.
+    """Select participants while retaining their full tracks within the window.
 
-    Use any_frame, all_frames or at_frame (absolute reference_time_ms). Limit by
-    distance to the core, then stable typed ID. Mandatory IDs count toward max_count.
-    A custom_filter takes a participant and returns a boolean. ScenarioBuilder
-    passes window-local copies to the callback. Direct calls to select share inputs.
+    `types` matches parser labels or lowercase class names such as `"vehicle"`.
+    For `min_duration_s`, duration in seconds is the number of available states
+    (including interpolated states) divided by `fps`.
+
+    Spatial tests use each participant's center and a margin of `buffer_m` meters
+    around the region. Set `selection_mode` to `"any_frame"` or `"all_frames"` to
+    test available states, or `"at_frame"` to require a state at the absolute
+    timestamp `reference_time_ms`.
+
+    Mandatory IDs, including `include_ids`, count toward `max_count`. Remaining
+    places go to the nearest participants, with ties broken by ID type and value.
+    `custom_filter` takes one participant and returns a boolean. `ScenarioBuilder`
+    passes independent window copies to the callback. Direct calls to `select`
+    share input objects.
     """
 
     buffer_m: float = 0
@@ -117,7 +127,8 @@ class ParticipantFilter:
                 as read-only, including inside custom_filter.
 
         Raises:
-            ValueError: If rules conflict or a required participant is missing.
+            ValueError: If a rule is invalid, a required participant is missing or
+                excluded, or the count limit cannot accommodate all required IDs.
         """
         if not all(isfinite(x) and x >= 0 for x in (self.buffer_m, self.min_duration_s)):
             raise ValueError("Negative or non-finite participant buffer or duration")

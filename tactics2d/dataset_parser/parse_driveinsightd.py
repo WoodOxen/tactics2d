@@ -35,7 +35,7 @@ def _find_all(node: ET.Element, tag_name: str) -> list:
 
 
 class DriveInsightDParser:
-    """This class implements a parser of the DriveInsight Dataset.
+    """Read DriveInsightD trajectories, road networks and environment metadata.
 
     !!! quote "Reference"
         Zhdanov, Pavlo, et al. "DriveInsight: CCTV-based dataset capturing real-world scenarios." IEEE Transactions on Circuits and Systems for Video Technology, 2025 (under review).
@@ -103,17 +103,22 @@ class DriveInsightDParser:
     def parse_trajectory(
         self, file: Union[int, str], folder: str, time_range: Optional[Tuple[float, float]] = None
     ) -> TrajectoryParseResult:
-        """This function parses trajectories from a DriveInsightD OpenSCENARIO file.
+        """Read trajectories from a DriveInsightD OpenSCENARIO file.
+
+        The parser reads length, width and height in meters from each vehicle's
+        or pedestrian's `Dimensions` element. It uses the category defaults for
+        missing lengths and widths and treats unknown vehicle categories as cars.
 
         Args:
-            file (Union[int, str]): The scenario identifier used to locate the file
-                ``{file}_scenario.xosc``.
-            folder (str): The path to the folder containing the scenario file.
+            file: Scenario identifier used to locate `{file}_scenario.xosc`.
+            folder: Directory containing the scenario file.
             time_range: Inclusive millisecond interval. Omit to read the whole recording.
 
         Returns:
-            Participants keyed by name and the inclusive bounds of their parsed poses
-            in milliseconds. An empty selection has bounds (inf, -inf).
+            Participants keyed by entity name and the time range of their parsed poses.
+
+        Raises:
+            FileNotFoundError: The scenario file is missing.
         """
         t_min, t_max = time_range if time_range is not None else (-np.inf, np.inf)
 

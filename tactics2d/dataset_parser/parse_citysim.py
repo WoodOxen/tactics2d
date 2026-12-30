@@ -18,21 +18,21 @@ from .trajectory_parse_result import TrajectoryParseResult
 
 
 class CitySimParser:
-    """This class implements a parser of the CitySim Dataset.
+    """Read CitySim vehicle trajectories.
 
     !!! quote "Reference"
         Zheng, Ou, et al. "CitySim: A drone-based vehicle trajectory dataset for safety-oriented research and digital twins." Transportation research record 2678.4 (2024): 606-621.
     """
 
     def get_time_range(self, file: str, folder: str) -> Tuple[int, int]:
-        """This function gets the time range of a single trajectory data file.
+        """Read the time range of a CitySim recording.
 
         Args:
-            file (str): The name of the trajectory data file. The file is expected to be a csv file.
-            folder (str): The path to the folder containing the trajectory data.
+            file: Name of the trajectory CSV file.
+            folder: Directory containing the file.
 
         Returns:
-            actual_time_range (Tuple[int, int]): The time range of the trajectory data. The first element is the start time. The second element is the end time. The unit of time stamp is millisecond.
+            Inclusive bounds in milliseconds or `(inf, -inf)` for no observations.
         """
         frames = pl.read_csv(Path(folder) / file, columns=["frameNum"])["frameNum"]
         return observation_range((frames * 1000 / 30).cast(pl.Int64))
@@ -40,17 +40,19 @@ class CitySimParser:
     def parse_trajectory(
         self, file: str, folder: str, time_range: Tuple[int, int] = None, ids: list = None
     ) -> TrajectoryParseResult:
-        """This function parses the trajectory data of CitySim datasets. The states were collected at 30Hz.
+        """Read CitySim trajectories at 30 Hz.
+
+        The parser converts frame numbers to whole milliseconds before filtering.
+        Each vehicle's dimensions come from its first selected bounding box.
 
         Args:
-            file (str): The name of the trajectory data file. The file is expected to be a csv file.
-            folder (str): The path to the folder containing the trajectory data.
-            time_range (Tuple[int, int], optional): The time range of the trajectory data to parse. The unit of time stamp is millisecond. If the time range is not given, the parser will parse the whole trajectory data. Defaults to None.
-            ids (list, optional): The list of trajectory ids that needs to parse. If this value is not specified, the parser will parse all the trajectories within the time range. Defaults to None.
+            file: Name of the trajectory CSV file.
+            folder: Directory containing the file.
+            time_range: Inclusive millisecond bounds. Omit to read the whole recording.
+            ids: Vehicle IDs to include. Omit to read all vehicles in the time range.
 
         Returns:
-            participants (dict): A dictionary of participants. The keys are the ids of the participants. The values are the participants.
-            time_range: Inclusive bounds in milliseconds or (inf, -inf) for no observations.
+            Vehicles keyed by integer `carId` and the time range of selected observations.
         """
         tracks = pl.scan_csv(Path(folder) / file).with_columns(
             (pl.col("frameNum") * 1000 / 30).cast(pl.Int64).alias("frame")
