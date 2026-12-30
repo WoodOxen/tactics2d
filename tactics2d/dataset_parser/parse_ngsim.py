@@ -14,6 +14,7 @@ import pandas as pd
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
+from .identifiers import _integer_ids
 from .trajectory_parse_result import TrajectoryParseResult
 
 
@@ -100,14 +101,7 @@ class NGSIMParser:
                 last_frame //= 100
         if ids is not None:
             # Mixed numeric dtypes can round distinct int64 IDs during pandas membership tests.
-            selected = set()
-            for value in ids:
-                key = int(value)
-                if isinstance(value, (bool, np.bool_)) or (
-                    not isinstance(value, str) and value != key
-                ):
-                    raise ValueError(f"Expected an integer vehicle ID, got {value!r}")
-                selected.add(key)
+            selected = _integer_ids(ids)
 
         participants = {}
         first, last = np.inf, -np.inf

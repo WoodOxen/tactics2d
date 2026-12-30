@@ -8,6 +8,7 @@ import pickle
 import shutil
 import struct
 from collections import Counter
+from math import pi, radians
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -455,6 +456,30 @@ def test_womd_trajectory_options_with_dataset_iterator(fill, limit, frames):
     assert isinstance(result, TrajectoryParseResult)
     assert result.time_range == (0, 200)
     assert result.participants[17].trajectory.frames == frames
+
+
+def test_womd_gap_follows_elapsed_time_and_shortest_turn():
+    scenario = scenario_pb.Scenario()
+    scenario.timestamps_seconds.extend([0, 0.09, 0.2])
+    track = scenario.tracks.add(id=17, object_type=1)
+    for x, angle, speed in [(0, 170, 9), (0, 0, 0), (2, -170, 11)]:
+        track.states.add(
+            valid=speed > 0,
+            center_x=-x,
+            heading=radians(angle),
+            velocity_x=-speed,
+            length=4,
+            width=2,
+            height=1.5,
+        )
+    result = WOMDParser().parse_trajectory(
+        dataset=[memoryview(scenario.SerializeToString())], fill_invalid_gaps=True
+    )
+    # 90 ms is 45% of this interval even though it is the middle frame index.
+    state = result.participants[17].get_state(90)
+    assert state.location == pytest.approx((-0.9, 0))
+    assert state.velocity == pytest.approx((-9.9, 0))
+    assert state.heading == pytest.approx(pi - radians(1))
 
 
 def test_womd_cyclist_dimensions_average_per_axis():

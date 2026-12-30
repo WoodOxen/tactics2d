@@ -349,8 +349,13 @@ class WOMDParser:
 
             start_state = track.states[start_idx]
             end_state = track.states[end_idx]
+            # WOMD is nominally 10 Hz. Use elapsed time for the interpolation
+            # weight, while the gap limit still counts missing observations.
+            start_s, end_s = timestamps[start_idx], timestamps[end_idx]
             for gap_idx in range(start_idx + 1, end_idx):
-                ratio = (gap_idx - start_idx) / (end_idx - start_idx)
+                if not start_s < timestamps[gap_idx] < end_s:
+                    raise ValueError(f"Invalid gap timestamps on WOMD track {track.id}")
+                ratio = (timestamps[gap_idx] - start_s) / (end_s - start_s)
                 frame = int(round(timestamps[gap_idx] * 1000))
                 filled_states.append(
                     State(
@@ -385,7 +390,8 @@ class WOMDParser:
             dataset (tfrecord.tfrecord_iterator, optional): Iterator over TFRecord entries.
             file (str, optional): Name of the TFRecord file.
             folder (str, optional): Directory containing the TFRecord file.
-            fill_invalid_gaps (bool): Interpolate gaps between valid states. Defaults to False.
+            fill_invalid_gaps (bool): Interpolate by elapsed time between valid states.
+                Defaults to False.
             max_gap_frames (int): Maximum number of consecutive frames to fill. Defaults to 1.
 
         Returns:
@@ -394,6 +400,7 @@ class WOMDParser:
 
         Raises:
             KeyError: Neither a dataset nor a file and folder were provided.
+            ValueError: A gap timestamp lies outside its bracketing observations.
         """
         participants = dict()
         timestamps_ms = set()

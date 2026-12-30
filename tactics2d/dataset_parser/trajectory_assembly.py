@@ -3,21 +3,12 @@
 
 """Assemble trajectories from columnar observations."""
 
-import re
 from math import inf
 
 import polars as pl
 
 from tactics2d.participant.trajectory import State, Trajectory
 from tactics2d.participant.trajectory.state import state_from_observation
-
-
-def _get_file_id(file: int | str) -> int:
-    if isinstance(file, str):
-        return int(re.findall(r"\d+", file)[0])
-    if isinstance(file, int):
-        return file
-    raise TypeError("The input file must be an integer or a string.")
 
 
 def observation_range(frames: pl.Series) -> tuple[float, float]:

@@ -14,8 +14,9 @@ from tactics2d.map.map_config import _highd_transform, _levelx_map_config
 from tactics2d.participant.element import Cyclist, Pedestrian, Vehicle
 
 from . import LEVELX_DATASETS
+from .identifiers import _get_file_id, _integer_ids
 from .participant_spec import ParticipantSpec, is_measured_dimension
-from .trajectory_assembly import _get_file_id, assemble_trajectories, observation_range
+from .trajectory_assembly import assemble_trajectories, observation_range
 from .trajectory_parse_result import TrajectoryParseResult
 
 
@@ -85,6 +86,19 @@ class LevelXParser:
         self._metadata_cache = key, row
         return row
 
+    def _timing_metadata(self, file_id, folder, *, required=False):
+        # Track-only extracts use the LevelX 40 ms period. A conflicting rate
+        # would shift every timestamp, including the endpoints used for filtering.
+        try:
+            row = self._recording_meta(file_id, folder)
+        except FileNotFoundError:
+            if required:
+                raise
+            return None
+        if "frameRate" in row and float(row["frameRate"]) != 25:
+            raise ValueError(f"Expected 25 Hz for recording {file_id}, got {row['frameRate']} Hz")
+        return row
+
     def get_location(self, file: int | str, folder: str | Path) -> int:
         """Retrieve the location of a LevelX recording.
 
@@ -95,6 +109,9 @@ class LevelXParser:
 
         Returns:
             The location ID from the recording metadata.
+
+        Raises:
+            ValueError: The recording number is ambiguous or missing.
         """
         return int(self._recording_meta(_get_file_id(file), folder)["locationId"])
 
@@ -108,8 +125,12 @@ class LevelXParser:
 
         Returns:
             Inclusive first and last track timestamps in milliseconds.
+
+        Raises:
+            ValueError: Missing or ambiguous recording number, or a declared rate other than 25 Hz.
         """
         file_id = _get_file_id(file)
+        self._timing_metadata(file_id, folder)
         tracks = pd.read_csv(Path(folder) / f"{file_id:02d}_tracksMeta.csv")
         return int(tracks["initialFrame"].min() * 40), int(tracks["finalFrame"].max() * 40)
 
@@ -122,14 +143,13 @@ class LevelXParser:
             with `lanelet2=True` and pass `map_config` as `configs` to `parse()`.
 
         Raises:
-            ValueError: Unsupported frame rate or incomplete UTM origin.
+            ValueError: Missing or ambiguous recording number, unsupported frame rate
+                or incomplete UTM origin.
             KeyError: The recording location has no registered map.
         """
         file_id = _get_file_id(file)
-        row = self._recording_meta(file_id, folder)
+        row = self._timing_metadata(file_id, folder, required=True)
         location, fps = int(row["locationId"]), float(row["frameRate"])
-        if fps != 25:
-            raise ValueError(f"Expected 25 Hz for recording {file_id}, got {fps} Hz")
         dataset = self._REGISTERED_DATASET[self.dataset]
         origin = None
         if self.dataset != "highd" and ("xUtmOrigin" in row or "yUtmOrigin" in row):
@@ -166,12 +186,15 @@ class LevelXParser:
 
         Raises:
             KeyError: A selected track has an unknown participant class.
+            ValueError: Missing or ambiguous recording number, invalid track ID
+                filter or a declared rate other than 25 Hz.
         """
         file_id = _get_file_id(file)
         folder = Path(folder)
+        recording = self._timing_metadata(file_id, folder, required=self.dataset == "highd")
         metadata = pd.read_csv(folder / f"{file_id:02d}_tracksMeta.csv")
         if ids is not None:
-            metadata = metadata[metadata[self.id_key].isin([int(key) for key in ids])]
+            metadata = metadata[metadata[self.id_key].isin(_integer_ids(ids))]
         if time_range is not None:
             metadata = metadata[
                 (metadata["finalFrame"] * 40 >= time_range[0])
@@ -190,13 +213,14 @@ class LevelXParser:
 
         y_scale = None
         if self.dataset == "highd":
-            recording = self._recording_meta(file_id, folder)
             y_scale, offset = _highd_transform(
                 int(recording["locationId"]),
                 float(str(recording["upperLaneMarkings"]).split(";")[0]),
                 float(str(recording["lowerLaneMarkings"]).split(";")[-1]),
             )
-            # highD uses a downward y-axis and an upper-left box origin.
+            # highD measures the box from its upper-left corner with y pointing down.
+            # Keep the box tilt theta in [-π/2, π/2] so reversing travel leaves the center fixed.
+            # Heading uses the full direction of travel in map coordinates.
             vx, vy = pl.col("xVelocity"), pl.col("yVelocity")
             theta = pl.when((vx == 0) & (vy == 0)).then(0.0).otherwise((vy / vx).arctan().round(5))
             length, width = pl.col(self.key_length), pl.col(self.key_width)

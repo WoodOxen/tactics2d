@@ -13,6 +13,7 @@ import polars as pl
 
 from tactics2d.participant.element import Vehicle
 
+from .identifiers import _integer_ids
 from .trajectory_assembly import assemble_trajectories, observation_range
 from .trajectory_parse_result import TrajectoryParseResult
 
@@ -44,6 +45,9 @@ class CitySimParser:
 
         The parser converts frame numbers to whole milliseconds before filtering.
         Each vehicle's dimensions come from its first selected bounding box.
+        The [CitySim CSV](https://github.com/UCF-SST-Lab/UCF-SST-CitySim1-Dataset/wiki#trajectory)
+        uses feet for the `*ft` coordinates and miles per hour for `speed`.
+        The returned states use meters and meters per second.
 
         Args:
             file: Name of the trajectory CSV file.
@@ -53,12 +57,15 @@ class CitySimParser:
 
         Returns:
             Vehicles keyed by integer `carId` and the time range of selected observations.
+
+        Raises:
+            ValueError: A vehicle ID is fractional, Boolean or an invalid integer string.
         """
         tracks = pl.scan_csv(Path(folder) / file).with_columns(
             (pl.col("frameNum") * 1000 / 30).cast(pl.Int64).alias("frame")
         )
         if ids is not None:
-            tracks = tracks.filter(pl.col("carId").is_in([int(key) for key in ids]))
+            tracks = tracks.filter(pl.col("carId").is_in(_integer_ids(ids)))
         if time_range is not None:
             tracks = tracks.filter(pl.col("frame").is_between(*time_range))
 
@@ -68,8 +75,9 @@ class CitySimParser:
             "frame",
             (pl.col("carCenterXft") * 0.3048).alias("x"),
             (pl.col("carCenterYft") * 0.3048).alias("y"),
+            # The local XY coordinates use image axes. The heading column uses geographic north.
             (pl.col("course") * np.pi / 180).alias("heading"),
-            (pl.col("speed") * 0.447).alias("speed"),
+            (pl.col("speed") * 0.44704).alias("speed"),
             *corners,
         ).collect()
         if rows.is_empty():
