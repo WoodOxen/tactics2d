@@ -234,13 +234,10 @@ def slivers(r):
 
 def _archive_turns(tree, site, archived):
     """Return road removals and junction updates for the audited self-intersections."""
-    changed = []
-    loops = {
-        "Intersection_A": [741, 1499, 1769],
-        "Intersection_D": [173, 580, 687, 699, 712, 724, 898],
-        "Intersection_E": [173, 580, 687, 699, 712, 724, 898],
-    }.get(site, [])
-    for rid in loops:
+    shared = (173, 580, 687, 699, 712, 724, 898)
+    loops = dict(Intersection_A=(741, 1499, 1769), Intersection_D=shared, Intersection_E=shared)
+    changed = {}
+    for rid in loops.get(site, ()):
         r = road(tree, rid)
         j = tree.find(f"junction[@id='{r.get('junction')}']")
         if j is None or len(j.findall("connection")) <= 1:
@@ -254,23 +251,28 @@ def _archive_turns(tree, site, archived):
         archive = ET.SubElement(archived, "movement", site=site, reason="self_intersection")
         archive.extend([r, conn])
         j.remove(conn)
-        changed.append((r, None))
-        changed.append((j, j))
+        changed[r] = None
+        changed[j] = j
     return changed
 
 
-def _repair_roads(tree, site):
-    """Apply the site-specific geometry corrections and return the affected roads."""
+def _repair_roads(tree, site, changed):
+    """Register each road when applying its site-specific geometry correction."""
+
+    def _edit(rid):
+        node = road(tree, rid)
+        changed[node] = node
+        return node
+
     if site == "Intersection_A":
-        split(road(tree, 78), road(tree, 53), road(tree, 43))
-        r = road(tree, 1435)
+        split(_edit(78), _edit(53), _edit(43))
+        r = _edit(1435)
         constant(r.find("lanes/laneOffset"), -3.5)
         constant(r.find("lanes/laneSection/left/lane/width"), 3.5)
-        return [road(tree, i) for i in (53, 43, 78, 1435)]
-    if site == "Intersection_B":
+    elif site == "Intersection_B":
         for i in (807, 809):
-            slivers(road(tree, i))
-        z = road(tree, 83).find(".//lane[@id='-6']")
+            slivers(_edit(i))
+        z = _edit(83).find(".//lane[@id='-6']")
         if (
             z is None
             or z.find("link") is not None
@@ -279,29 +281,26 @@ def _repair_roads(tree, site):
             raise ValueError("Road 83 requires an unlinked zero-width lane -6")
         z.set("type", "none")
         constant(z.find("width"), 0)
-        r = road(tree, 118)
+        r = _edit(118)
         p, h = pose(r, 0)
         q, k = pose(r, float(r.get("length")))
         write_curve(r, through([p, q], h, k))
-        return [road(tree, i) for i in (807, 809, 83, 118)]
-    return []
 
 
 def _serialize_edits(text, changed):
     """Replace edited elements once, preserving untouched XML and projection CDATA."""
-    edits = {}
-    for old, new in changed:
-        key = (old.tag, old.get("id"))
-        if key in edits:
-            continue
-        pattern = rf'(?m)^    <{old.tag} [^>]*?\bid="{old.get("id")}"'
+    edits = []
+    for old, new in changed.items():
+        rid = old.get("id")
+        pattern = rf'(?m)^    <{old.tag} [^>]*?\bid="{rid}"'
         match = re.search(pattern, text)
         if match is None:
-            raise ValueError(f"Missing {key} in {source}")
+            raise ValueError(f"Missing {old.tag} {rid} in the original XML")
         start = match.start()
-        end = text.index("</" + old.tag + ">", start) + len(old.tag) + 3
-        edits[key] = (start, end, xml(new) if new is not None else "")
-    for start, end, value in sorted(edits.values(), reverse=True):
+        closing = f"</{old.tag}>"
+        end = text.index(closing, start) + len(closing)
+        edits.append((start, end, xml(new) if new is not None else ""))
+    for start, end, value in sorted(edits, reverse=True):
         text = text[:start] + value + text[end:]
     return text.encode("utf-8")
 
@@ -318,7 +317,7 @@ def repair(source: Path, output: Path):
     archived = ET.Element("excludedMovements")
     tree = SafeET.fromstring(text, forbid_dtd=True)
     changed = _archive_turns(tree, site, archived)
-    changed.extend((node, node) for node in _repair_roads(tree, site))
+    _repair_roads(tree, site, changed)
     result = _serialize_edits(text, changed)
     if hashlib.sha256(result).hexdigest() != version["v5_sha256"]:
         raise ValueError(f"Unexpected V5 output for {source}. Check numerical library versions.")

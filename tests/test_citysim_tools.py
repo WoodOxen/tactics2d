@@ -157,6 +157,12 @@ def test_map_preserves_last_connection(tmp_path, monkeypatch):
     _assert_repair_rejected(source, match="741.*junction 4")
 
 
+def test_map_reports_missing_element_before_serializing():
+    road = ET.Element("road", id="78")
+    with pytest.raises(ValueError, match="road 78"):
+        repair_map._serialize_edits("<OpenDRIVE/>", {road: None})
+
+
 def test_shared_junction_is_updated_once_and_preserves_projection():
     header = "<header><geoReference><![CDATA[+proj=utm +zone=17]]></geoReference></header>"
     ids = (741, 1499, 1769)
@@ -208,6 +214,22 @@ def test_map_refuses_to_retire_active_lane(tmp_path, monkeypatch, content):
 )
 def test_sumo_passenger_access(attributes, expected):
     assert check_sumo.allowed(ET.Element("lane", attributes)) is expected
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        ({}, "PASS"),
+        ({"arrival": "-1"}, "review"),
+        ({"vaporized": "true"}, "review"),
+        ({"departLane": "a_1"}, "review"),
+        ({"arrivalLane": "b_0"}, "review"),
+    ],
+)
+def test_sumo_trip_must_finish_on_requested_lanes(change, expected):
+    trip = dict(arrival="8", departLane="a_0", arrivalLane="b_1") | change
+    row = check_sumo._result_row("site", ("a", "0", "b", "1", "s"), trip)
+    assert row[-1] == expected
 
 
 @pytest.fixture

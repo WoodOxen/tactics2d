@@ -5,7 +5,6 @@
 
 import argparse
 import csv
-import hashlib
 import json
 import shutil
 from collections import defaultdict
@@ -16,6 +15,8 @@ import polars as pl
 import shapely as sh
 
 from tactics2d.dataset_parser import CitySimParser
+from tactics2d.dataset_parser.citysim_catalog import _file_sha256 as digest
+from tactics2d.dataset_parser.parse_citysim import _gps_flags, _validated_car_ids
 from tactics2d.map.parser import XODRParser
 
 RISK = {"jump", "speed", "outside", "gap", "missing_gps", "nonfinite", "duplicate"}
@@ -31,8 +32,8 @@ def flags(a):
     n = len(a)
     car, t = a[:, 4], a[:, 5]
     dt = np.diff(t)
-    same = np.diff(car) == 0
-    if np.any(same & (dt <= 0)) or np.any(np.diff(car) < 0):
+    same = car[1:] == car[:-1]
+    if np.any(same & (dt <= 0)) or np.any(car[1:] < car[:-1]):
         raise ValueError("Unordered or duplicate car/time")
     step = np.linalg.norm(np.diff(a[:, :2], axis=0), axis=1)
     v = a[:, 3]
@@ -65,13 +66,10 @@ def table(file, header, rows):
         w.writerows(rows)
 
 
-def digest(path):
-    """Stream the SHA-256 of a recording or catalog asset."""
-    sha = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(2**21), b""):
-            sha.update(block)
-    return sha.hexdigest()
+def _prepare_surface(polygons):
+    surface = sh.union_all(polygons)
+    sh.prepare(surface)
+    return surface
 
 
 def driving_surface(path):
@@ -88,29 +86,25 @@ def driving_surface(path):
         polygons.append(polygon)
     if not polygons:
         raise ValueError(f"{path}: no driving lanes")
-    surface = sh.union_all(polygons)
-    sh.prepare(surface)
-    return surface
+    return _prepare_surface(polygons)
 
 
 def raw_issues(source, parser):
     """Inspect source keys and GPS sentinels before 10 Hz downsampling."""
     fields = ["carId", "frameNum"]
     raw = parser._read_source(source, fields).sort(fields)
-    car = raw["carId"].to_numpy()
-    if not np.isfinite(car).all() or (car % 1 != 0).any():
-        raise ValueError(f"Invalid CitySim carId in {source}")
+    car = _validated_car_ids(raw, source)
     frame = raw["frameNum"].to_numpy()
     dt = np.diff(frame)
-    same = np.diff(car) == 0
+    same = car[1:] == car[:-1]
     if np.any(same & (dt == 0)):
         raise ValueError(f"Duplicate CitySim carId/frameNum in {source}")
     for i in np.flatnonzero(same & (dt > 1)):
         for j in (i, i + 1):
             yield int(frame[j]) * 1000 // parser.fps, int(car[j]), "raw_gap"
     if parser.xodr_file is not None:
-        missing = (raw["carCenterLon"] == -1) & (raw["carCenterLat"] == -1)
-        for i in np.flatnonzero(missing.to_numpy()):
+        missing, _ = _gps_flags()
+        for i in np.flatnonzero(raw.select(missing).to_series().to_numpy()):
             yield int(frame[i]) * 1000 // parser.fps, int(car[i]), "missing_gps"
 
 
@@ -126,9 +120,7 @@ def local_surface(path, site):
     polygons = [sh.Polygon(item["xy"]) for item in data["polygons"]]
     if not polygons or any(not polygon.is_valid or polygon.area <= 0 for polygon in polygons):
         raise ValueError(f"Invalid local lane polygons in {path}")
-    surface = sh.union_all(polygons)
-    sh.prepare(surface)
-    return surface
+    return _prepare_surface(polygons)
 
 
 def screen(source, parser, regions=None):
@@ -151,25 +143,22 @@ def screen(source, parser, regions=None):
         mask["local_out"] = ~sh.intersects_xy(
             local_surface(regions, regions.parent.name), *a[:, :2].T
         )
-    start = int(a[:, 5].min())
+    times_ms = df["frameNum (ms)"].to_numpy()
+    start_ms = int(times_ms.min())
+    bins = (times_ms - start_ms) // 4000
     alerts = defaultdict(lambda: defaultdict(set))
     for t, car, reason in raw_issues(source, parser):
-        alerts[(t - start) // 4000][reason].add(car)
-    bins = (a[:, 5].astype(np.int64) - start) // 4000
+        alerts[(t - start_ms) // 4000][reason].add(car)
     for reason, hit in mask.items():
         for i in np.flatnonzero(hit):
             alerts[bins[i]][reason].add(int(a[i, 4]))
     # Keys are unique on the 100 ms grid. Forty samples fill a complete window.
-    counts = (
-        df.select(((pl.col("frameNum (ms)") - start) // 4000).alias("window"), "carId")
-        .group_by("window", "carId")
-        .len()
-    )
+    counts = df.select(pl.Series("window", bins), "carId").group_by("window", "carId").len()
     targets = defaultdict(list)
     for window, car, _ in counts.filter(pl.col("len") == 40).iter_rows():
         targets[window].append(int(car))
     for window in sorted(targets):
-        yield start + window * 4000, sorted(targets[window]), alerts[window]
+        yield start_ms + window * 4000, sorted(targets[window]), alerts[window]
 
 
 def build(source: Path, config: Path, output: Path):
@@ -199,16 +188,9 @@ def build(source: Path, config: Path, output: Path):
             dict(file=name, start_ms=t, end_ms=t + 3900, target_track_ids=ids, projected=projected)
         )
         flagged = set().union(*reasons.values())
-        ratings.append(
-            [
-                name,
-                t,
-                grade(reasons),
-                "|".join(sorted(reasons)),
-                sorted(flagged.intersection(ids)),
-                sorted(flagged.difference(ids)),
-            ]
-        )
+        targets = sorted(flagged.intersection(ids))
+        neighbours = sorted(flagged.difference(ids))
+        ratings.append([name, t, grade(reasons), "|".join(sorted(reasons)), targets, neighbours])
     if not windows:
         raise ValueError(f"No complete four-second targets in {source}")
     if checksum != digest(source):

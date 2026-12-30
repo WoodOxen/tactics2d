@@ -36,9 +36,9 @@ def _write_recording(folder, frames, gps=None, *, speed=25):
     return file.name
 
 
-def _append_neighbour(source, frame, *, center_ft=(10, 20), gps=(), speed_mph=25):
+def _append_sample(source, car_id, frame, *, center_ft=(10, 20), gps=(), speed_mph=25):
     with source.open("a", newline="") as stream:
-        csv.writer(stream).writerow([8, frame, *center_ft, 90, speed_mph, *BOX_FT, *gps])
+        csv.writer(stream).writerow([car_id, frame, *center_ft, 90, speed_mph, *BOX_FT, *gps])
 
 
 def _write_config(folder, **calibration):
@@ -111,7 +111,7 @@ def test_clock_and_units(tmp_path, options, stamps):
 @pytest.mark.parametrize("ids", [["7"], []])
 def test_citysim_filters_before_collecting_tracks(tmp_path, collected_frames, ids):
     file = _write_recording(tmp_path, range(10))
-    _append_neighbour(tmp_path / file, 3)
+    _append_sample(tmp_path / file, 8, 3)
 
     parser = CitySimParser(target_fps=10)
     result = parser.parse_trajectory(file, tmp_path, time_range=(100, 200), ids=ids)
@@ -321,7 +321,7 @@ def _write_catalog_inputs(folder, frames=range(120), *, road=None, speed=0):
 def test_catalog_gates_flagged_windows_and_preserves_clock(tmp_path):
     source, config = _write_catalog_inputs(tmp_path, range(240))
     _write_local_lanes(tmp_path)
-    _append_neighbour(source, 126, speed_mph=180)  # Above 70 m/s in the second window.
+    _append_sample(source, 8, 126, speed_mph=180)  # Above 70 m/s in the second window.
     output = tmp_path / "index"
     build(source, config, output)
     name = source.name
@@ -408,21 +408,22 @@ def test_catalog_keeps_named_site_symlink(tmp_path):
 
 
 def test_build_local_catalog_grades_partial_neighbour(tmp_path):
-    source, config = _write_catalog_inputs(tmp_path, range(240))
-    _append_neighbour(source, 126, center_ft=(100, 200))
+    # The first window starts at 100 ms, so the 4000 ms sample still belongs to it.
+    source, config = _write_catalog_inputs(tmp_path, range(3, 243))
+    _append_sample(source, 8, 120, center_ft=(100, 200))
     _write_local_lanes(tmp_path, with_graph=True)
     output = tmp_path / "index"
     build(source, config, output)
     assert not list(output.rglob(source.name))
     catalog = CitySimCatalog(output)
     assert catalog.local_lanes(source.name)["unit"] == "m"
-    assert catalog.windows(source.name, mode="local") == [0]
-    assert catalog.windows(source.name, mode="local", quality="AB") == [0, 4000]
+    assert catalog.windows(source.name, mode="local") == [4100]
+    assert catalog.windows(source.name, mode="local", quality="AB") == [100, 4100]
     agents, targets, road = catalog.load_window(
-        source.name, 4000, mode="local", quality="AB", source=source
+        source.name, 100, mode="local", quality="AB", source=source
     )
     assert targets == (7,) and road is None
-    assert agents[8].trajectory.frames == [4200]
+    assert agents[8].trajectory.frames == [4000]
     assert "local_out" in (output / "report/windows.csv").read_text()
     with pytest.raises(FileExistsError):
         build(source, config, output)
@@ -430,7 +431,7 @@ def test_build_local_catalog_grades_partial_neighbour(tmp_path):
 
 def test_build_projected_catalog_rejects_outside_neighbour(tmp_path, road):
     source, config = _write_catalog_inputs(tmp_path, road=road, speed=25)
-    _append_neighbour(source, 3, gps=(-81, 0.001))
+    _append_sample(source, 8, 3, gps=(-81, 0.001))
     output = tmp_path / "index"
     build(source, config, output)
     catalog = CitySimCatalog(output)
@@ -442,8 +443,10 @@ def test_build_projected_catalog_rejects_outside_neighbour(tmp_path, road):
     assert asset.read_bytes() == road.read_bytes()
 
 
-def test_build_catches_duplicates_off_grid(tmp_path):
-    source, config = _write_catalog_inputs(tmp_path, [*range(120), 1], speed=25)
-    with pytest.raises(ValueError, match="Duplicate"):
+@pytest.mark.parametrize("car_id, reason", [(7, "Duplicate"), (7.5, "carId")])
+def test_build_rejects_invalid_keys_off_grid(tmp_path, car_id, reason):
+    source, config = _write_catalog_inputs(tmp_path)
+    _append_sample(source, car_id, 1, speed_mph=0)
+    with pytest.raises(ValueError, match=reason):
         build(source, config, tmp_path / "index")
     assert not (tmp_path / "index").exists()
