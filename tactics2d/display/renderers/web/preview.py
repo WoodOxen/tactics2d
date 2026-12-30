@@ -1168,22 +1168,40 @@ def _load_citysim_preview_scene(
     follow_id: int | None = None,
     perception_range: float = 80.0,
 ) -> _PreviewScene:
-    """Load a CitySim scene (30 Hz CSV, no vector map)."""
+    """Load raw CitySim or use a local citysim.json clock and map calibration."""
 
     from tactics2d.dataset_parser import CitySimParser
+    from tactics2d.map.parser import XODRParser
 
     folder = folder.expanduser().resolve()
-    start = 0 if start_time_ms is None else start_time_ms
-    # 30 Hz stamps land on int(n * 1000 / 30); half a step absorbs the rounding.
-    time_range = (start, start + (max(1, frames) - 1) * 34 + 17)
+    config = (folder / file).with_name("citysim.json")
+    parser = CitySimParser.from_config(config) if config.is_file() else CitySimParser()
+    start = parser.get_time_range(file, folder)[0] if start_time_ms is None else start_time_ms
+    if start == float("inf"):
+        raise ValueError(f"No CitySim frames on the selected grid in {file}")
+    end = start + (max(1, frames) * 1000 - 1) // parser.target_fps
 
     LOGGER.info("Loading CitySim recording %s from %s.", file, folder)
-    participants, _ = CitySimParser().parse_trajectory(
-        str(file), str(folder), time_range=time_range
-    )
-    _derive_headings(participants)
+    participants, _ = parser.parse_trajectory(str(file), str(folder), time_range=(start, end))
+    if parser.xodr_file is None:
+        if not config.is_file():
+            _derive_headings(participants)
+        map_ = _blank_map(f"citysim-{Path(str(file)).stem}")
+    else:
+        from itertools import groupby
 
-    map_ = _blank_map(f"citysim-{Path(str(file)).stem}")
+        from shapely.geometry import LineString
+
+        map_ = XODRParser().parse(str(parser.xodr_file))
+        # Coincident vertices at section seams cause zero-length distance
+        # calculations in GEOS. Preserve every distinct point and its order.
+        for line in map_.roadlines.values():
+            if line.geometry is None:
+                continue
+            coords = line.geometry.coords
+            points = [point for point, _ in groupby(coords)]
+            if 1 < len(points) < len(coords):
+                line.geometry = LineString(points)
     return _finalize_stamped_scene(
         CITYSIM_DATASET, str(file), map_, participants, frames, follow_id, perception_range
     )

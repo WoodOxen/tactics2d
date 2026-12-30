@@ -1,0 +1,65 @@
+{
+  "Expressway_A-Rain.xodr": {
+    "v4_sha256": "d47a87ce4a57aaf65da928d5613f95501b792ab2ddd3acf562d45663e345968f",
+    "v5_sha256": "d47a87ce4a57aaf65da928d5613f95501b792ab2ddd3acf562d45663e345968f",
+    "offset_m": [
+      -0.3,
+      -0.0
+    ],
+    "course_axis_deg": -88.9842
+  },
+  "Intersection_A.xodr": {
+    "v4_sha256": "37a4b6ed725be9666edf9f180dc6efca352cf357c00271e51607cf96ec6d6e45",
+    "v5_sha256": "3985a86e88ba6df736571acfcbe25617512e5e26bfc353ed0f2f398608f8440f",
+    "offset_m": [
+      -0.6,
+      1.35
+    ],
+    "course_axis_deg": 89.1242
+  },
+  "Intersection_B.xodr": {
+    "v4_sha256": "22aaf14227440ec2b03b7042fc1c336eecee8ba95876b9b4dc0c3179c9260d66",
+    "v5_sha256": "aa2849f836da2edaec035661a89a3932dabab91681f52c5184055c4a6e740c0a",
+    "offset_m": [
+      -0.75,
+      1.05
+    ],
+    "course_axis_deg": -179.44734
+  },
+  "Intersection_D.xodr": {
+    "v4_sha256": "b01d36bdfe91296123741a854e396b14ea096d0071a04a866eecf206b4008130",
+    "v5_sha256": "330406b97c298c342164551ed947685346e9da5b14b64a73211a49284258bee9",
+    "offset_m": [
+      -0.75,
+      0.15
+    ],
+    "course_axis_deg": 112.45391
+  },
+  "Intersection_E.xodr": {
+    "v4_sha256": "21b96c888861cf51c571ac59f2f3cb8c77f545bc2db8f3d71b08e012b1363bf4",
+    "v5_sha256": "13f407c8fc6200d342b0bfd4f198571010bf65fcaa35b05c3848cc24f5d0362e",
+    "offset_m": [
+      -0.45,
+      0.6
+    ],
+    "course_axis_deg": 87.11667
+  },
+  "Roundabout_A.xodr": {
+    "v4_sha256": "03d515b4190e3dfc81a85fed2cd0cd9b53497782d1376e83eb93f6b245ca979e",
+    "v5_sha256": "03d515b4190e3dfc81a85fed2cd0cd9b53497782d1376e83eb93f6b245ca979e",
+    "offset_m": [
+      0.45,
+      0.15
+    ],
+    "course_axis_deg": 88.84138
+  },
+  "Roundabout_B.xodr": {
+    "v4_sha256": "65bccc28019547ef3a288cdbdb4202bc2eb33c5c2c4857dfbf4205d7ec5766a2",
+    "v5_sha256": "65bccc28019547ef3a288cdbdb4202bc2eb33c5c2c4857dfbf4205d7ec5766a2",
+    "offset_m": [
+      -0.15,
+      0.9
+    ],
+    "course_axis_deg": -89.93542
+  }
+}

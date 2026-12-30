@@ -53,7 +53,7 @@ for the available preview sources and flags.
 | NGSIM | `NGSIM/<location>/trajectories*.csv` | `gis-files/*.shp` beside the CSV |
 | INTERACTION | `INTERACTION/recorded_trackfiles/<scenario>/vehicle_tracks_000.csv` | `INTERACTION/maps/<scenario>.osm` |
 | DLP | `DLP/data/DJI_0001_frames.json` | `DLP.osm` in or above the data directory |
-| CitySim | `CitySim/<location>/*.csv` | Trajectories only |
+| CitySim | `CitySim/<location>/*.csv` | Optional OpenDRIVE map named in the adjacent `citysim.json` |
 | Argoverse 2 | `Argoverse2/<split>/<scenario>/*.parquet` | `log_map_archive_*.json` beside the Parquet file |
 | DriveInsightD | `DriveInsightD/<id>_scenario.xosc` | Optional `.xodr` in the same directory |
 | WOMD | `WOMD/<split>/*.tfrecord*` | Embedded per scenario |
@@ -61,6 +61,62 @@ for the available preview sources and flags.
 For WOMD shards up to 32 MiB, the dropdown lists at most 50 scenarios per shard.
 Larger shards open on the first scenario. Use `--file "<shard>/<scenario_id>"`
 to select a scenario directly.
+
+## CitySim configuration {#citysim}
+
+The preview starts at the first valid timestamp. Keep one site and source clock
+per directory. Without `citysim.json`, the preview assumes a 30 Hz recording.
+If you add this file beside the CSV, specify the source rate in `fps`.
+Use `{"fps": 30, "target_fps": 10}` to keep raw frames divisible by three,
+or `{"fps": 10}` for files already renumbered at 10 Hz.
+
+Map mode requires vehicle center longitude and latitude, a metric horizontal
+OpenDRIVE projection and a site calibration. Save the following example as
+`citysim.json` beside the CSV. Replace the illustrative values with measured ones.
+
+<!-- --8<-- [start:citysim-map] -->
+```json
+{"fps": 30, "target_fps": 10, "xodr_file": "site.xodr", "course_axis_deg": 90, "offset_m": [0, 0]}
+```
+
+```python
+from tactics2d.dataset_parser import CitySimParser
+from tactics2d.map.parser import XODRParser
+
+parser = CitySimParser.from_config("site/citysim.json")
+road_map = XODRParser().parse(str(parser.xodr_file))
+agents, interval = parser.parse_trajectory("recording.csv", "site", time_range=(0, 3900))
+```
+<!-- --8<-- [end:citysim-map] -->
+
+Map yaw is counterclockwise from positive X, computed as `course_axis_deg - course`
+and converted to radians. The fixed XY translation `offset_m` is applied after
+projection. Calibrate each site separately. A missing GPS pair `(-1, -1)` raises
+by default. Set `"skip_missing_gps": true` to warn and omit those samples.
+Omit map options for recordings without GPS.
+
+### CitySim quality catalog
+
+Use a trusted, unpacked CitySim 4.0 or 5.0 resource pack with the original CSVs
+bound by its CLI. The manifest is checked for data integrity. The default
+selection excludes flagged targets and neighbours. The 5.0 local graphs use
+image coordinates in metres with positive Y downwards. See the
+[worked example](../dataset_support/citysim_catalog.ipynb).
+
+<!-- --8<-- [start:citysim-catalog] -->
+```python
+from tactics2d.dataset_parser import CitySimCatalog
+
+catalog = CitySimCatalog("CitySim-5.0")
+starts = catalog.windows("RoundaboutB-03.csv")
+agents, targets, road = catalog.load_window("RoundaboutB-03.csv", starts[0])
+```
+<!-- --8<-- [end:citysim-catalog] -->
+
+Build a catalog from your own CSV and calibration with
+`python tools/citysim/build_catalog.py site/recording.csv site/citysim.json out`.
+Supply the original CSV via `source="site/recording.csv"` when loading a window.
+See `tools/citysim/README.md` for screening limits and version-specific map repairs.
 
 ## Send Live Frames from Python
 

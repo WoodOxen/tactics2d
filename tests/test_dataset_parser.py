@@ -70,10 +70,10 @@ def test_argoverse2_parser(sample_path, sub_folder, expected):
 @pytest.mark.parametrize("ids, expected", [(None, 136), ([1, 2, 3], 3)])
 @pytest.mark.private_data
 def test_citysim_parser(sample_path, ids, expected):
-    folder = str(
-        sample_path("CitySim") / "Intersection B (Non-Signalized Intersection)/Trajectories"
+    sample = sample_path(
+        "CitySim/Intersection B (Non-Signalized Intersection)/Trajectories/IntersectionB-01.csv"
     )
-    participants, _ = CitySimParser().parse_trajectory("IntersectionB-01.csv", folder, ids=ids)
+    participants, _ = CitySimParser().parse_trajectory(sample.name, sample.parent, ids=ids)
     assert len(participants) == expected
     if ids is not None:
         assert set(participants) == set(ids)
