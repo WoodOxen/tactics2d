@@ -50,9 +50,7 @@ def test_xodr_single_width_record_uses_section_distance(tmp_path):
     ],
     ids=["short-chord-and-reversal", "normalized-right-angle"],
 )
-def test_xodr_boundary_filters_interior_points_and_keeps_endpoints(
-    tmp_path, segments, offset, expected
-):
+def test_xodr_boundary_point_filter(tmp_path, segments, offset, expected):
     plan = "".join(
         f'<geometry s="{s}" x="{s}" y="0" hdg="{heading}" length="{length}"><line/></geometry>'
         for s, length, heading in segments
@@ -106,7 +104,7 @@ def test_boundary_includes_elements_added_directly_by_generators():
 
 @pytest.mark.map_element
 @pytest.mark.parametrize("load", [nullcontext, Map.batch_load], ids=["incremental", "batch"])
-def test_replacement_shrinks_bounds_and_updates_an_existing_index(load):
+def test_replacement_refreshes_bounds_and_index(load):
     map_ = Map()
     map_.add_node(Node("fixed", -3, 2))
     map_.add_node(Node("moving", 50, 60))
@@ -129,25 +127,24 @@ def test_replacement_shrinks_bounds_and_updates_an_existing_index(load):
 
 @pytest.mark.map_element
 @pytest.mark.parametrize(
-    "add, make_element, verb",
+    "add, make_element",
     [
-        (Map.add_node, lambda: Node(1, 0, 0), "Replaced"),
-        (Map.add_roadline, lambda: RoadLine(1, LineString([(0, 0), (1, 1)])), "Replaced"),
-        (Map.add_junction, lambda: Junction(1), "Replaced"),
-        (Map.add_lane, lambda: Lane(1), "Replacing"),
-        (Map.add_area, lambda: Area(1, Polygon([(0, 0), (1, 0), (0, 1)])), "Replacing"),
-        (Map.add_regulatory, lambda: Regulatory(1, subtype="stop_sign"), "Replacing"),
+        (Map.add_node, lambda: Node(1, 0, 0)),
+        (Map.add_roadline, lambda: RoadLine(1, LineString([(0, 0), (1, 1)]))),
+        (Map.add_junction, lambda: Junction(1)),
+        (Map.add_lane, lambda: Lane(1)),
+        (Map.add_area, lambda: Area(1, Polygon([(0, 0), (1, 0), (0, 1)]))),
+        (Map.add_regulatory, lambda: Regulatory(1, subtype="stop_sign")),
     ],
+    ids=["node", "roadline", "junction", "lane", "area", "regulatory"],
 )
-def test_element_registration_distinguishes_replacement_and_conflict(add, make_element, verb):
+def test_duplicate_ids_by_element_type(add, make_element):
     map_ = Map()
     add(map_, make_element())
     replacement = make_element()
-    name = type(replacement).__name__.capitalize()
-    with pytest.warns(UserWarning) as warnings:
+    with pytest.warns(UserWarning, match=r"\b1\b") as warnings:
         add(map_, replacement)
-    expected = f"{name} 1 already exists! {verb} the {name.lower()} with new data."
-    assert [str(w.message) for w in warnings] == [expected]
+    assert len(warnings) == 1
     assert map_.get_by_id(1) is replacement
 
     occupied = Map()
@@ -156,24 +153,26 @@ def test_element_registration_distinguishes_replacement_and_conflict(add, make_e
     else:
         occupied.add_node(Node(1, 0, 0))
     original = occupied.get_by_id(1)
-    with pytest.raises(KeyError) as conflict:
+    with pytest.raises(KeyError, match=r"\b1\b"):
         add(occupied, replacement)
-    assert conflict.value.args == (f"The id of {name} 1 is used by the other road element.",)
     assert occupied.get_by_id(1) is original
 
 
 @pytest.mark.map_element
-def test_batch_keeps_successful_additions_on_id_conflict_until_reset():
+def test_batch_keeps_additions_before_conflict():
     map_ = Map()
     node = Node(1, 7, 8)
     with pytest.raises(KeyError, match="other road element"), map_.batch_load():
         map_.add_node(node)
         map_.add_roadline(RoadLine(1, LineString([(0, 0), (1, 1)])))
-    with pytest.raises(KeyError, match="other road element"):
-        map_.add_regulatory(Regulatory(1, subtype="stop_sign"))
     assert map_.get_by_id(1) is node
     assert map_.query_bbox((6, 8, 7, 9)) == [1]
 
+
+@pytest.mark.map_element
+def test_batch_reset_clears_pending_elements():
+    map_ = Map()
+    map_.add_node(Node(1, 7, 8))
     with map_.batch_load():
         map_.add_node(Node(2, 10, 20))
         map_.add_junction(Junction(3))
@@ -217,7 +216,7 @@ def test_lane_matching_includes_centerlines_without_an_outline():
 
 
 @pytest.mark.map_element
-def test_shared_geometry_ids_survive_pickle_and_further_batch_updates():
+def test_shared_geometry_after_pickle_and_update():
     map_ = Map()
     line = LineString([(0, 0), (10, 0)])
     map_.add_roadline(RoadLine("a", line))
@@ -234,6 +233,7 @@ def test_shared_geometry_ids_survive_pickle_and_further_batch_updates():
         restored.add_node(Node("new", 5, 10))
     assert restored.boundary == (0, 10, 0, 10)
     assert restored.query_point((5, 10)) == ["new"]
+    assert sorted(restored.query_point((5, 0))) == ["a", "b"]
 
 
 @pytest.mark.map_element

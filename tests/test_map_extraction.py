@@ -167,7 +167,7 @@ def test_regulations_follow_osm_members(tmp_path, lanelet2, mode):
         assert not validate_map(selected)
 
 
-def test_index_uses_local_queries_and_includes_unregistered_lanes(monkeypatch):
+def test_local_queries_include_unregistered_lanes(monkeypatch):
     source = Map()
     source.add_lane(straight(1, 0, 10))
     # Some generators populate the lane dictionary without building the native index.

@@ -31,7 +31,7 @@ CASES = Path(__file__).parent / "cases"
 @pytest.mark.parametrize(
     "speed, unit, mandatory", [(36, "km/h", True), (20, "mph", False), (0, "m/s", True)]
 )
-def test_osm_speed_limit_round_trip(tmp_path, speed, unit, mandatory):
+def test_osm_speed_limit_roundtrip(tmp_path, speed, unit, mandatory):
     lane = Lane(
         1,
         LineString([(0, 3.5), (100, 3.5)]),
@@ -59,39 +59,38 @@ def test_osm_speed_limit_round_trip(tmp_path, speed, unit, mandatory):
 
 
 @pytest.mark.parametrize(
-    "left",
+    "side, boundary",
     [
-        None,
-        LineString(),
-        LineString([(0, 0), (0, 0)]),
-        LineString([(0, 0), (1e-7, 0)]),
-        LineString([(0, 0), (np.inf, 0)]),
+        ("left", None),
+        ("left", LineString()),
+        ("left", LineString([(0, 0), (0, 0)])),
+        ("left", LineString([(0, 0), (1e-7, 0)])),
+        ("left", LineString([(0, 0), (np.inf, 0)])),
+        ("right", LineString([(0, 0), (0, 0)])),
     ],
+    ids=["missing-left", "empty-left", "zero-left", "short-left", "infinite-left", "zero-right"],
 )
-def test_xodr_requires_left_reference_even_with_centerline(left):
+def test_xodr_rejects_invalid_lane_boundaries(side, boundary):
     map_ = Map()
-    map_.add_lane(Lane("valid", LineString([(0, 2), (10, 2)])))
-    lane = Lane("bad-road", left, centerline=LineString([(0, 0), (10, 0)]))
-    map_.add_lane(lane)
     writer = XodrWriter()
-    assert writer.reference_line_points(lane).shape == (0, 2)
-    with pytest.raises(ValueError, match="bad-road.*left boundary"):
+    left = LineString([(0, 2), (10, 2)])
+    if side == "left":
+        map_.add_lane(Lane("valid", left))
+        lane = Lane("bad-road", boundary, centerline=LineString([(0, 0), (10, 0)]))
+        assert writer.reference_line_points(lane).shape == (0, 2)
+    else:
+        lane = Lane(42, left, boundary)
+    map_.add_lane(lane)
+    with pytest.raises(ValueError, match=f"{lane.id_}.*{side} boundary"):
         writer.build(map_)
 
 
-def test_xodr_standalone_write_lanes_allows_only_a_right_boundary():
+def test_xodr_writes_lanes_with_only_a_right_boundary():
     road = ET.Element("road")
     lane = Lane("right", right_side=LineString([(0, 0), (10, 0)]))
     XodrWriter().write_lanes(road, lane, Map())
     width = road.find("lanes/laneSection/right/lane/width")
     assert tuple(float(width.get(key)) for key in "abcd") == (3.5, 0, 0, 0)
-
-
-def test_xodr_rejects_degenerate_right_boundary():
-    map_ = Map()
-    map_.add_lane(Lane(42, LineString([(0, 2), (10, 2)]), LineString([(0, 0), (0, 0)])))
-    with pytest.raises(ValueError, match="42.*right boundary"):
-        XodrWriter().build(map_)
 
 
 def test_net2xodr_rejects_collapsed_reference(tmp_path):
@@ -106,7 +105,7 @@ def test_net2xodr_rejects_collapsed_reference(tmp_path):
 @pytest.mark.parametrize(
     "right, expected", [(LineString([(12, 3), (14, 7)]), (2, 0.5, 0, 0)), (None, (3.5, 0, 0, 0))]
 )
-def test_xodr_writer_uses_left_reference_and_fits_width_in_metres(right, expected):
+def test_xodr_lane_width_uses_left_boundary_distance(right, expected):
     left = LineString([(10, 3), (10, 4), (10, 7)])
     lane = Lane("1", left, right, centerline=LineString([(11, 3), (12, 7)]))
     map_ = Map()
