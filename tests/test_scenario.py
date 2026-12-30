@@ -603,7 +603,8 @@ def av2_recording(tmp_path_factory):
 def test_av2_export_tutorial(av2_recording, tmp_path, monkeypatch, capsys):
     source = str(av2_recording[0].parent)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.syspath_prepend(str(_TUTORIAL_DIR))
+    # Match script imports without invoking pytest's legacy pkg_resources hook.
+    monkeypatch.setattr(sys, "path", [str(_TUTORIAL_DIR), *sys.path])
     for line in scenario_tutorial.commands().splitlines():
         interpreter, script, *args = shlex.split(line)
         assert interpreter == "python"
