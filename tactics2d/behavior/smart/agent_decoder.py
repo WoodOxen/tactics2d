@@ -217,9 +217,9 @@ class SmartAgentDecoder(nn.Module):
                 - categorical_embs (List[torch.Tensor]): Type and shape embedding addends.
         """
 
-        num_agent, num_step, _ = pos_a.shape
+        num_agents, num_slots, _ = pos_a.shape
         motion_vector_a = torch.cat(
-            [pos_a.new_zeros(num_agent, 1, self.input_dim), pos_a[:, 1:] - pos_a[:, :-1]], dim=1
+            [pos_a.new_zeros(num_agents, 1, self.input_dim), pos_a[:, 1:] - pos_a[:, :-1]], dim=1
         )
 
         veh_mask, ped_mask, cyc_mask = self._agent_types(agent, pos_a.device)
@@ -250,7 +250,7 @@ class SmartAgentDecoder(nn.Module):
             agent_type = torch.as_tensor(agent.agent_type, dtype=torch.long, device=pos_a.device)
             agent_token_traj_all = self.trajectory_token_tables[agent_type]
 
-        agent_token_emb = torch.zeros((num_agent, num_step, self.hidden_dim), device=pos_a.device)
+        agent_token_emb = torch.zeros((num_agents, num_slots, self.hidden_dim), device=pos_a.device)
         agent_token_emb[veh_mask] = self.agent_token_emb_veh[agent_token_index[veh_mask]]
         agent_token_emb[ped_mask] = self.agent_token_emb_ped[agent_token_index[ped_mask]]
         agent_token_emb[cyc_mask] = self.agent_token_emb_cyc[agent_token_index[cyc_mask]]
@@ -258,7 +258,7 @@ class SmartAgentDecoder(nn.Module):
         agent_token_traj = None
         if not inference:
             agent_token_traj = torch.zeros(
-                (num_agent, num_step, self.token_size, 4, 2), device=pos_a.device
+                (num_agents, num_slots, self.token_size, 4, 2), device=pos_a.device
             )
             agent_token_traj[veh_mask] = trajectory_token_veh
             agent_token_traj[ped_mask] = trajectory_token_ped
@@ -268,8 +268,8 @@ class SmartAgentDecoder(nn.Module):
         # Tokens already carry the newest history frame, so no extent index is needed.
         agent_shape = agent.agent_shape.to(pos_a.device)
         categorical_embs = [
-            self.type_a_emb(agent_type).repeat_interleave(repeats=num_step, dim=0),
-            self.shape_emb(agent_shape).repeat_interleave(repeats=num_step, dim=0),
+            self.type_a_emb(agent_type).repeat_interleave(repeats=num_slots, dim=0),
+            self.shape_emb(agent_shape).repeat_interleave(repeats=num_slots, dim=0),
         ]
 
         feature_a = torch.stack(
@@ -285,7 +285,7 @@ class SmartAgentDecoder(nn.Module):
             continuous_inputs=feature_a.view(-1, feature_a.size(-1)),
             categorical_embs=categorical_embs,
         )
-        x_a = x_a.view(-1, num_step, self.hidden_dim)
+        x_a = x_a.view(-1, num_slots, self.hidden_dim)
 
         feat_a = torch.cat((agent_token_emb, x_a), dim=-1)
         feat_a = self.fusion_emb(feat_a)
@@ -505,8 +505,7 @@ class SmartAgentDecoder(nn.Module):
         agent_token_index = self._pad_slots(agent.token_idx.to(device).long(), total_slots, 1)
         agent_valid_mask = self._pad_slots(agent.agent_valid_mask.to(device), total_slots, 1)
 
-        num_agent = pos_a.shape[0]
-        num_step = total_slots
+        num_agents = pos_a.shape[0]
         pos_a[:, self.history_slots :] = 0
         head_a[:, self.history_slots :] = 0
 
@@ -524,23 +523,23 @@ class SmartAgentDecoder(nn.Module):
 
         veh_mask, ped_mask, cyc_mask = self._agent_types(agent, device)
 
-        pred_traj = torch.zeros(num_agent, output_steps, 2, device=device)
-        pred_head = torch.zeros(num_agent, output_steps, device=device)
-        pred_prob = torch.zeros(num_agent, decode_slots, device=device)
+        pred_traj = torch.zeros(num_agents, output_steps, 2, device=device)
+        pred_head = torch.zeros(num_agents, output_steps, device=device)
+        pred_prob = torch.zeros(num_agents, decode_slots, device=device)
         next_token_idx_list = []
         feat_a_t_dict: Dict[int, torch.Tensor] = {}
-        batch_s = torch.arange(num_step * sample_count, device=device).repeat_interleave(
+        batch_s = torch.arange(total_slots * sample_count, device=device).repeat_interleave(
             source_agents
         )
-        batch_pl = torch.arange(num_step * sample_count, device=device).repeat_interleave(
+        batch_pl = torch.arange(total_slots * sample_count, device=device).repeat_interleave(
             tokens.pt_position.shape[0]
         )
         sample_map_enc = map_enc["x_pt"]
         if sample_count > 1:
             sample_map_enc = sample_map_enc.repeat((sample_count, 1))
         map_x_pt = (
-            sample_map_enc.repeat_interleave(repeats=num_step, dim=0)
-            .reshape(-1, num_step, self.hidden_dim)
+            sample_map_enc.repeat_interleave(repeats=total_slots, dim=0)
+            .reshape(-1, total_slots, self.hidden_dim)
             .transpose(0, 1)
             .reshape(-1, self.hidden_dim)
         )
@@ -563,7 +562,7 @@ class SmartAgentDecoder(nn.Module):
                 inference_mask,
                 batch_s,
                 batch_pl,
-                num_step,
+                total_slots,
                 sample_count,
             )
             mask_s = inference_mask.transpose(0, 1).reshape(-1)
@@ -577,13 +576,13 @@ class SmartAgentDecoder(nn.Module):
                 feat_a = feat_a.reshape(-1, self.hidden_dim)
                 feat_a = self.t_attn_layers[i](feat_a, r_t, edge_index_t)
                 feat_a = (
-                    feat_a.reshape(-1, num_step, self.hidden_dim)
+                    feat_a.reshape(-1, total_slots, self.hidden_dim)
                     .transpose(0, 1)
                     .reshape(-1, self.hidden_dim)
                 )
                 feat_a = self.pt2a_attn_layers[i]((map_x_pt, feat_a), r_pl2a, edge_index_pl2a)
                 feat_a = self.a2a_attn_layers[i](feat_a, r_a2a, edge_index_a2a)
-                feat_a = feat_a.reshape(num_step, -1, self.hidden_dim).transpose(0, 1)
+                feat_a = feat_a.reshape(total_slots, -1, self.hidden_dim).transpose(0, 1)
 
                 if i + 1 not in feat_a_t_dict:
                     feat_a_t_dict[i + 1] = feat_a
@@ -602,7 +601,7 @@ class SmartAgentDecoder(nn.Module):
 
             theta = head_a[:, self.history_slots - 1 + t]
             cos, sin = theta.cos(), theta.sin()
-            rot_mat = torch.zeros((num_agent, 2, 2), device=device)
+            rot_mat = torch.zeros((num_agents, 2, 2), device=device)
             rot_mat[:, 0, 0] = cos
             rot_mat[:, 0, 1] = sin
             rot_mat[:, 1, 0] = -sin
@@ -612,7 +611,7 @@ class SmartAgentDecoder(nn.Module):
                 rot_mat[:, None, None, ...]
                 .repeat(1, self.beam_size, self.shift + 1, 1, 1)
                 .view(-1, 2, 2),
-            ).view(num_agent, self.beam_size, self.shift + 1, 4, 2)
+            ).view(num_agents, self.beam_size, self.shift + 1, 4, 2)
             agent_pred_rel = (
                 agent_diff_rel + pos_a[:, self.history_slots - 1 + t, :][:, None, None, None, ...]
             )
@@ -660,7 +659,8 @@ class SmartAgentDecoder(nn.Module):
                 next_token_idx[cyc_mask]
             ]
             motion_vector_a = torch.cat(
-                [pos_a.new_zeros(num_agent, 1, self.input_dim), pos_a[:, 1:] - pos_a[:, :-1]], dim=1
+                [pos_a.new_zeros(num_agents, 1, self.input_dim), pos_a[:, 1:] - pos_a[:, :-1]],
+                dim=1,
             )
             head_vector_a = torch.stack([head_a.cos(), head_a.sin()], dim=-1)
 
@@ -677,7 +677,7 @@ class SmartAgentDecoder(nn.Module):
             x_a = self.x_a_emb(
                 continuous_inputs=x_a.view(-1, x_a.size(-1)), categorical_embs=categorical_embs
             )
-            x_a = x_a.view(-1, num_step, self.hidden_dim)
+            x_a = x_a.view(-1, total_slots, self.hidden_dim)
             feat_a = torch.cat((agent_token_emb, x_a), dim=-1)
             feat_a = self.fusion_emb(feat_a)
 

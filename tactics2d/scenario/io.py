@@ -310,12 +310,12 @@ def load(path):
     if not isinstance(record, dict) or record.get("schema") != "tactics2d.scenario/1":
         raise ValueError("Unsupported scenario schema")
     fields = _decode(record["data"])
-    actors = {}
+    participants = {}
     for item in fields["participants"]:
         actor = _restore(item, fields["fps"])
-        if actor.id_ in actors:
+        if actor.id_ in participants:
             raise ValueError(f"Duplicate participant {actor.id_!r}")
-        actors[actor.id_] = actor
-    fields["participants"] = actors
+        participants[actor.id_] = actor
+    fields["participants"] = participants
     fields["map_"] = _restore_map(fields["map_"], record.get("map_boundary"))
     return fields

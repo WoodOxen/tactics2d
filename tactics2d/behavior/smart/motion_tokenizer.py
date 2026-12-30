@@ -178,16 +178,16 @@ class MotionTokenizer:
             A ``(N, T, 4, 2)`` tensor of world-frame contours.
         """
 
-        num_agent = theta.shape[0]
-        token_num = src.shape[0]
+        num_agents = theta.shape[0]
+        num_tokens = src.shape[0]
         cos, sin = theta.cos(), theta.sin()
-        rot = theta.new_zeros(num_agent, 2, 2)
+        rot = theta.new_zeros(num_agents, 2, 2)
         rot[:, 0, 0] = cos
         rot[:, 0, 1] = sin
         rot[:, 1, 0] = -sin
         rot[:, 1, 1] = cos
-        flat = src.reshape(1, token_num * 4, 2).expand(num_agent, token_num * 4, 2)
-        world = torch.bmm(flat, rot).reshape(num_agent, token_num, 4, 2)
+        flat = src.reshape(1, num_tokens * 4, 2).expand(num_agents, num_tokens * 4, 2)
+        world = torch.bmm(flat, rot).reshape(num_agents, num_tokens, 4, 2)
         return world + origin[:, None, None, :]
 
     @staticmethod
@@ -235,7 +235,7 @@ class MotionTokenizer:
 
         length, width = _FOOTPRINT[key]
         src = self._token[key]
-        num_agent = pos.shape[0]
+        num_agents = pos.shape[0]
 
         prev_heading = heading[:, 0]
         prev_pos = pos[:, 0]
@@ -246,7 +246,7 @@ class MotionTokenizer:
             world = self._world_tokens(src, prev_heading, prev_pos)
             contour = _oriented_contour(pos[:, i, 0], pos[:, i, 1], heading[:, i], length, width)
             index = self._nearest_token(contour, world)
-            selected = world[torch.arange(num_agent), index]
+            selected = world[torch.arange(num_agents), index]
 
             axis = selected[:, 0] - selected[:, 3]
             # ``arctan2`` runs on the full tensor; masking first changes the rounding.
@@ -332,7 +332,7 @@ class MotionTokenizer:
             )
 
         step = self.current_step
-        num_agent = pos.shape[0]
+        num_agents = pos.shape[0]
 
         # A history frame counts only with its predecessor; frame 0 never counts
         # alone. Must run before the imputation patches below.
@@ -357,10 +357,10 @@ class MotionTokenizer:
 
         slot_valid = valid.unfold(1, self.shift + 1, self.shift)
         token_valid = slot_valid[:, :, 0] & slot_valid[:, :, -1]
-        num_slot = token_valid.shape[1]
+        num_slots = token_valid.shape[1]
 
-        token_index = torch.zeros((num_agent, num_slot), dtype=torch.int64)
-        token_contour = torch.zeros((num_agent, num_slot, 4, 2), dtype=torch.float32)
+        token_index = torch.zeros((num_agents, num_slots), dtype=torch.int64)
+        token_contour = torch.zeros((num_agents, num_slots, 4, 2), dtype=torch.float32)
         for type_index, key in _CATEGORY_BY_TYPE.items():
             mask = types == type_index
             if not bool(mask.any()):
@@ -381,14 +381,14 @@ class MotionTokenizer:
 
         token_velocity = torch.cat(
             [
-                token_pos.new_zeros((num_agent, 1, 2)),
+                token_pos.new_zeros((num_agents, 1, 2)),
                 (token_pos[:, 1:] - token_pos[:, :-1]) / (self.dt * self.shift),
             ],
             dim=1,
         )
         velocity_valid = torch.cat(
             [
-                torch.zeros((num_agent, 1), dtype=torch.bool),
+                torch.zeros((num_agents, 1), dtype=torch.bool),
                 (token_valid & token_valid.roll(1, dims=1))[:, 1:],
             ],
             dim=1,
@@ -398,16 +398,16 @@ class MotionTokenizer:
         token_velocity[observed, 1] = vel[observed, step, :]
 
         if shape is None:
-            agent_shape = torch.zeros((num_agent, 3), dtype=torch.float32)
+            agent_shape = torch.zeros((num_agents, 3), dtype=torch.float32)
         else:
             agent_shape = torch.as_tensor(np.asarray(shape), dtype=torch.float32)
-            if agent_shape.shape != (num_agent, 3):
+            if agent_shape.shape != (num_agents, 3):
                 raise ValueError(
                     "shape must have shape (A, 3), got {}".format(tuple(agent_shape.shape))
                 )
 
         return SmartAgentTokens(
-            agent_ids=list(agent_ids) if agent_ids is not None else list(range(num_agent)),
+            agent_ids=list(agent_ids) if agent_ids is not None else list(range(num_agents)),
             token_idx=token_index,
             token_pos=token_pos,
             token_heading=token_heading,

@@ -338,10 +338,10 @@ def _trajectories(samples, poses, annotations, time_range):
             _add(row["instance_token"], row, sample["timestamp_us"])
     if not tracks:
         return TrajectoryParseResult({})
-    actors = {k: _participant(k, track, categories[k]) for k, track in tracks.items()}
+    participants = {k: _participant(k, track, categories[k]) for k, track in tracks.items()}
     first = min(t.first_frame for t in tracks.values())
     last = max(t.last_frame for t in tracks.values())
-    return TrajectoryParseResult(actors, (first, last))
+    return TrajectoryParseResult(participants, (first, last))
 
 
 class NuScenesParser:
@@ -387,7 +387,7 @@ class NuScenesParser:
         Returns:
             Participants keyed by full instance token and `ego` for LIDAR_TOP
                 poses. Frames are rounded down to milliseconds. `state.timestamp_us`
-                retains the source time. Positions and box dimensions use metres,
+                retains the source time. Positions and box dimensions use meters,
                 headings use radians. Actor dimensions use the median selected box.
                 Velocities and ego dimensions are unmeasured and left unset.
 

@@ -239,14 +239,14 @@ class SmartBatchBuilder:
         agent_ids = self.select_agent_ids(participants, anchor, center_id)
         frames = self.history_frames(anchor, grid)
 
-        num_agent = len(agent_ids)
+        num_agents = len(agent_ids)
         history = self.config.history_steps
-        positions = np.zeros((num_agent, history, 2), dtype=np.float64)
-        headings = np.zeros((num_agent, history), dtype=np.float64)
-        valid = np.zeros((num_agent, history), dtype=bool)
-        velocity = np.zeros((num_agent, history, 2), dtype=np.float64)
-        shape = np.zeros((num_agent, 3), dtype=np.float64)
-        agent_type = np.zeros((num_agent,), dtype=np.int64)
+        positions = np.zeros((num_agents, history, 2), dtype=np.float64)
+        headings = np.zeros((num_agents, history), dtype=np.float64)
+        valid = np.zeros((num_agents, history), dtype=bool)
+        velocity = np.zeros((num_agents, history, 2), dtype=np.float64)
+        shape = np.zeros((num_agents, 3), dtype=np.float64)
+        agent_type = np.zeros((num_agents,), dtype=np.int64)
 
         for row, agent_id in enumerate(agent_ids):
             participant = participants[agent_id]

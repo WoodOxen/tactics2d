@@ -19,7 +19,7 @@ class ScenarioReplay(ScenarioManager):
     """Replay a sample in absolute milliseconds with optional ego state replacement.
 
     The recorded map is shared read-only. Each reset builds independent participant
-    histories. Observations contain only actors with a state at the current grid point.
+    histories. Observations include only participants with a state at the current grid point.
     """
 
     def __init__(self, scenario: Scenario):

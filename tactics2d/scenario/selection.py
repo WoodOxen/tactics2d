@@ -29,19 +29,19 @@ class Region:
 
     @staticmethod
     def polygon(vertices):
-        """Return a valid polygon from XY vertices in metres."""
+        """Return a valid polygon from XY vertices in meters."""
         return check_region(Polygon(vertices))
 
     @staticmethod
     def bbox(min_x, max_x, min_y, max_y):
-        """Return a rectangle using Map.query_bbox ordering, in metres."""
+        """Return a rectangle using Map.query_bbox ordering, in meters."""
         if min_x >= max_x or min_y >= max_y:
             raise ValueError("Invalid bounds")
         return check_region(box(min_x, min_y, max_x, max_y))
 
     @staticmethod
     def circle(center, radius_m):
-        """Buffer a centre point by a positive radius in metres."""
+        """Buffer a center point by a positive radius in meters."""
         return check_region(Point(center).buffer(radius_m))
 
     @staticmethod
@@ -60,7 +60,7 @@ class Region:
 
 @dataclass(frozen=True)
 class ParticipantFilter:
-    """Select actors by centre positions in metres, retaining all their in-window states.
+    """Select participants by center position in meters, retaining all their in-window states.
 
     Use any_frame, all_frames or at_frame (absolute reference_time_ms). Limit by
     distance to the core, then stable typed ID. Mandatory IDs count toward max_count.
@@ -108,7 +108,7 @@ class ParticipantFilter:
 
         Args:
             actors (dict): Participants keyed by ID, sampled at the same rate.
-            region (Polygon | MultiPolygon | None): Region in metres. None skips spatial filtering.
+            region (Polygon | MultiPolygon | None): Region in meters. None skips spatial filtering.
             required (set): IDs to retain regardless of the filters. Use set() for none.
             fps (float): Positive sampling rate of the window in Hz.
 

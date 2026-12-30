@@ -128,7 +128,7 @@ class ScenarioBuilder:
         for ids in groups.values():
             required.update(ids)
 
-        # Callbacks and custom selectors must see every actor in an isolated window.
+        # Callbacks and custom selectors must see every participant in an isolated window.
         policy = participant_filter or ParticipantFilter()
         candidates = self.participants.items()
         defer_copy = False
@@ -152,28 +152,28 @@ class ScenarioBuilder:
                 or policy.min_duration_s > 0
                 or policy.selection_mode == "at_frame"
             )
-        actors = {}
+        participants = {}
         provenance = {}
         for pid, p in candidates:
             local, interpolated = resample(
                 p, frames, source_stop, fps, max_gap_ms, defer_copy=defer_copy
             )
             if local is not None:
-                actors[pid] = local
+                participants[pid] = local
                 if interpolated:
                     provenance[pid] = interpolated
         if target_selector is not None:
             if targets:
                 raise ValueError("Choose target_ids or target_selector")
-            targets = checked_ids(target_selector(actors), actors)
+            targets = checked_ids(target_selector(participants), participants)
             required.update(targets)
-        if missing := required.difference(actors):
+        if missing := required.difference(participants):
             raise ValueError(f"Required participants missing in window: {missing}")
         if callable(region):
-            region = region(actors)
+            region = region(participants)
         if region is not None:
             check_region(region)
-        selected = policy.select(actors, region, required, fps)
+        selected = policy.select(participants, region, required, fps)
         if not selected:
             raise ValueError(f"No participants in window [{start}, {stop})")
         if defer_copy:

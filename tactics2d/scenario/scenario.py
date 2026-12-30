@@ -63,7 +63,7 @@ class Scenario:
     time_range is [start_ms, stop_ms) in absolute milliseconds. The last grid
     timestamp is frames[-1].
     IDs retain their integer or string types. fps is the output grid rate in Hz.
-    Actors may be absent on some frames. Positions are map metres and headings radians.
+    Participants may be absent on some frames. Positions are in map coordinates (meters) and headings in radians.
     For a map-only sample, pass an empty participant dictionary and a map with
     at least one registered element. The same frame grid and map checks apply.
     """
@@ -182,7 +182,7 @@ class Scenario:
         return scene
 
     def visualize(self, ax=None, *, labels=False):
-        """Draw trajectories in metres, optionally labeling IDs and groups. Return the axes."""
+        """Draw trajectories in meters, optionally labeling IDs and groups. Return the axes."""
         from matplotlib import pyplot as plt
         from shapely.geometry.polygon import orient
         from shapely.plotting import patch_from_polygon

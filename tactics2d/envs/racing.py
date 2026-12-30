@@ -105,7 +105,7 @@ class RacingEnv(_EgoEnv):
         self._display = create_display_backend(self.render_mode)
 
     def _get_rewards(self, scenario_status: ScenarioStatus, traffic_status: TrafficStatus):
-        num_tile = self.scenario_manager.num_tile
+        num_tiles = self.scenario_manager.num_tile
         cnt_step = self.scenario_manager.cnt_step
 
         if (
@@ -118,7 +118,7 @@ class RacingEnv(_EgoEnv):
         ):
             reward = -5
         elif scenario_status is ScenarioStatus.COMPLETED:
-            reward = (num_tile - 0.1 * cnt_step) / num_tile * 100
+            reward = (num_tiles - 0.1 * cnt_step) / num_tiles * 100
         else:
             time_penalty = -0.1 * cnt_step
             tile_reward = 0.1 * self.scenario_manager.num_visited_tile

@@ -181,7 +181,7 @@ such as Matplotlib. See [Recording output](#recording-output).
 
 - Live view restores the latest snapshot on refresh. Use a recording for replay.
 - If only vehicles appear, check that the source map contains geometry. Lane IDs alone cannot supply road outlines.
-- With `--follow-id`, the camera uses the first pose before the track starts, then holds the last observed pose during gaps and after the track ends. Actors only appear at observed times.
+- With `--follow-id`, the camera uses the first pose before the track starts, then holds the last observed pose during gaps and after the track ends. Participants appear only at observed times.
 
 ### Frame rates up to 100 Hz
 
