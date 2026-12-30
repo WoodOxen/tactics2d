@@ -10,6 +10,7 @@
 - Use saved scenarios for prediction, closed-loop rollout, replay or ego tracking in `ScenarioEnv`. Stream or record synchronized browser views with `FrontendRenderer.iter_scenario_frames()`.
 - LevelX trajectories retain source labels and measured dimensions. `LevelXParser.parse_recording()` reads recording metadata and map calibration. highD positions, headings, velocities and accelerations use the map axes. Measured states retain `source_vy` and `source_ay`.
 - Read CitySim on the original 30 Hz clock or a renumbered 10 Hz clock. Preview calibrated GPS tracks on OpenDRIVE maps and load quality-screened windows with `CitySimCatalog`. Optional tools reproduce versioned map repairs and check passenger connections with SUMO.
+- Load SWIFTraj vehicle tracks with optional causal filtering and build local reference maps.
 - Read nuScenes with `NuScenesParser` and `NuScenesMapParser`. Offline scenario export preserves microsecond observations, instance IDs and gaps.
 - Import directed lane links, turns and access rules from SUMO and OpenDRIVE. Supply travel-oriented centerlines with `Lane(centerline=...)` or `lane.set_centerline()` and infer missing Lanelet2 links with `Map.build_lane_topology()`. Repair recoverable boundaries on an export copy with `repair_lanelet_map()`.
 - Restrict routes by lane access with `Router(participant=...)` or enable `respect_lane_access=True` in InterSim and LimSim. `Router.plan_many()` reuses one graph and returns routes in request order.

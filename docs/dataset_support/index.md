@@ -18,6 +18,7 @@ Follow a dataset link to request the files from the provider. The [visualization
 | NGSIM | [NGSIMParser](../api/dataset_parser.md#tactics2d.dataset_parser.NGSIMParser) | — | — |
 | <span id="nuplan"></span>[nuPlan](https://www.nuscenes.org/nuplan#download) | [NuPlanParser](../api/dataset_parser.md#tactics2d.dataset_parser.NuPlanParser) | [nuPlan](nuplan.ipynb) | — |
 | <span id="nuscenes"></span>[nuScenes](https://www.nuscenes.org/nuscenes) | [NuScenesParser](../api/dataset_parser.md#tactics2d.dataset_parser.NuScenesParser) | — | — |
+| [SWIFTraj](https://doi.org/10.5281/zenodo.18804177) | [SWIFTrajParser](../api/dataset_parser.md#tactics2d.dataset_parser.SWIFTrajParser) | — | — |
 | <span id="waymo-open-dataset-v12-womd"></span>[Waymo Open Motion Dataset](https://waymo.com/open/download/) | [WOMDParser](../api/dataset_parser.md#tactics2d.dataset_parser.WOMDParser) | [WOMD](womd.ipynb) | [WOMD](../assets/replay_dataset/womd_sample.gif) |
 <!-- --8<-- [end:catalog] -->
 
@@ -25,4 +26,5 @@ Follow a dataset link to request the files from the provider. The [visualization
 
 - **nuPlan** uses SQLite logs and GeoPackage maps.
 - **nuScenes** uses JSON metadata and v1.3 vector maps in `maps/expansion`. Camera images and point clouds are optional.
+- **SWIFTraj** uses a CSV or Parquet file with matching JSON metadata, or a single-recording ZIP. Assemble split volumes first. See [SWIFTrajParser](../api/dataset_parser.md#tactics2d.dataset_parser.SWIFTrajParser) for the reference map command.
 - **WOMD** uses scenario protos. Keep the official TFRecord shard names. The [routing tutorial](../tutorial/routing.ipynb) uses the lane graph from a scenario.
