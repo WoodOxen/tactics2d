@@ -27,7 +27,8 @@ class Trajectory:
         last_state (State): The last state of the trajectory. If the trajectory is empty, it will be None. This attribute is **read-only**.
         first_frame (int): The first frame of the trajectory. The unit is millisecond (ms). If the trajectory is empty, it will be None. This attribute is **read-only**.
         last_frame (int): The last frame of the trajectory. The unit is millisecond (ms). If the trajectory is empty, it will be None. This attribute is **read-only**.
-        average_speed (float): The average speed of the trajectory. The unit is m/s. This attribute is **read-only**.
+        average_speed (float): Mean of the available speed observations in m/s.
+            Returns NaN if no speed was observed.
     """
 
     def __init__(self, id_: Any, fps: float = None, stable_freq: bool = True):
@@ -83,7 +84,8 @@ class Trajectory:
 
     @property
     def average_speed(self):
-        return np.mean([state.speed for state in self._history_states.values()])
+        speeds = [s.speed for s in self._history_states.values() if s.speed is not None]
+        return np.mean(speeds) if speeds else np.nan
 
     def has_state(self, frame: int) -> bool:
         """This function checks if the trajectory has a state at the requested frame.
@@ -252,17 +254,19 @@ class Trajectory:
 
         Args:
             state (State, optional): The state to be set as the current state. If it is None, the history initial state will be set as the current state.
-            keep_history (bool, optional): The flag indicating whether the history states will be kept.
+            keep_history (bool, optional): Keep history when returning to the initial state.
+                An empty trajectory stays empty. An explicit state starts a new trajectory.
+
+        Raises:
+            ValueError: If a supplied initial state is not a State.
         """
         if state is None:
-            initial_state = self.initial_state
-            if not keep_history:
-                self._history_states.clear()
-                self._frames.clear()
-                self.add_state(initial_state)
-            else:
-                self._current_state = initial_state
-        else:
-            self._history_states.clear()
-            self._frames.clear()
-            self.add_state(state)
+            state = self.initial_state
+            if keep_history or state is None:
+                self._current_state = state
+                return
+        if not isinstance(state, State):
+            raise ValueError("The input state is not a valid State object.")
+        self._history_states.clear()
+        self._frames.clear()
+        self.add_state(state)

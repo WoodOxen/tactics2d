@@ -38,14 +38,14 @@ class GuessType:
     def guess_by_trajectory(self, trajectory: Trajectory) -> str:
         """Guess the type of the participant by the trajectory with SVM model.
 
-        This method is recommend for distinguishing the pedestrians from the cyclists.
+        The classifier uses four speed statistics and the standard deviation
+        of heading changes between consecutive observations.
 
         Args:
-            trajectory (Trajectory): _description_
-            hint_type (str): _description_
+            trajectory (Trajectory): A nonempty track with speeds in m/s and headings in radians.
 
         Returns:
-            _type_: _description_
+            str: Predicted participant type.
         """
         history_speed = np.array([state.speed for state in trajectory.history_states.values()])
         history_heading = np.array([state.heading for state in trajectory.history_states.values()])
@@ -53,8 +53,9 @@ class GuessType:
         speed_min = np.min(history_speed)
         speed_mean = np.mean(history_speed)
         speed_std = np.std(history_speed)
+        # A heading crossing from 179° to -179° turns by 2°.
         heading_changing_std = (
-            np.std(history_heading[1:] - history_heading[:-1]) if len(history_heading) > 1 else 0
+            np.std(np.diff(np.unwrap(history_heading))) if len(history_heading) > 1 else 0
         )
 
         X = np.array([[speed_min, speed_max, speed_mean, speed_std, heading_changing_std]])

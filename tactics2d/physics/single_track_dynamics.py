@@ -59,7 +59,9 @@ class SingleTrackDynamics(SingleTrackModelBase[SingleTrackStep]):
             - When the accel_range is negative or the min acceleration is not less than the max acceleration, the accel_range is set to None.
 
         interval (int, optional): The time interval between the current state and the new state. The unit is millisecond. Defaults to None.
-        delta_t (int, optional): The time step for the simulation. The unit is millisecond. Defaults to `_DELTA_T`(5 ms). The expected value is between `_MIN_DELTA_T`(1 ms) and `interval`. The model integrates with a 4th-order Runge-Kutta scheme, so discretization error stays negligible up to ~20 ms; the default 5 ms is retained for backward compatibility.
+        delta_t (int, optional): Integration step in milliseconds, between 1 ms and
+            `interval`. Defaults to 5 ms. At low speed the model subdivides this
+            step to resolve the fast response of the tires.
     """
 
     def __init__(
@@ -110,7 +112,7 @@ class SingleTrackDynamics(SingleTrackModelBase[SingleTrackStep]):
 
         self._configure_single_track(steer_range, speed_range, accel_range, interval, delta_t)
 
-    def _step(self, state: State, control: VehicleControl, interval: int) -> State:
+    def _integrate(self, state: State, control: VehicleControl, interval: int):
         delta, accel = control
         dts = self._integration_steps(interval)
 
@@ -166,15 +168,20 @@ class SingleTrackDynamics(SingleTrackModelBase[SingleTrackStep]):
             f_v = accel
 
             if abs(v) >= 0.1:
+                # The lateral force opposes the sideways velocity at the tire.
+                # In reverse, the slip angle still contains d_phi / v, but the
+                # force changes sign so that yaw damping depends on 1 / |v|.
+                direction = 1 if v > 0 else -1
                 dd_phi = (
-                    mu_lat
+                    direction
+                    * mu_lat
                     * self.mass
                     / self.I_z
                     * (steering_moment + moment_balance * beta - yaw_damping * d_phi / v)
                 )
                 d_beta = (
                     mu_lat
-                    / v
+                    / abs(v)
                     * (steering_force - cornering_stiffness * beta + moment_balance * d_phi / v)
                     - d_phi
                 )
@@ -219,22 +226,40 @@ class SingleTrackDynamics(SingleTrackModelBase[SingleTrackStep]):
             beta += h / 6.0 * (k1[5] + 2 * k2[5] + 2 * k3[5] + k4[5])
             return x, y, phi, v, d_phi, beta
 
+        # Just above 0.1 m/s the tire equations contain damping terms in 1/v.
+        # A fixed 5 ms step can amplify yaw and slip instead of damping them.
+        # Keep h * damping / |v| at most 2 for RK4, allowing for braking within dt.
+        damping = mu_lat * max(cornering_stiffness, self.mass * yaw_damping / self.I_z)
         for dt in dts:
-            x, y, phi, v, d_phi, beta = _rk4_step(x, y, phi, v, d_phi, beta, dt)
+            slowest = max(0.1, abs(v) - abs(accel) * dt)
+            count = max(1, math.ceil(dt * damping / (2 * slowest)))
+            for _ in range(count):
+                x, y, phi, v, d_phi, beta = _rk4_step(x, y, phi, v, d_phi, beta, dt / count)
             v = self._limit_speed(v)
 
-        state = State(
-            frame=state.frame + interval,
-            x=x,
-            y=y,
-            heading=phi % (2 * math.pi),
-            speed=v,
-            accel=accel,
-            yaw_rate=d_phi,
-            slip_angle=beta,
-        )
+        return x, y, phi, v, d_phi, beta
 
-        return state
+    def _heading_change_bounds(self, last_state, state, dt):
+        low, high = super()._heading_change_bounds(last_state, state, dt)
+        if dt == 0 or high - low >= 2 * math.pi:
+            return low, high
+
+        # Tire forces can turn the car faster than v*tan(delta)/L. At a given
+        # longitudinal acceleration the tire equations are linear in steering,
+        # yaw rate and slip angle. Integrate both steering limits, keeping phi
+        # unwrapped until we have measured the change in heading.
+        accelerations = [(state.speed - last_state.speed) / dt]
+        if self.speed_range is not None and state.speed == self.speed_range[0]:
+            accelerations.append(self.accel_range[0])
+        if self.speed_range is not None and state.speed == self.speed_range[1]:
+            accelerations.append(self.accel_range[1])
+        for accel in accelerations:
+            for delta in self.steer_range:
+                control = VehicleControl(delta, accel)
+                _, _, phi, _, _, _ = self._integrate(last_state, control, round(dt * 1000))
+                change = phi - last_state.heading
+                low, high = min(low, change), max(high, change)
+        return low, high
 
     def step(
         self, state: State, control: VehicleControl, *, interval: int | None = None
@@ -245,4 +270,15 @@ class SingleTrackDynamics(SingleTrackModelBase[SingleTrackStep]):
         Return the next state and the applied controls after clipping.
         """
         control, interval = self._step_inputs(control, interval)
-        return SingleTrackStep(self._step(state, control, interval), control)
+        x, y, phi, v, d_phi, beta = self._integrate(state, control, interval)
+        next_state = State(
+            frame=state.frame + interval,
+            x=x,
+            y=y,
+            heading=phi % (2 * math.pi),
+            speed=v,
+            accel=control.acceleration,
+            yaw_rate=d_phi,
+            slip_angle=beta,
+        )
+        return SingleTrackStep(next_state, control)

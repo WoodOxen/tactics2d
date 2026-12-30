@@ -12,7 +12,27 @@ actual timestamp difference in milliseconds. This covers missing frames and unev
 Use `PhysicsModelBase` for the general motion and trajectory checks. `PointMass` derives
 directly from it. `SingleTrackModelBase` shares steering, speed and acceleration limits,
 integration timing and reachability checks across the kinematic, dynamic and drift models.
-The kinematic model also limits heading changes when tire grip is specified.
+Both point-mass integrators limit the magnitude of the acceleration vector while
+preserving its direction. A zero command means coasting. Single-track models check
+the speed limit even when other bounds are absent.
+The kinematic check uses the same center-of-vehicle curvature as the integrator.
+In reverse, the same steering angle produces the opposite change of heading.
+With tire slip, the checks are approximate. The dynamic model estimates the heading
+change at both steering limits using the previous yaw rate and slip angle. In reverse
+the lateral tire forces still oppose sideways motion.
+In the drift model the acceleration command sets wheel torque, so the bounds
+on speed and heading changes also depend on tire forces.
+
+## Inspect a drive
+
+Run the [diagnostic example](../tutorial/physics_diagnostics.py) from the Tactics2D
+repository root. The plot marks rejected transitions and compares requested and
+applied controls. At 20 s the car requests 0.600 rad of steering and the front wheels
+show the template limit of 0.524 rad. The wheel positions across each axle are schematic.
+
+```bash
+python -m docs.tutorial.physics_diagnostics --frame-ms 20000 --out physics.png
+```
 
 ## Step inputs and results
 
