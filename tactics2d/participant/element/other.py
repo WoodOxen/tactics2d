@@ -83,7 +83,11 @@ class Other(ParticipantBase):
                 - If the geometry shape of the traffic participant is unavailable, the trace will be a LineString that describe the center line of the traffic participant during the requested frame range.
         """
         trace = LineString(self.trajectory.get_trace(frame_range))
-        size = self.width if self.width is not None else self.length
-        if size is None:
-            return trace
-        return LinearRing(trace.buffer(size / 2, cap_style="square").exterior.coords)
+        if self.width is not None:
+            trace = trace.buffer(self.width / 2, cap_style="square")
+            trace = LinearRing(trace.exterior.coords)
+        elif self.length is not None:
+            trace = trace.buffer(self.length / 2, cap_style="square")
+            trace = LinearRing(trace.exterior.coords)
+
+        return trace

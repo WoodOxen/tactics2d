@@ -257,6 +257,9 @@ class Vehicle(ParticipantBase):
             type_name (str): The type of the vehicle.
             overwrite (bool, optional): Whether to overwrite the existing properties. Defaults to True.
             template (dict, optional): The template of the vehicle. Defaults to VEHICLE_TEMPLATE.
+
+        Raises:
+            ValueError: If the new drivetrain requires a custom model for verification.
         """
         if template is None:
             template = VEHICLE_TEMPLATE
@@ -302,12 +305,27 @@ class Vehicle(ParticipantBase):
         self._pose_cache = None
 
     def add_state(self, state: State):
-        """Record a state and invalidate the cached pose after acceptance."""
+        """Record the first state and verify subsequent transitions when enabled.
+
+        Args:
+            state (State): The state to add.
+
+        Raises:
+            RuntimeError: The physics model rejects the transition. History stays unchanged.
+        """
         super().add_state(state)
         self._pose_cache = None
 
     def bind_trajectory(self, trajectory: Trajectory):
-        """Bind a verified track and invalidate the cached pose."""
+        """This function binds a trajectory to the vehicle.
+
+        Args:
+            trajectory (Trajectory): The trajectory to bind.
+
+        Raises:
+            TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
+            RuntimeError: If the physics model rejects the trajectory. The current trajectory and cached pose stay unchanged.
+        """
         super().bind_trajectory(trajectory)
         self._pose_cache = None
 

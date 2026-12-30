@@ -16,21 +16,13 @@ if TYPE_CHECKING:
     )
     from .server import run_server
 
-__getattr__, __dir__ = lazy_exports(
-    globals(),
-    {
-        "FrontendRenderer": ".renderer",
-        "FrontendServer": ".renderer",
-        "run_server": ".server",
-        "start_server_process": ".renderer",
-        "stop_server_process": ".renderer",
-    },
-)
+_LAZY = {
+    "FrontendRenderer": ".renderer",
+    "FrontendServer": ".renderer",
+    "run_server": ".server",
+    "start_server_process": ".renderer",
+    "stop_server_process": ".renderer",
+}
 
-__all__ = [
-    "FrontendRenderer",
-    "FrontendServer",
-    "run_server",
-    "start_server_process",
-    "stop_server_process",
-]
+__getattr__, __dir__ = lazy_exports(globals(), _LAZY)
+__all__ = [*_LAZY]

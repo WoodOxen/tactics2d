@@ -40,7 +40,19 @@ class InteractionParser:
         return paths
 
     def get_time_range(self, file: int | str, folder: str | Path) -> tuple[int, int]:
-        """Get inclusive bounds in milliseconds across the available track files."""
+        """Get the time range across the available vehicle and pedestrian tracks.
+
+        Args:
+            file: Recording number or filename. For recording 7, the parser looks for
+                `vehicle_tracks_007.csv` and `pedestrian_tracks_007.csv`.
+            folder: The path to the folder containing the trajectory data.
+
+        Returns:
+            Inclusive bounds in milliseconds or `(inf, -inf)` for no observations.
+
+        Raises:
+            FileNotFoundError: Neither track file exists for the recording.
+        """
         frames = [
             pl.read_csv(path, columns=["timestamp_ms"])["timestamp_ms"].cast(pl.Int64)
             for _, path in self._files(file, folder)
@@ -101,11 +113,24 @@ class InteractionParser:
     def parse_trajectory(
         self, file: int | str, folder: str | Path, time_range: tuple[int, int] | None = None
     ) -> TrajectoryParseResult:
-        """Read a 10 Hz recording by number or filename, with inclusive millisecond bounds.
+        """Parse the trajectory data of the INTERACTION dataset, collected at 10 Hz.
 
         Read whichever vehicle and pedestrian files exist. The type guesser
         distinguishes cyclists from pedestrians. Their IDs follow first appearance
-        after the last selected vehicle ID. Original IDs are stored in source_id.
+        in the selected rows, starting after the largest selected vehicle ID.
+        The original track ID is kept as `source_id`.
+
+        Args:
+            file: Recording number or filename, as in `get_time_range`.
+            folder: The path to the folder containing the trajectory data.
+            time_range: Inclusive bounds in milliseconds. If omitted, parse the whole recording.
+
+        Returns:
+            Participants by ID and inclusive millisecond bounds, or `(inf, -inf)`
+            for the bounds when no observations match.
+
+        Raises:
+            FileNotFoundError: Neither track file exists for the recording.
         """
         participants = {}
         bounds = []

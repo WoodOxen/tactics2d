@@ -88,6 +88,12 @@ Python 端用 `FrontendRenderer(host=..., port=...)` 连接。
 **帧录制**将当前快照和后续帧逐行写入 JSONL。写入发生在浏览器繁忙检查之前。
 选择已保存的录制即可回放。录像回放与数据集预览共用暂停、继续和停止控件。
 
+进度条按本轮已处理的帧数更新，包含浏览器繁忙时丢弃的帧。发送数只统计未丢弃的帧，跨轮累计。
+
+两种来源的 `max_fps` 默认值均为 30，取值限制在每秒 1 至 100 帧。
+每帧的时间预算包含传感器数据生成和等待浏览器确认的时间。
+生成数据时暂停，继续后会先发送这一帧。空数据集即使启用循环也会立即结束预览。
+
 用 `TACTICS2D_RECORD_DIR` 指定录制目录。默认使用 `XDG_CACHE_HOME`
 或 `~/.cache` 下的 `tactics2d/recordings`。
 
@@ -114,6 +120,9 @@ Python 端用 `FrontendRenderer(host=..., port=...)` 连接。
 `wait_ack=False` 可跳过等待，`drop_if_busy=False` 可关闭服务端繁忙检查。浏览器仍可能跳过中间帧。
 
 ## 统一显示后端
+
+Tactics2D 提供统一的 `DisplayBackend` 接口，把所有渲染方式（pygame、浏览器、
+matplotlib、null）封装在同一套 API 后面。新代码推荐使用这种方式渲染场景。
 
 ### 使用工厂函数
 

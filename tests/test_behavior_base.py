@@ -50,6 +50,9 @@ import tactics2d.behavior
 pydoc.render_doc(tactics2d.behavior)
 from tactics2d.behavior import BehaviorModelBase, BitsConfig, SmartConfig
 assert 'torch' not in sys.modules
+assert not any(
+    name.startswith('tactics2d.behavior.') and name.endswith('.model') for name in sys.modules
+)
 assert BehaviorModelBase.__name__ == 'BehaviorModelBase'
 assert BitsConfig().future_steps == 20
 assert SmartConfig().future_steps == 80

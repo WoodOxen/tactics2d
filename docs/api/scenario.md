@@ -12,7 +12,7 @@ Use `None` for a missing map. For a map without traffic, construct a [Scenario](
 
 <!-- --8<-- [start:window] -->
 ```python
-from tactics2d.scenario import Scenario, ScenarioBuilder
+from tactics2d.scenario import Scenario, ScenarioBuilder, validate_manifests
 
 builder = ScenarioBuilder(people, map_, times)
 scene = builder.build(start_time_ms=times[0], duration_s=4, fps=10)
@@ -21,29 +21,73 @@ sample = Scenario.load("example.tactics")
 ```
 <!-- --8<-- [end:window] -->
 
-The [export tutorial](../tutorial/scenario_export.md) covers batches, annotations and replay.
+The [export tutorial](../tutorial/scenario_export.md) covers batches, `export_config`,
+annotations and replay.
 
 ## Timing and batches
 
-At 10 Hz, input bounds `(0, 3900)` include the last observation at 3900 ms.
-The 4 s output window is `(0, 4000)`, excluding 4000 ms. To rebuild with the same grid
-even when observations are missing, pass `(scene.frames[0], scene.frames[-1])` to the builder.
-Omit the bounds to infer them from observations.
+Both `time_range` values use absolute milliseconds. Consider a 4 s window at 10 Hz.
 
-Compare `scene.frames` with `actor.trajectory.frames` for gaps and check `interpolated_frames`
-for derived states. [Resampling](participant.md#tactics2d.participant.trajectory.Trajectory.resample)
-keeps dimensions and confidence only on exact observations.
+- `ScenarioBuilder(..., time_range=(0, 3900))` includes both endpoints of the recording.
+- `scene.time_range` is `(0, 4000)`. The last sample is at 3900 ms. The next window starts at 4000 ms.
 
-Keep a stable `recording_id` and time origin across batches so [validate_manifests](#tactics2d.scenario.validate_manifests)
-can detect overlaps. A failed [export](#tactics2d.scenario.ScenarioBuilder.export) may leave partial files.
-Only a complete batch has a `manifest.csv`.
+When rebuilding from `scene.participants`, omit `time_range` to infer the observed bounds.
+To preserve the grid bounds even with missing observations, pass
+`time_range=(scene.frames[0], scene.frames[-1])`. Passing `scene.time_range` directly
+would count the exclusive stop as another available timestamp.
+
+Choose a duration containing a whole number of periods. Each offset is rounded down
+independently. Both `windows` and `export` default to a stride of one window, reject shorter
+strides and stop when the last grid point would exceed the last input time.
+
+Use `scene.frames` for the grid and `actor.trajectory.frames` for available states.
+[Trajectory sampling](participant.md) interpolates only within the window, by default up
+to one source period rounded up in ms. Unknown rates default to exact matches only.
+Set `max_gap_ms=0` to disable interpolation. Per-frame dimensions and confidence survive
+on exact observations only. When speed was not measured, it is derived from interpolated
+velocity components. See `interpolated_frames` for derived timestamps.
+
+Each recording needs a stable unique `recording_id` and time origin. A single `build` is
+stateless. Use `validate_manifests(path_a, path_b)` to check for overlapping intervals by
+recording. Export to a new or empty directory. Missing required actors, empty samples or
+unsupported cuts abort the batch. Partial files may remain. Only a successful export
+publishes the time-ordered `manifest.csv`.
 
 ## Participants and maps
 
-- IDs retain their types. The ego, targets, groups and `include_ids` must be present in every window. Use `target_selector` for per-window choices.
-- [ParticipantFilter](#tactics2d.scenario.ParticipantFilter) matches parser labels or lowercase class names. Duration counts available states including interpolated ones, divided by `fps`.
-- The builder isolates window copies. Direct [select](#tactics2d.scenario.ParticipantFilter.select) calls share participants. Keep callbacks read-only and thread-safe.
-- [MapFilter](#tactics2d.scenario.MapFilter) follows the [map extraction rules](map.md). Inspect `external_links` for removed relations and [validate](#tactics2d.scenario.Scenario.validate) for gaps, bounds and topology.
+IDs retain their types, including `0`, `"0"` and `"001"`. Ego, targets, group members and
+`include_ids` must be present in every window and cannot be excluded. Fixed targets and
+group members can be iterators, consumed once per batch. For per-window targets use
+`target_selector(actors)`, which receives isolated window-local actors before filtering.
+
+`ParticipantFilter.types` matches parser labels or lowercase class names. Spatial tests
+use participant centers at any available frame, all available frames or one absolute
+`reference_time_ms`. Selected actors retain their full in-window tracks.
+The duration used for `min_duration_s` is the number of available states, including
+interpolated states, divided by `fps`.
+
+Pass the filter to `ScenarioBuilder` for independent window copies. To filter an
+already sampled window directly, call `ParticipantFilter.select` on its participants.
+
+<!-- --8<-- [start:select] -->
+```python
+from tactics2d.scenario import ParticipantFilter
+
+policy = ParticipantFilter(types=("vehicle",))
+selected = policy.select(scene.participants, region=None, required=set(), fps=scene.fps)
+```
+<!-- --8<-- [end:select] -->
+
+Use a polygon or multipolygon for `region`, or `None` to skip spatial filtering.
+Pass mandatory IDs as a set (`set()` for none) and the window's positive sampling
+rate in Hz. The new dictionary and `custom_filter` share the input participants.
+Treat these objects as read-only.
+Positions use metres and headings use radians. Keep callbacks thread-safe during export.
+
+[MapFilter](map.md#tactics2d.map.extraction.MapFilter) follows the [map extraction rules](map.md). The default `select` keeps whole
+features. Use `clip` for simple contiguous cuts. Windows share the source index and restrict
+signal states to the window and recording bounds. Removed lane relations appear in
+`external_links`. Call [`validate()`](#tactics2d.scenario.Scenario.validate) for gaps, map bounds and topology diagnostics.
 
 ## File formats
 

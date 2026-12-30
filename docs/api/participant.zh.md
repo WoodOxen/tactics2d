@@ -19,8 +19,13 @@
 
 ## 重采样单条轨迹
 
-- [Trajectory.resample](#tactics2d.participant.trajectory.Trajectory.resample) 使用左闭右开的毫秒时间窗。用 `track.frames` 检查缺帧。
-- 静态障碍物的有效期包含两端。调用 [get_states](#tactics2d.participant.element.Obstacle.get_states) 时，用 `frames` 采样指定位姿，用 `frame_range` 筛选实际观测。
+--8<-- "docs/api/participant.md:resample"
+
+返回的轨迹与输入相互独立。时间网格由 `frame_grid(0, 4000, 10)` 生成，单位为绝对毫秒，右端点不包含在内。
+插值只使用窗内两条观测，航向取最短转角。`max_gap_ms=0` 时只保留精确命中的观测。
+可用 `track.frames` 检查缺帧。静态障碍物可通过 `Obstacle(static_time_range=(first, last), ...)`
+声明位姿恒定的有效期，单位为毫秒，两端都包含。用 `get_states(frames=...)` 查询有效期内指定时刻的位姿。
+传入 `frame_range` 时只返回实际记录的观测。
 
 ::: tactics2d.participant.trajectory
     options: {toc_label: 状态与轨迹 API}

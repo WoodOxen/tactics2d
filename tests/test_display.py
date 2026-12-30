@@ -51,10 +51,14 @@ def test_display_exports_are_discoverable_and_cached():
     "statement,allowed",
     [
         ("assert isinstance(display.create_display_backend(None), display.NullBackend)", ()),
-        ("assert display.SceneSnapshotConverter and display.FrameCollector", ()),
+        (
+            "assert display.SceneSnapshotConverter and display.FrameCollector",
+            ("tactics2d.display.converter",),
+        ),
         (
             "from tactics2d.display.backends.web import BrowserBackend\n"
-            "assert display.renderers.web.FrontendRenderer.iter_scenario_frames",
+            "from tactics2d.display.renderers.web import FrontendRenderer\n"
+            "assert FrontendRenderer.iter_scenario_frames",
             ("web.renderer",),
         ),
         (
@@ -63,10 +67,16 @@ def test_display_exports_are_discoverable_and_cached():
         ),
         ("from tactics2d.display.backends.matplotlib import MatplotlibBackend", ("matplotlib",)),
         ("from tactics2d.display.backends.pygame import PygameBackend", ("pygame",)),
-        ("assert display.renderers.web.run_server", ("web.server", "fastapi")),
+        ("from tactics2d.display.renderers.web import run_server", ("web.server", "fastapi")),
         (
             "from tactics2d import cli\nassert cli.parse_args(['status']).port == 8765",
             ("web.preview", "tactics2d.dataset_parser"),
+        ),
+        (
+            "import tactics2d.dataset_parser as parsers\n"
+            "assert 'WOMDParser' in dir(parsers)\n"
+            "assert not hasattr(parsers, 'parse_womd')",
+            ("tactics2d.dataset_parser",),
         ),
         ("from tactics2d.map.parser import NuScenesMapParser", ()),
     ],
@@ -77,9 +87,11 @@ def test_display_and_preview_load_only_requested_dependencies(statement, allowed
 import sys
 import tactics2d.display as display
 assert set(display.__all__) <= set(dir(display))
+assert not hasattr(display, "renderers")
 assert "tactics2d.display.renderers" not in sys.modules
 {statement}
 modules = {{"matplotlib", "pygame", "fastapi", "tactics2d.dataset_parser",
+           "tactics2d.display.converter",
            "tactics2d.dataset_parser.parse_levelx", "tactics2d.dataset_parser.parse_womd",
            "tactics2d.map.parser.parse_gis", "web.server", "web.preview", "web.renderer",
            "web.recording"}}

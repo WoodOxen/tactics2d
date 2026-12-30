@@ -121,7 +121,15 @@ class NetXMLParser:
 
     @staticmethod
     def _parse_shape(shape_str: str) -> list[tuple[float, float]]:
-        """Read XY coordinates from a SUMO shape, dropping any elevation."""
+        """Parse a SUMO shape string into a list of (x, y) coordinate tuples.
+
+        Args:
+            shape_str: Space-separated coordinate pairs,
+                e.g. "0.00,1.00 2.00,3.00".
+
+        Returns:
+            List of (x, y) tuples parsed from the shape string. Elevation is ignored.
+        """
         points: list[tuple[float, float]] = []
         for pair in shape_str.strip().split():
             parts = pair.split(",")
@@ -133,7 +141,21 @@ class NetXMLParser:
     def _offset_line(
         coords: list[tuple[float, float]], half_width: float
     ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
-        """Offset each centre-line vertex to both sides by the half-width in metres."""
+        """Create left and right boundary polylines by offsetting a centre-line.
+
+        For each vertex the normal vector pointing to the left (when travelling
+        from start to end) is computed, and both the left and right offset
+        points are calculated.
+
+        Args:
+            coords: Centre-line coordinates [(x0, y0), (x1, y1), ...].
+            half_width: Half of the lane width in metres.
+
+        Returns:
+            A tuple (left_coords, right_coords), each a list of (x, y) tuples
+            with the same number of points as the centre-line. Fewer than two
+            vertices yield two empty boundaries.
+        """
         left_coords: list[tuple[float, float]] = []
         right_coords: list[tuple[float, float]] = []
         n = len(coords)
@@ -237,6 +259,8 @@ class NetXMLParser:
 
     def _load_junction(self, junction_node) -> Junction:
         """Parse a SUMO <junction> element into a Junction object."""
+        shape_str = junction_node.attrib.get("shape", "")
+        shape_pts = self._parse_shape(shape_str) if shape_str else []
         return Junction(
             id_=self._next_id(),
             custom_tags={
@@ -244,7 +268,7 @@ class NetXMLParser:
                 "x": junction_node.attrib.get("x", ""),
                 "y": junction_node.attrib.get("y", ""),
                 "type": junction_node.attrib.get("type", ""),
-                "shape": self._parse_shape(junction_node.get("shape", "")),
+                "shape": shape_pts,
             },
         )
 
@@ -331,7 +355,7 @@ class NetXMLParser:
                     index = int(lane_node.get("index", position))
 
                     # Skip U-turn internal lanes (dir="T" in connections).
-                    # These have extreme curvature that causes the offset to
+                    # These have extreme curvature that causes _offset_line to
                     # collapse the inner boundary, rendering as a dot.
                     if is_internal and lane_sumo_id in uturn_lanes:
                         continue

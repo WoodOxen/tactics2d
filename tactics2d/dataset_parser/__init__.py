@@ -23,36 +23,19 @@ if TYPE_CHECKING:
     from .parse_nuscenes import NuScenesParser, NuScenesRecording
     from .parse_womd import WOMDParser
 
-__getattr__, __dir__ = lazy_exports(
-    globals(),
-    {
-        "Argoverse2Parser": ".parse_argoverse2",
-        "CitySimParser": ".parse_citysim",
-        "DLPParser": ".parse_dlp",
-        "DriveInsightDParser": ".parse_driveinsightd",
-        "InteractionParser": ".parse_interaction",
-        "LevelXParser": ".parse_levelx",
-        "NGSIMParser": ".parse_ngsim",
-        "NuPlanParser": ".parse_nuplan",
-        "NuScenesParser": ".parse_nuscenes",
-        "NuScenesRecording": ".parse_nuscenes",
-        "WOMDParser": ".parse_womd",
-    },
-    submodules=("boundary_references", "participant_spec", "trajectory_assembly", "womd_proto"),
-)
+_LAZY = {
+    "Argoverse2Parser": ".parse_argoverse2",
+    "CitySimParser": ".parse_citysim",
+    "DLPParser": ".parse_dlp",
+    "DriveInsightDParser": ".parse_driveinsightd",
+    "InteractionParser": ".parse_interaction",
+    "LevelXParser": ".parse_levelx",
+    "NGSIMParser": ".parse_ngsim",
+    "NuPlanParser": ".parse_nuplan",
+    "NuScenesParser": ".parse_nuscenes",
+    "NuScenesRecording": ".parse_nuscenes",
+    "WOMDParser": ".parse_womd",
+}
 
-__all__ = [
-    "Argoverse2Parser",
-    "CitySimParser",
-    "DLPParser",
-    "InteractionParser",
-    "LevelXParser",
-    "NGSIMParser",
-    "NuPlanParser",
-    "NuScenesParser",
-    "NuScenesRecording",
-    "WOMDParser",
-    "DriveInsightDParser",
-    "LEVELX_DATASETS",
-    "TrajectoryParseResult",
-]
+__getattr__, __dir__ = lazy_exports(globals(), _LAZY)
+__all__ = ["LEVELX_DATASETS", "TrajectoryParseResult", *_LAZY]

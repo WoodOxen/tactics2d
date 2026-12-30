@@ -153,6 +153,15 @@ capture if conversion is unavailable.
 before checking if the browser is busy. Select a saved recording to replay it.
 Recordings and dataset previews share pause, resume and stop controls.
 
+The progress bar counts processed frames in the current pass, including frames
+dropped when the browser is busy. The sent count excludes drops and accumulates
+across loops.
+
+Both sources use `max_fps` (default 30, clamped to 1–100). The frame interval
+includes sensor preparation and waiting for the browser to acknowledge the frame.
+Pausing during preparation keeps that frame for resume. An empty dataset preview
+finishes immediately, even when looping.
+
 Set `TACTICS2D_RECORD_DIR` to change the recording directory. The default is
 `tactics2d/recordings` under `XDG_CACHE_HOME` or `~/.cache`.
 
@@ -182,6 +191,10 @@ Set `wait_ack=False` to publish without waiting, or `drop_if_busy=False` to
 disable the server's busy check. The browser can still skip intermediate frames.
 
 ## Unified Display Backend
+
+Tactics2D provides a unified `DisplayBackend` interface that wraps all rendering
+modes (pygame, browser, matplotlib, null) behind a single API. This is the
+recommended way to render scenes in new code.
 
 ### Using the Factory
 

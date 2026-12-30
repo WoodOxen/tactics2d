@@ -11,7 +11,7 @@ from tactics2d.participant.trajectory import State
 from tactics2d.physics import VehicleControl
 
 from .acceleration_controller import AccelerationController
-from .controller_base import ControllerBase, _style_value
+from .controller_base import ControllerBase
 
 
 class PurePursuitController(ControllerBase):
@@ -22,8 +22,9 @@ class PurePursuitController(ControllerBase):
     angle to follow a look-ahead point.
 
     Attributes:
-        interval (float, optional): The time interval between the current command and the next.
-            The unit is second. The default value is 1.0. It can be adjusted by `update_driving_style`.
+        interval (float, optional): Look-ahead time in seconds. The distance along the
+            reference path is the greater of speed times interval and min_pre_aiming_distance.
+            The default value is 1.0. It can be adjusted by `update_driving_style`.
     """
 
     interval = 1.0
@@ -34,12 +35,25 @@ class PurePursuitController(ControllerBase):
         if target_speed < 0:
             raise ValueError("target_speed must be non-negative")
         self.min_pre_aiming_distance = min_pre_aiming_distance
+
+        self._interval_interpolator = self._create_style_interpolator(2.0, 1.0)
+
         self._longitudinal_control = AccelerationController(target_speed)
 
     def update_driving_style(self, style_id: float) -> None:
-        """Adjust look-ahead and cruise control, clamping the style to [-1, 1]."""
+        """Adjust the look-ahead time and longitudinal controller for the driving style.
+
+        Args:
+            style_id (float): The driving style index, typically in range [-1.0, 1.0].
+                Values outside this range are clamped at the endpoints.
+
+        Raises:
+            TypeError: If style_id is not int or float.
+        """
+        if not isinstance(style_id, (int, float)):
+            raise TypeError("style_id must be int or float")
         self._longitudinal_control.update_driving_style(style_id)
-        self.interval = _style_value(style_id, 2.0, 1.0)
+        self.interval = float(self._interval_interpolator(style_id))
 
     def _lateral_control(self, ego_state: State, pre_aiming_point: Point, wheel_base: float):
         """Compute steering command using pure pursuit algorithm.
@@ -68,17 +82,22 @@ class PurePursuitController(ControllerBase):
         self,
         ego_state: State,
         waypoints: LineString,
-        wheel_base: float = 2.637,  # Wheelbase of the medium_car template in metres.
+        wheel_base: float = 2.637,
         *,
         leading_state: State | None = None,
     ) -> VehicleControl:
         """Track a path with pure pursuit and optionally follow a leading vehicle.
 
         Args:
-            ego_state: Current state of the vehicle.
-            waypoints: Reference path in metres.
-            wheel_base: Distance between axles in metres.
-            leading_state: Vehicle to follow. Omit to track the target speed.
+            ego_state (State): Current state of the ego vehicle.
+            waypoints (LineString): Path to follow as a Shapely LineString.
+            wheel_base (float, optional): The wheelbase of the ego vehicle in meters.
+                Defaults to 2.637 (medium car).
+            leading_state (State, optional): State of the leading vehicle for adaptive
+                cruise control. Omit it to track the target speed.
+
+        Returns:
+            VehicleControl: Steering angle in radians and longitudinal acceleration in m/s².
         """
         # TODO: set an automatic reference point catcher
         pre_aiming_distance = ego_state.speed * self.interval

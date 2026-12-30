@@ -102,8 +102,8 @@ class TestAccelerationController:
 
         # Conservative style
         controller.update_driving_style(-1.0)
-        assert controller.kp == 4.5
-        assert controller.speed_factor == 0.8
+        assert controller.kp == 4.5  # From interpolator (4.5, 2.5)
+        assert controller.speed_factor == 0.8  # From interpolator (0.8, 1.2)
 
         # Aggressive style
         controller.update_driving_style(1.0)
@@ -111,18 +111,35 @@ class TestAccelerationController:
         assert controller.speed_factor == 1.2
 
     def test_step_cruise_control(self):
+        """Test step method with cruise control (no leading vehicle)."""
         controller = AccelerationController(target_speed=10.0)
         ego_state = State(frame=0, x=0, y=0, heading=0, speed=5.0, accel=0.0)
-        # With a clear road the ego vehicle should accelerate toward its target speed.
-        command = controller.step(ego_state)
-        assert command.steering == 0.0
-        assert 0 < command.acceleration <= controller.max_accel
+
+        steering, acceleration = controller.step(ego_state)
+
+        # AccelerationController should output zero steering
+        assert steering == 0.0
+
+        # Acceleration should be within limits
+        assert controller.min_accel <= acceleration <= controller.max_accel
+
+        # Should accelerate to reach target speed
+        assert acceleration > 0.0
+
+    def test_step_adaptive_cruise_control(self):
+        """Test step method with adaptive cruise control (with leading vehicle)."""
+        controller = AccelerationController(target_speed=10.0)
+        ego_state = State(frame=0, x=0, y=0, heading=0, speed=5.0, accel=0.0)
+        leading_state = State(frame=0, x=10.0, y=0, heading=0, speed=4.0, accel=0.0)
+
+        steering, acceleration = controller.step(ego_state, leading_state=leading_state)
+
+        assert steering == 0.0
+        assert controller.min_accel <= acceleration <= controller.max_accel
 
         # The desired gap is 5 m/s × 2 s + 5 m = 15 m. A slower lead vehicle
         # only 10 m ahead should trigger braking despite the higher cruise target.
-        lead = State(frame=0, x=10.0, y=0, heading=0, speed=4.0, accel=0.0)
-        following = controller.step(ego_state, leading_state=lead)
-        assert controller.min_accel <= following.acceleration < 0
+        assert acceleration < 0.0
 
 
 @pytest.mark.controller
@@ -175,22 +192,23 @@ class TestIDMController:
         assert acceleration == 0.0  # At desired speed, acceleration should be zero
 
     def test_step_car_following(self):
+        """Test step method with car following."""
         controller = IDMController(desired_speed=10.0)
+
+        # Leading vehicle ahead at safe distance
         ego_state = State(frame=0, x=0, y=0, heading=0, speed=5.0)
-        lead = State(frame=0, x=20.0, y=0, heading=0, speed=6.0)
+        leading_state = State(frame=0, x=20.0, y=0, heading=0, speed=6.0)
 
-        control = controller.step(ego_state, leading_state=lead)
-        assert control.steering == 0.0
-        assert (
-            -controller.comfortable_deceleration
-            <= control.acceleration
-            <= controller.max_acceleration
-        )
+        steering, acceleration = controller.step(ego_state, leading_state=leading_state)
 
-        # Keep both speeds fixed and reduce the gap from 20 m to 3 m. Even with
-        # the lead vehicle pulling away, this gap is too small to maintain speed.
-        close_lead = State(frame=0, x=3.0, y=0, heading=0, speed=6.0)
-        assert controller.step(ego_state, leading_state=close_lead).acceleration < 0
+        assert steering == 0.0
+        assert -controller.comfortable_deceleration <= acceleration <= controller.max_acceleration
+
+        # Even with the lead vehicle pulling away, a 3 m gap is too small to maintain speed.
+        leading_state = State(frame=0, x=3.0, y=0, heading=0, speed=6.0)
+        steering, acceleration = controller.step(ego_state, leading_state=leading_state)
+
+        assert acceleration < 0.0  # Should decelerate
 
     def test_configure(self):
         """Test configure method."""
@@ -233,7 +251,7 @@ class TestPurePursuitController:
         controller = PurePursuitController()
 
         controller.update_driving_style(-1.0)
-        assert controller.interval == 2.0
+        assert controller.interval == 2.0  # From interpolator (2.0, 1.0)
 
         controller.update_driving_style(1.0)
         assert controller.interval == 1.0
@@ -314,10 +332,10 @@ class TestPIDController:
 
         # Conservative style
         controller.update_driving_style(-1.0)
-        assert controller.kp_lat == 1.0
-        assert controller.kp_lon == 1.5
+        assert controller.kp_lat == 1.0  # From interpolator (1.0, 2.0)
+        assert controller.kp_lon == 1.5  # From interpolator (1.5, 2.5)
         assert controller.max_steering == 0.4
-        assert controller.max_accel == 2.5
+        assert controller.max_accel == 2.5  # From interpolator (2.5, 3.5)
         assert controller.min_accel == -4.0
 
         # Aggressive style

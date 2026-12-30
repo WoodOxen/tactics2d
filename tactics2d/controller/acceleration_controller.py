@@ -9,7 +9,7 @@ import numpy as np
 from tactics2d.participant.trajectory import State
 from tactics2d.physics import VehicleControl
 
-from .controller_base import ControllerBase, _style_value
+from .controller_base import ControllerBase
 
 
 class AccelerationController(ControllerBase):
@@ -22,7 +22,8 @@ class AccelerationController(ControllerBase):
 
     Attributes:
         kp (float): The proportional gain for speed error adjustment. The default value is 3.5. It can be adjusted by `update_driving_style`.
-        speed_factor (float): The factor to adjust the target speed based on the driving style. The default value is 1.0. It can be adjusted by `update_driving_style`.
+        speed_factor (float): Speed factor set by `update_driving_style`. Defaults to 1.0.
+            Cruise control uses `target_speed` directly.
         accel_change_rate (float): Maximum rate of change of acceleration in m/s³. Defaults to 3.0.
         max_accel (float): Maximum acceleration in m/s². Defaults to 1.5.
         min_accel (float): Minimum acceleration in m/s². Defaults to -4.0.
@@ -48,17 +49,54 @@ class AccelerationController(ControllerBase):
             raise ValueError("target_speed must be non-negative")
         self.target_speed = target_speed
 
+        self._kp_interpolator = self._create_style_interpolator(4.5, 2.5)
+        self._speed_factor_interpolator = self._create_style_interpolator(0.8, 1.2)
+        self._accel_change_rate_interpolator = self._create_style_interpolator(3.0, 6.0)
+        self._max_accel_interpolator = self._create_style_interpolator(1.5, 2.5)
+        self._min_accel_interpolator = self._create_style_interpolator(-3.0, -5.0)
+        self._interval_interpolator = self._create_style_interpolator(3.5, 1.5)
+
     def update_driving_style(self, style_id: float) -> None:
-        """Adjust cruise control, clamping the style from conservative (-1) to aggressive (+1)."""
-        self.kp = _style_value(style_id, 4.5, 2.5)
-        self.speed_factor = _style_value(style_id, 0.8, 1.2)
-        self.accel_change_rate = _style_value(style_id, 3.0, 6.0)
-        self.max_accel = _style_value(style_id, 1.5, 2.5)
-        self.min_accel = _style_value(style_id, -3.0, -5.0)
-        self.interval = _style_value(style_id, 3.5, 1.5)
+        """Adjust cruise control parameters based on the driving style.
+
+        Args:
+            style_id (float): The driving style index, typically in range [-1.0, 1.0].
+                Values outside this range are clamped at the endpoints.
+
+        Raises:
+            TypeError: If style_id is not int or float.
+        """
+        if not isinstance(style_id, (int, float)):
+            raise TypeError("style_id must be int or float")
+        self.kp = float(self._kp_interpolator(style_id))
+        self.speed_factor = float(self._speed_factor_interpolator(style_id))
+        self.accel_change_rate = float(self._accel_change_rate_interpolator(style_id))
+        self.max_accel = float(self._max_accel_interpolator(style_id))
+        self.min_accel = float(self._min_accel_interpolator(style_id))
+        self.interval = float(self._interval_interpolator(style_id))
+
+    def _cruise_control(self, ego_state: State) -> float:
+        """Compute acceleration command using cruise control (speed tracking).
+
+        Args:
+            ego_state (State): Current state of the ego vehicle.
+
+        Returns:
+            float: Acceleration in m/s² before applying vehicle limits.
+        """
+        speed = ego_state.speed
+        return (self.target_speed - speed) / self.kp
 
     def _adaptive_cruise_control(self, ego_state: State, leading_state: State) -> float:
-        """Calculate the desired acceleration before applying the vehicle limits."""
+        """Compute acceleration command using adaptive cruise control.
+
+        Args:
+            ego_state (State): Current state of the ego vehicle.
+            leading_state (State): State of the leading vehicle.
+
+        Returns:
+            float: Acceleration in m/s² before applying vehicle limits.
+        """
         distance_front = np.hypot(ego_state.x - leading_state.x, ego_state.y - leading_state.y)
         distance_target = ego_state.speed * self.interval + self.DEFAULT_SAFETY_DISTANCE
         distance_target = np.clip(
@@ -72,16 +110,25 @@ class AccelerationController(ControllerBase):
         return leading_state.accel - relative_accel
 
     def step(self, ego_state: State, *, leading_state: State | None = None) -> VehicleControl:
-        """Return zero steering and cruise-control acceleration.
+        """Compute the acceleration and steering command for the ego vehicle.
 
-        Supply `leading_state` to follow a vehicle, or omit it to track the target speed.
+        Args:
+            ego_state (State): The current state of the vehicle.
+            leading_state (State, optional): State of the leading vehicle for adaptive
+                cruise control. Omit it to track the target speed.
+
+        Returns:
+            VehicleControl: Zero steering and longitudinal acceleration in m/s².
+
+        Raises:
+            TypeError: If a supplied leading_state is not a State.
         """
         if leading_state is not None:
             if not isinstance(leading_state, State):
                 raise TypeError("leading_state must be a State instance")
             accel = self._adaptive_cruise_control(ego_state, leading_state)
         else:
-            accel = (self.target_speed - ego_state.speed) / self.kp
+            accel = self._cruise_control(ego_state)
 
         # Jerk (m/s³) times delta_t (s) limits the change in acceleration per step.
         # The separate interval parameter sets the desired following gap.

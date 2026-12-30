@@ -16,12 +16,12 @@ import pytest
 from shapely.geometry import LinearRing, LineString, box
 
 from tactics2d.map.element import Area, Junction, Lane, Map, Node, Regulatory, RoadLine
+from tactics2d.map.extraction import MapFilter
 from tactics2d.map.parser import XODRParser
 from tactics2d.participant.element import Cyclist, Obstacle, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 from tactics2d.routing import Router
 from tactics2d.scenario import (
-    MapFilter,
     ParticipantFilter,
     Region,
     Scenario,

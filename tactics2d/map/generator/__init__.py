@@ -17,7 +17,7 @@ from .road_segment.transition.generator import (
     TransitionSearchError,
     TransitionSearchResult,
 )
-from .rules import get_standard, set_standard
+from .rules.lane_marking_rules import get_standard, set_standard
 
 __all__ = [
     "RacingTrackGenerator",

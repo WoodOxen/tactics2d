@@ -10,7 +10,8 @@
 
 --8<-- "docs/tutorial/scenario_export.md:cli"
 
-使用 `--format pt` 导出 PyTorch 文件。`--config` 接受 TacticsNet 的 YAML 文件（需要 PyYAML）或研究用 JSON 配置。时间字段和单位见 [export_config](../api/scenario.zh.md#tactics2d.scenario.ScenarioBuilder.export_config)。
+使用 `--format pt` 导出 PyTorch 文件。`--config` 接受 TacticsNet 的 YAML 文件（需要 PyYAML）或研究用 JSON 配置。也可直接将配置字典传给 [`builder.export_config(output_dir, config)`](../api/scenario.zh.md#tactics2d.scenario.ScenarioBuilder.export_config)。
+10 Hz 下 10 + 30 步生成 4 秒，30 + 50 步生成 8 秒。
 
 ## 选择参与者和地图
 

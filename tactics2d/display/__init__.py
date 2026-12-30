@@ -11,6 +11,9 @@ from typing import TYPE_CHECKING
 
 from tactics2d.utils.lazy_imports import lazy_exports
 
+from .backend import DisplayBackend, NullBackend
+from .factory import create_display_backend
+from .recorder import FrameCollector, FrameExporter, GifRecorder
 from .snapshot import (
     CameraMetadata,
     ParticipantElement,
@@ -21,25 +24,12 @@ from .snapshot import (
 )
 
 if TYPE_CHECKING:
-    from .backend import DisplayBackend, NullBackend
     from .converter import SceneSnapshotConverter
-    from .factory import create_display_backend
-    from .recorder import FrameCollector, FrameExporter, GifRecorder
 
-__getattr__, __dir__ = lazy_exports(
-    globals(),
-    {
-        "DisplayBackend": ".backend",
-        "FrameCollector": ".recorder",
-        "FrameExporter": ".recorder",
-        "GifRecorder": ".recorder",
-        "NullBackend": ".backend",
-        "SceneSnapshotConverter": ".converter",
-        "create_display_backend": ".factory",
-    },
-    submodules=("backends", "renderers", "sensor"),
-)
+# Rendering an existing snapshot does not need the map, sensors or participants.
+_LAZY = {"SceneSnapshotConverter": ".converter"}
 
+__getattr__, __dir__ = lazy_exports(globals(), _LAZY)
 __all__ = [
     "CameraMetadata",
     "DisplayBackend",
@@ -51,7 +41,7 @@ __all__ = [
     "PointCloudElement",
     "RoadElement",
     "SceneSnapshot",
-    "SceneSnapshotConverter",
     "TrafficLightState",
     "create_display_backend",
+    *_LAZY,
 ]

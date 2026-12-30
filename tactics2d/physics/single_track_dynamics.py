@@ -110,14 +110,7 @@ class SingleTrackDynamics(SingleTrackModelBase[SingleTrackStep]):
 
         self._configure_single_track(steer_range, speed_range, accel_range, interval, delta_t)
 
-    def step(
-        self, state: State, control: VehicleControl, *, interval: int | None = None
-    ) -> SingleTrackStep:
-        """Advance the state over `interval` ms or the model's default.
-
-        Return the next state and the applied control after clipping.
-        """
-        control, interval = self._step_inputs(control, interval)
+    def _step(self, state: State, control: VehicleControl, interval: int) -> State:
         delta, accel = control
         dts = self._integration_steps(interval)
 
@@ -241,4 +234,15 @@ class SingleTrackDynamics(SingleTrackModelBase[SingleTrackStep]):
             slip_angle=beta,
         )
 
-        return SingleTrackStep(state, control)
+        return state
+
+    def step(
+        self, state: State, control: VehicleControl, *, interval: int | None = None
+    ) -> SingleTrackStep:
+        """Advance the state by the given interval in ms or the model's default.
+
+        Supply steering in radians and longitudinal acceleration in m/s² as a VehicleControl.
+        Return the next state and the applied controls after clipping.
+        """
+        control, interval = self._step_inputs(control, interval)
+        return SingleTrackStep(self._step(state, control, interval), control)

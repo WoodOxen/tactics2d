@@ -17,9 +17,10 @@ from tactics2d.dataset_parser import (
     NuPlanParser,
     WOMDParser,
 )
+from tactics2d.map.extraction import MapFilter
 from tactics2d.map.map_config import INTERACTION_MAP_CONFIG
 from tactics2d.map.parser import OSMParser
-from tactics2d.scenario import MapFilter, Region, Scenario, ScenarioBuilder
+from tactics2d.scenario import Region, Scenario, ScenarioBuilder
 
 pytestmark = [pytest.mark.integration, pytest.mark.private_data, pytest.mark.dataset_parser]
 

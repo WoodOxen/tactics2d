@@ -12,8 +12,9 @@ from tactics2d.participant.trajectory import State, Trajectory
 
 
 class ParticipantBase(ABC):
-    """Common state, trajectory and geometry interface for traffic participants.
+    """This class defines the essential interfaces required to describe a dynamic traffic participant.
 
+    Subclass it to implement a custom traffic participant.
     With verification enabled a physics model must be supplied or inferred.
     Rejected updates leave the current trajectory unchanged.
 
@@ -60,6 +61,11 @@ class ParticipantBase(ABC):
             width (float): The width of the traffic participant. The unit is meter.
             height (float): The height of the traffic participant. The unit is meter.
             verify (bool): Whether to verify the trajectory to bind or the state to add. Defaults to False.
+            physics_model (PhysicsModelBase, optional): The model used to verify state transitions.
+
+        Raises:
+            ValueError: If verification is enabled and no physics model can be inferred or supplied.
+            RuntimeError: If the physics model rejects the initial trajectory.
         """
         setattr(self, "id_", id_)
 
@@ -115,11 +121,14 @@ class ParticipantBase(ABC):
             super().__setattr__(__name, __value)
 
     def bind_trajectory(self, trajectory: Trajectory):
-        """Replace the current trajectory after successful verification.
+        """Bind a trajectory to the traffic participant, verifying it first when enabled.
+
+        Args:
+            trajectory (Trajectory): A trajectory to be bound to the traffic participant.
 
         Raises:
-            TypeError: If the input is not a Trajectory.
-            RuntimeError: If the physics model rejects the track.
+            TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
+            RuntimeError: If the physics model rejects the trajectory. The current trajectory stays unchanged.
         """
         if not isinstance(trajectory, Trajectory):
             raise TypeError("The trajectory must be an instance of Trajectory.")
@@ -163,7 +172,10 @@ class ParticipantBase(ABC):
         return frame is None or self.trajectory.has_state(frame)
 
     def add_state(self, state: State):
-        """Accept the initial state and verify subsequent transitions when enabled.
+        """Record the first state and verify subsequent transitions when enabled.
+
+        Args:
+            state (State): The state to be added to the trajectory.
 
         Raises:
             RuntimeError: If the physics model rejects the transition. History stays unchanged.
@@ -202,13 +214,21 @@ class ParticipantBase(ABC):
             KeyError: Any requested frame in `frames` is not found in the trajectory.
         """
 
-        if frame_range is not None and len(frame_range) != 2:
-            raise ValueError("The frame range must be a tuple with two elements.")
-        if frame_range is not None or frames is None:
-            frames = self.trajectory._frames_in_range(frame_range)
-        else:
+        if frame_range is None and frames is None:
+            return [self.trajectory.get_state(frame) for frame in self.trajectory.frames]
+        elif frame_range is not None:
+            if len(frame_range) == 2:
+                start_frame, end_frame = frame_range
+                return [
+                    self.trajectory.get_state(frame)
+                    for frame in self.trajectory.frames
+                    if frame >= start_frame and frame <= end_frame
+                ]
+            else:
+                raise ValueError("The frame range must be a tuple with two elements.")
+        elif frames is not None:
             frames = sorted(frames)
-        return [self.trajectory.get_state(frame) for frame in frames]
+            return [self.trajectory.get_state(frame) for frame in frames]
 
     def reset(self, state: State = None, keep_history: bool = False):
         """Reset the object to a requested state. If the initial state is not specified, the object will be reset to the same initial state as previous.

@@ -3,7 +3,8 @@
 # Vehicle controllers
 
 Each controller's `step()` returns [`VehicleControl(steering, acceleration)`](physics.md#tactics2d.physics.VehicleControl).
-Pass it directly to a single-track model's `step(state, control)`. Use `leading_state` for car following.
+Pass it to `step(state, control)` on the kinematic or dynamic single-track model. The drift model also requires the wheel speeds `omega_wf` and `omega_wr`.
+Use `leading_state` for car following.
 
 [Follow a racing line with pure pursuit](../tutorial/racing_pure_pursuit_demo.ipynb)
 

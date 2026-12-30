@@ -5,7 +5,6 @@
 
 
 import logging
-from bisect import bisect_left, bisect_right
 from math import isclose
 from typing import Any, List, Mapping, Optional, Tuple
 
@@ -229,14 +228,6 @@ class Trajectory:
             kept = {key: value for key, value in self._history_states.items() if key < frame}
         self.replace_states(kept)
 
-    def _frames_in_range(self, frame_range):
-        """Select recorded timestamps within inclusive millisecond bounds."""
-        if frame_range is None:
-            return self.frames
-        start = bisect_left(self.frames, frame_range[0])
-        stop = bisect_right(self.frames, frame_range[1], lo=start)
-        return self.frames[start:stop]
-
     def get_trace(self, frame_range: Tuple[int, int] = None) -> list:
         """This function gets the trace of the trajectory within the requested frame range.
 
@@ -246,7 +237,15 @@ class Trajectory:
         Returns:
             trace (list): A list of locations. If the frame range is None, the trace of the whole trajectory will be returned. If the trajectory is empty, an empty list will be returned.
         """
-        return [self.get_state(frame).location for frame in self._frames_in_range(frame_range)]
+        start_frame = self.first_frame if frame_range is None else frame_range[0]
+        end_frame = self.last_frame if frame_range is None else frame_range[1]
+        trace = []
+
+        for frame in self.frames:
+            if start_frame <= frame <= end_frame:
+                trace.append(self.get_state(frame).location)
+
+        return trace
 
     def reset(self, state: State = None, keep_history: bool = False):
         """This function resets the trajectory.

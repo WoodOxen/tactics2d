@@ -35,7 +35,8 @@ class RacingEnv(_EgoEnv):
 
     ## Observation
 
-    Both reset and step return a (200, 200, 3) bird's-eye image as the observation.
+    Each bird's-eye image is a `(200, 200, 3)` array. The first return value
+    of both `reset()` and `step()` is the image itself.
 
     ## Action
 
@@ -160,7 +161,8 @@ class RacingEnv(_EgoEnv):
         super().reset(seed=seed, options=options)
         self.scenario_manager.reset()
         self._display.reset(self._build_snapshot())
-        observation = self.scenario_manager.get_observation()[0]
+        observations = self.scenario_manager.get_observation()
+        observation = observations[0]
 
         infos = {
             "state": self.scenario_manager.agent.current_state,

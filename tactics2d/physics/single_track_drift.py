@@ -333,22 +333,9 @@ class SingleTrackDrift(SingleTrackModelBase[DriftStep]):
 
         return F_xf, F_xr, F_yf, F_yr
 
-    def step(
-        self,
-        state: State,
-        control: VehicleControl,
-        *,
-        omega_wf: float,
-        omega_wr: float,
-        interval: int | None = None,
-    ) -> DriftStep:
-        """Advance the state and wheel speeds over `interval` ms or the model's default.
-
-        Supply front and rear wheel angular velocities in rad/s as `omega_wf` and
-        `omega_wr`. The result includes the applied control after clipping and the
-        updated wheel angular velocities for the following step.
-        """
-        control, interval = self._step_inputs(control, interval)
+    def _step(
+        self, state: State, omega_wf: float, omega_wr: float, control: VehicleControl, interval: int
+    ) -> Tuple[State, float, float]:
         delta, accel = control
         # Completely refer to https://gitlab.lrz.de/tum-cps/commonroad-vehicle-models/-/blob/master/MATLAB/vehiclemodels/vehicleDynamics_STD.m . I haven't fully understood the implementation yet.
 
@@ -504,4 +491,36 @@ class SingleTrackDrift(SingleTrackModelBase[DriftStep]):
             slip_angle=beta,
         )
 
-        return DriftStep(state, control, omega_wf, omega_wr)
+        return state, omega_wf, omega_wr
+
+    def step(
+        self,
+        state: State,
+        control: VehicleControl,
+        *,
+        omega_wf: float,
+        omega_wr: float,
+        interval: int | None = None,
+    ) -> DriftStep:
+        """This function updates the state of the traffic participant based on the single-track drift model.
+
+        Args:
+            state (State): The current state of the traffic participant.
+            control (VehicleControl): Steering angle in radians and longitudinal acceleration in m/s².
+            omega_wf (float): The angular velocity of the front wheel. The unit is radian per second (rad/s).
+            omega_wr (float): The angular velocity of the rear wheel. The unit is radian per second (rad/s).
+            interval (int, optional): Time step in milliseconds. Defaults to the model's interval.
+
+        Returns:
+            next_state (State): The new state of the traffic participant.
+            control (VehicleControl): The steering angle and acceleration applied after clipping.
+            next_omega_wf (float): The new angular velocity of the front wheel. The unit is radian per second (rad/s).
+            next_omega_wr (float): The new angular velocity of the rear wheel. The unit is radian per second (rad/s).
+        """
+        control, interval = self._step_inputs(control, interval)
+
+        next_state, next_omega_wf, next_omega_wr = self._step(
+            state, omega_wf, omega_wr, control, interval
+        )
+
+        return DriftStep(next_state, control, next_omega_wf, next_omega_wr)

@@ -8,8 +8,11 @@ Find paths on a graph or grid, or sample collision-free paths in continuous spac
 
 ## Read a search result {#migrating-spatial-searches}
 
-Check [SearchResult.success](#tactics2d.search.SearchResult.success) before following the path.
-After a failed RRT or RRT* search, `partial_path` may contain only the start.
+Dijkstra, A*, D*, Hybrid A*, RRT, RRT*, RRT-Connect and PRM return a
+`SearchResult`. Use `result.success` to decide whether to follow `result.path`.
+The other statuses, `no_path` and `iteration_limit`, have an empty path and
+infinite `total_cost`. A partial RRT or RRT* path is available separately as
+`partial_path`. It may contain only the start.
 
 <!-- --8<-- [start:result] -->
 ```python
@@ -34,8 +37,15 @@ assert events[-1].result is result
 | RRT-Connect | XY, shape `(n, 2)` | Start and goal trees, in that order |
 | PRM | XY, shape `(n, 2)` | `Roadmap` with `nodes` and weighted `edges` |
 
-Graph and grid costs sum edge weights. Continuous paths use metres.
-The final [SearchEvent](#tactics2d.search.SearchEvent) carries the result even on failure.
+Graph and grid costs sum edge weights. Continuous planners report travelled
+metres. Grid paths preserve fractional world coordinates. Use `grid_resolution`
+for cell size, `step_size` for a Hybrid A* motion step, `extension_step` for
+a tree extension, `radius` for RRT* rewiring and `connection_radius` for PRM.
+For PRM, `n_samples` controls sampling and `max_iter` limits graph search.
+
+Track progress with `callback(event)`. Read the `SearchEvent` fields `phase`, `iteration` (within
+that phase) and `snapshot` (planner-specific state). A single final
+`complete` event carries the returned object in `result`, including on failure.
 
 Use `result.total_cost` for the length of the returned RRT* path. A tree node's
 stored cost is the planner's estimate when it was last connected. Rewiring

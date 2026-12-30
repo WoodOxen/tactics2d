@@ -14,7 +14,7 @@ from shapely.geometry import GeometryCollection, LineString, Point, Polygon, box
 from tactics2d.map import repair_lanelet_map
 from tactics2d.map.element import Area, Junction, Lane, Map, Regulatory, RoadLine
 from tactics2d.map.element.lane import link_lanes
-from tactics2d.map.extraction import validate_map
+from tactics2d.map.extraction import MapFilter, validate_map
 from tactics2d.map.extraction.topology import Movements
 from tactics2d.map.parser import NetXMLParser, XODRParser
 from tactics2d.map.query import SemanticMapQuery
@@ -22,7 +22,7 @@ from tactics2d.map.writer.sumo_writer import SumoWriter
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 from tactics2d.routing.graph_builder import GraphBuilder
-from tactics2d.scenario import MapFilter, Scenario, ScenarioBuilder
+from tactics2d.scenario import Scenario, ScenarioBuilder
 
 pytestmark = pytest.mark.map_parser
 CASES = Path(__file__).parent / "cases"

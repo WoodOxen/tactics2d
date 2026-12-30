@@ -766,7 +766,17 @@ class XODRParser:
         return Area(id_=self._next_id(), geometry=shape, subtype=obj_type)
 
     def _load_road(self, road_node: ET.Element) -> tuple[list[Lane], list[RoadLine], list[Area]]:
-        """Build the lanes, markings and area objects for one OpenDRIVE road."""
+        """Parse a <road> element.
+
+        Args:
+            road_node (ET.Element): The ``<road>`` XML element to parse.
+
+        Returns:
+            tuple:
+                lanes (list[Lane]): List of parsed Lane objects.
+                roadlines (list[RoadLine]): List of parsed RoadLine objects.
+                objects (list[Area]): List of parsed Area objects.
+        """
         lanes, roadlines, objects = [], [], []
 
         raw_pts: list[np.ndarray] = []
@@ -879,7 +889,14 @@ class XODRParser:
         return hdgs
 
     def _load_junction(self, junction_node: ET.Element) -> Junction:
-        """Build the junction with its connections and lane links."""
+        """Parse a ``<junction>`` element and return a Junction object.
+
+        Args:
+            junction_node (ET.Element): The ``<junction>`` XML element to parse.
+
+        Returns:
+            Junction: A Junction populated with all ``<connection>`` child elements.
+        """
         junction = Junction(
             id_=self._next_id(), custom_tags={"xodr_junction_id": junction_node.get("id")}
         )

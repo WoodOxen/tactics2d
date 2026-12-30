@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .vehicle_path import _sample_path, _shortest_path
+from tactics2d.geometry import circle
 
 
 class DubinsPath:
@@ -36,9 +36,71 @@ class DubinsPath:
             step_size (float, optional): The maximum sampling step in meters. Defaults to 0.1.
         """
 
-        self.curve, self.yaw = _sample_path(
-            start_point, start_heading, self.radius, self.curve_type, self.segments, step_size
-        )
+        def get_arc(point, heading, radius, radian, action):
+            # Handle zero-length arcs directly
+            if abs(radian) < 1e-15:
+                arc_curve = np.array([point])
+                yaw = np.array([heading])
+                end_point = point.copy()
+                end_heading = heading
+                return arc_curve, yaw, end_point, end_heading
+
+            circle_center, _ = circle.Circle.get_circle(
+                tangent_point=point, tangent_heading=heading, radius=radius, side=action
+            )
+            clockwise = action == "R"
+            start_angle = (heading + np.pi / 2) if action == "R" else (heading - np.pi / 2)
+            arc_curve = circle.Circle.get_arc(
+                circle_center, radius, radian, start_angle, clockwise, step_size
+            )
+
+            # Ensure at least one point (for zero-length arcs)
+            if arc_curve.shape[0] == 0:
+                arc_curve = np.array([point])
+
+            end_angle = (start_angle - radian) if clockwise else (start_angle + radian)
+            end_point = circle_center + np.array([np.cos(end_angle), np.sin(end_angle)]) * radius
+            end_heading = (heading - radian) if clockwise else (heading + radian)
+            yaw = np.linspace(heading, end_heading, arc_curve.shape[0])
+
+            return arc_curve, yaw, end_point, end_heading
+
+        def get_straight_line(point, heading, radius, length):
+            # Handle zero-length segments directly
+            if abs(length) < 1e-15:
+                straight_line = np.array([point])
+                yaw = np.array([heading])
+                end_point = point.copy()
+                return straight_line, yaw, end_point, heading
+
+            end_point = point + np.array([np.cos(heading), np.sin(heading)]) * radius * length
+            total_length = np.linalg.norm(end_point - point)
+            step_num = max(1, int(np.ceil(total_length / step_size)))
+            x = np.linspace(point[0], end_point[0], step_num)
+            y = np.linspace(point[1], end_point[1], step_num)
+            straight_line = np.vstack((x, y)).T
+            yaw = np.ones_like(x) * heading
+
+            return straight_line, yaw, end_point, heading
+
+        next_point = start_point
+        next_heading = start_heading
+        curves = []
+        yaws = []
+        for i, action in enumerate(self.curve_type):
+            if action == "S":
+                curve, yaw, next_point, next_heading = get_straight_line(
+                    next_point, next_heading, self.radius, abs(self.segments[i])
+                )
+            else:
+                curve, yaw, next_point, next_heading = get_arc(
+                    next_point, next_heading, self.radius, abs(self.segments[i]), action
+                )
+            curves.append(curve)
+            yaws.append(yaw)
+
+        self.curve = np.concatenate(curves)
+        self.yaw = np.concatenate(yaws)
 
 
 class Dubins:
@@ -227,9 +289,18 @@ class Dubins:
         Returns:
             shortest_path (DubinsPath | None): The shortest path, or ``None`` if no path exists.
         """
-        return _shortest_path(
-            self.get_all_paths(start_point, start_heading, end_point, end_heading)
-        )
+        candidate_paths = self.get_all_paths(start_point, start_heading, end_point, end_heading)
+
+        shortest_path = None
+        shortest_length = np.inf
+        for path in candidate_paths:
+            if path is None or path.length > shortest_length:
+                continue
+            else:
+                shortest_length = path.length
+                shortest_path = path
+
+        return shortest_path
 
     def get_curve(
         self,

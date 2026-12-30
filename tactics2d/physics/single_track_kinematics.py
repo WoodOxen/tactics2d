@@ -95,14 +95,7 @@ class SingleTrackKinematics(SingleTrackModelBase[SingleTrackStep]):
 
         self._configure_single_track(steer_range, speed_range, accel_range, interval, delta_t)
 
-    def step(
-        self, state: State, control: VehicleControl, *, interval: int | None = None
-    ) -> SingleTrackStep:
-        """Advance the state over `interval` ms or the model's default.
-
-        Return the next state and the applied control after clipping.
-        """
-        control, interval = self._step_inputs(control, interval)
+    def _step(self, state: State, control: VehicleControl, interval: int) -> State:
         delta, accel = control
         tan_delta = math.tan(delta)
         beta = math.atan(self.lr / self.wheel_base * tan_delta)  # slip angle
@@ -186,7 +179,18 @@ class SingleTrackKinematics(SingleTrackModelBase[SingleTrackStep]):
             accel=accel,
         )
 
-        return SingleTrackStep(state, control)
+        return state
+
+    def step(
+        self, state: State, control: VehicleControl, *, interval: int | None = None
+    ) -> SingleTrackStep:
+        """Advance the state by the given interval in ms or the model's default.
+
+        Supply steering in radians and longitudinal acceleration in m/s² as a VehicleControl.
+        Return the next state and the applied controls after clipping.
+        """
+        control, interval = self._step_inputs(control, interval)
+        return SingleTrackStep(self._step(state, control, interval), control)
 
     def verify_state(self, state: State, last_state: State, interval: int = None) -> bool:
         """This function provides a very rough check for the state transition.

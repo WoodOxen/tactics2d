@@ -115,7 +115,7 @@ class SingleTrackModelBase(PhysicsModelBase[StepResultT]):
                 frame difference when None.
             grip (float, optional): Grip-limit ``mu * g`` (m/s^2). When set and the vehicle
                 moves forward, the extreme-steer heading advance is capped like the model's
-                ``step`` does.
+                ``_step`` does.
 
         Returns:
             True if the transition looks reachable, False otherwise.
@@ -135,7 +135,7 @@ class SingleTrackModelBase(PhysicsModelBase[StepResultT]):
         beta_range = np.arctan(self.lr / self.wheel_base * steer_range)
 
         # Per-step yaw advance for the extreme steering angles. When a grip limit (grip) is
-        # set, cap the yaw magnitude like step does (|phi_dot| <= grip / v).
+        # set, cap the yaw magnitude like _step does (|phi_dot| <= grip / v).
         yaw_step = last_speed / self.wheel_base * np.sin(beta_range) * dt
         if grip is not None and last_speed > 0:
             yaw_limit = grip / last_speed * dt

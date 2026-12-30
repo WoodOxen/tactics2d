@@ -8,8 +8,9 @@ Keep the recording ID and time origin stable across batches. Use a new or empty 
 
 <!-- --8<-- [start:export] -->
 ```python
+from tactics2d.map.extraction import MapFilter
 from tactics2d.scenario import (
-    MapFilter, ParticipantFilter, Region, Scenario, ScenarioBuilder, validate_manifests,
+    ParticipantFilter, Region, Scenario, ScenarioBuilder, validate_manifests,
 )
 
 builder = ScenarioBuilder(people, map_, times, recording_id="av2/recording-01")
@@ -34,8 +35,9 @@ python docs/tutorial/export_scenario.py "$AV2_SCENE" samples --workers 2
 <!-- --8<-- [end:cli] -->
 
 Use `--format pt` for PyTorch. Pass a TacticsNet YAML file (requires PyYAML) or a research
-profile JSON with `--config`. See [export_config](../api/scenario.md#tactics2d.scenario.ScenarioBuilder.export_config)
-for timing fields and units.
+profile JSON with `--config`. The Python API accepts a mapping via [`export_config`](../api/scenario.md#tactics2d.scenario.ScenarioBuilder.export_config).
+Research profiles use `sample_rate_hz` and the sum of `history_steps` and `future_steps`.
+At 10 Hz, 40 or 80 steps give 4 or 8 seconds.
 
 ## Choose participants and map coverage
 

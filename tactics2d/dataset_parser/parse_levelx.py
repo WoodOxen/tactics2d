@@ -82,11 +82,29 @@ class LevelXParser:
         return row
 
     def get_location(self, file: int | str, folder: str | Path) -> int:
-        """Return the location ID for a recording number or CSV filename."""
+        """Retrieve the location of a LevelX recording.
+
+        Args:
+            file: Recording number or CSV filename. The parser extracts the integer ID
+                to locate `%02d_recordingMeta.csv`.
+            folder: The path to the folder containing the trajectory data.
+
+        Returns:
+            The location ID from the recording metadata.
+        """
         return int(self._recording_meta(_get_file_id(file), folder)["locationId"])
 
     def get_time_range(self, file: int | str, folder: str | Path) -> tuple[int, int]:
-        """Return the inclusive first and last track timestamps in milliseconds."""
+        """Get the time range of a single trajectory data file.
+
+        Args:
+            file: Recording number or CSV filename. The parser extracts the integer ID
+                to locate `%02d_tracksMeta.csv`.
+            folder: The path to the folder containing the trajectory data.
+
+        Returns:
+            Inclusive first and last track timestamps in milliseconds.
+        """
         file_id = _get_file_id(file)
         tracks = pd.read_csv(Path(folder) / f"{file_id:02d}_tracksMeta.csv")
         return int(tracks["initialFrame"].min() * 40), int(tracks["finalFrame"].max() * 40)
@@ -126,15 +144,17 @@ class LevelXParser:
         """Read measured LevelX trajectories at 25 Hz.
 
         Args:
-            file: Recording number or CSV filename.
-            folder: Directory containing the tracks and tracksMeta CSVs. highD
-                also requires recordingMeta for the position transform.
-            time_range: Optional inclusive observation bounds in milliseconds.
-            ids: Optional track IDs to include.
+            file: Recording number or CSV filename. The parser extracts the integer ID
+                to locate `%02d_tracks.csv` and `%02d_tracksMeta.csv`.
+            folder: Directory containing the trajectory data. highD also requires
+                `%02d_recordingMeta.csv` for the position transform.
+            time_range: Inclusive bounds in milliseconds. If omitted, parse the whole recording.
+            ids: Track IDs to include. If omitted, parse all tracks in the selected time range.
 
         Returns:
-            Participants by integer ID and inclusive millisecond bounds. Each
-            participant retains its original `category` and `source_dimensions`
+            Participants by integer ID and inclusive millisecond bounds. The bounds
+            are `(inf, -inf)` when no observations match. Each participant retains
+            its original `category` and `source_dimensions`
             (length, width in metres, with missing measurements set to None).
             Positions, headings and motion vectors use the map axes. For highD,
             source_vy (m/s) and source_ay (m/s²) retain the original y components.

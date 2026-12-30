@@ -13,6 +13,14 @@ from tactics2d.map.element import Map, RoadLine
 class GISParser:
     """Read NGSIM line features in feet as two-dimensional roadlines in metres."""
 
+    @staticmethod
+    def _roadlines(geometries, start):
+        """Expand line features in file order and convert their coordinates together."""
+        parts = shapely.get_parts(geometries)
+        lines = shapely.transform(parts, lambda xy: xy * 0.3048, include_z=False)
+        for id_, line in enumerate(lines, start):
+            yield RoadLine(str(id_), geometry=line, color="black", width=1.0)
+
     def parse(self, file_path: str | list[str]) -> Map:
         """Read line features, assigning IDs in file, feature, and part order.
 
@@ -32,9 +40,7 @@ class GISParser:
                 is_line = (types == GeometryType.LINESTRING) | (
                     types == GeometryType.MULTILINESTRING
                 )
-                parts = shapely.get_parts(geometries[is_line])
-                lines = shapely.transform(parts, lambda xy: xy * 0.3048, include_z=False)
-                for id_, line in enumerate(lines, len(map_.roadlines)):
-                    map_.add_roadline(RoadLine(str(id_), geometry=line, color="black", width=1.0))
+                for roadline in self._roadlines(geometries[is_line], len(map_.roadlines)):
+                    map_.add_roadline(roadline)
 
         return map_

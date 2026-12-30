@@ -26,7 +26,8 @@
 - `RoadTransition` replaces `LaneAdapter` and `JunctionApproach`. Set direction on the generator and call `build()` in place of `build_between()`.
 - Curve evaluators take a keyword-only sample count including both endpoints. Vehicle-path planners now expose `get_all_paths()` and paths expose `sample()`.
 - BITS, InterSim, LimSim and SMART share a rollout API that reports the time window, completed steps and termination reason. New metadata arguments are keyword-only.
-- Import route extraction from `tactics2d.routing` and road generators from `tactics2d.map.generator`. Import `FrontendRenderer` from `tactics2d.display.renderers.web` and call `preview_dataset()` for any supported dataset.
+- Import submodules explicitly. Use `tactics2d.map.element` for `Map`, `tactics2d.map.extraction` for `MapFilter` and `tactics2d.map.generator` for road generators and `get_standard` / `set_standard`.
+- Import route extraction from `tactics2d.routing` and `FrontendRenderer` from `tactics2d.display.renderers.web`. Call `preview_dataset()` for any supported dataset.
 - Map imports use batched spatial updates, WOMD loads scenarios on demand and behavior models reuse unchanged inputs within a rollout.
 
 ### Fixed

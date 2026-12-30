@@ -9,8 +9,8 @@ import json
 from pathlib import Path
 
 from tactics2d.dataset_parser import Argoverse2Parser
+from tactics2d.map.extraction import MapFilter
 from tactics2d.scenario import (
-    MapFilter,
     ParticipantFilter,
     Region,
     Scenario,

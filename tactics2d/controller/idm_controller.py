@@ -56,9 +56,17 @@ class IDMController(ControllerBase):
         self.delta = delta
 
     def step(self, ego_state: State, *, leading_state: State | None = None) -> VehicleControl:
-        """Return zero steering and IDM acceleration.
+        """Compute control commands using IDM.
 
-        Supply `leading_state` to follow a vehicle, or omit it for free-flow acceleration.
+        Args:
+            ego_state: Current state of the ego vehicle.
+            leading_state: State of the leading vehicle. If None, free-flow acceleration is used.
+
+        Returns:
+            VehicleControl: Zero steering and longitudinal acceleration in m/s².
+
+        Raises:
+            TypeError: If a supplied leading_state is not a State.
         """
         if leading_state is None:
             # Free-flow acceleration: a_max * [1 - (v/v_des)^δ]
@@ -73,13 +81,13 @@ class IDMController(ControllerBase):
         else:
             if not isinstance(leading_state, State):
                 raise TypeError("leading_state must be a State instance")
-            # Car following adds the gap penalty to the free-flow calculation.
+            # Car-following acceleration
             acceleration = self._idm_acceleration(ego_state, leading_state)
 
         # Clip acceleration to physical limits
         acceleration = np.clip(acceleration, -self.comfortable_deceleration, self.max_acceleration)
 
-        # IDM controls longitudinal motion only, so the steering command stays at zero.
+        # IDM is purely longitudinal, no steering control
         return VehicleControl(0.0, acceleration)
 
     def _idm_acceleration(self, ego_state: State, leading_state: State) -> float:
