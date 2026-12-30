@@ -222,6 +222,29 @@ def _adjacent_nodes():
     return [(i, lat, lon) for i, (lat, lon) in enumerate(coords, 1)]
 
 
+def test_lanelet2_dispatches_relations_by_type_only(tmp_path):
+    ways = [(11, [1, 2]), (12, [3, 4])]
+    # A name can look like a relation type, even when a route refers to a real lane.
+    route = (
+        31,
+        [("relation", 21, "refers")],
+        [
+            ("name", "regulatory_element"),
+            ("type", "route"),
+            ("subtype", "speed_limit"),
+            ("speed_limit", "36"),
+        ],
+    )
+    untyped = (32, [("way", 11, "left"), ("way", 12, "right")], [("name", "lanelet")])
+    lane = _lanelet(21, 11, 12)
+    map_ = _parse_lanelets(tmp_path, _adjacent_nodes(), ways, [route, untyped, lane])
+
+    assert not map_.regulations
+    assert set(map_.lanes) == {21}
+    assert not map_.lanes[21].regulatory_ids
+    assert map_.lanes[21].speed_limit is None
+
+
 @pytest.mark.smoke
 def test_lanelet2_resolves_speed_members_and_respects_lane_tags(tmp_path):
     first = _lanelet(21, 11, 12)

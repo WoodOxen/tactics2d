@@ -14,6 +14,9 @@
 如果起点所在的车道都禁止该车通行，车辆会停在原地。没有可通行的后继车道时，车辆会在出口前停车。
 LimSim 换道前还会检查目标车道和换道位置的标线。
 
+设置 `LimSimConfig(use_frenet_refinement=True)` 后，即使没有其他车辆，LimSim 也会检查规划路线上的停车标志和红灯。
+信号灯状态以规划时刻为准。Frenet 轨迹精化默认关闭。
+
 ## 场景预测与闭环仿真
 
 --8<-- "docs/api/behavior.md:scenario"

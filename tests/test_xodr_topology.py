@@ -58,6 +58,27 @@ def _network(tmp_path, elements):
     return _parse(path)
 
 
+def test_parse_after_invalid_lane_preserves_ids_and_references(tmp_path):
+    valid = tmp_path / "valid.xodr"
+    invalid = tmp_path / "invalid.xodr"
+    road = _road(1, _section(0, right=_lane(-1)))
+    valid.write_text(f"<OpenDRIVE>{road}</OpenDRIVE>")
+    # The second road fails after the parser has allocated IDs for the first road.
+    bad_road = _road(2, _section(0, right=_lane(1)), x=20)
+    invalid.write_text(f"<OpenDRIVE>{road}{bad_road}</OpenDRIVE>")
+
+    parser = XODRParser()
+    before = parser.parse(str(valid))
+    with pytest.raises(ValueError):
+        parser.parse(str(invalid))
+    after = parser.parse(str(valid))
+
+    (lane_id,) = before.lanes
+    assert set(after.lanes) == {lane_id}
+    assert after.roadlines.keys() == before.roadlines.keys()
+    assert after.lanes[lane_id].line_ids == before.lanes[lane_id].line_ids
+
+
 @pytest.mark.parametrize("rule, forward", [("RHT", -1), ("LHT", 1)])
 def test_lane_geometry_and_neighbors_follow_travel(tmp_path, rule, forward):
     right_lanes = _lane(-1) + _lane(-2) + _lane(-3, direction="reversed")

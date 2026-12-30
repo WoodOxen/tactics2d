@@ -149,7 +149,9 @@ Python 端用 `FrontendRenderer(host=..., port=...)` 连接。
 ### 100 Hz 帧率
 
 `max_fps` 将发布频率限制在 1 至 100 Hz。`FrontendRenderer` 默认等待浏览器确认或超时，繁忙时可能丢帧。
-`wait_ack=False` 可跳过等待，`drop_if_busy=False` 可关闭服务端繁忙检查。浏览器仍可能跳过中间帧。
+`wait_ack=False` 可跳过等待，`drop_if_busy=False` 可关闭服务端繁忙检查。浏览器按顺序应用每次更新，可以合并多次更新后再绘制。
+服务端跳过发送时仍会合并变化，在收到上一帧的确认或下次发送时补发完整快照。即使丢掉的是最后一帧，浏览器也能收到最终状态。
+用 `send_frame(**row["payload"])` 回放录制文件时，标记为 `replace_state=True` 的快照会替换所有传感器及其地图对象。
 
 ## 统一显示后端
 

@@ -23,7 +23,7 @@ from .config import LimSimConfig
 from .decision_search import LimSimDecisionSearch
 from .decision_state import AgentDecisionState, states_to_trajectory
 from .frenet_planner import FrenetTrajectoryPlanner
-from .interaction import InteractionGraph, first_collision_info
+from .interaction import InteractionGraph
 from .lane_follower import LaneFollower
 from .scene import SceneBuilder
 
@@ -57,7 +57,7 @@ class LimSimBehaviorModel(BehaviorModelBase):
         participants: Dict[object, object],
         map_: Optional[Map],
         frame: int,
-        route_map: Dict[object, Tuple[str, ...]],
+        route_map: Dict[object, Tuple[str | int, ...]],
         agent_ids: Optional[Iterable[object]] = None,
         background_agent_ids: Optional[Iterable[object]] = None,
         roi_center: Optional[Sequence[float]] = None,
@@ -67,6 +67,9 @@ class LimSimBehaviorModel(BehaviorModelBase):
         last_planned_trajectories: Optional[Dict[object, Trajectory]] = None,
     ) -> LimSimPlanResult:
         """Plan future trajectories for active agents at one frame.
+
+        When Frenet refinement is enabled, controlled vehicles also check
+        upcoming stop signs and signal states at the planning timestamp.
 
         Args:
             participants: Tactics2D traffic participants keyed by agent id.
@@ -191,18 +194,9 @@ class LimSimBehaviorModel(BehaviorModelBase):
                     for key, trajectory in rough_trajectories.items()
                     if key != agent.agent_id and key not in final_state_trajectories
                 )
-                if (
-                    action.is_lane_change
-                    or not planned_states
-                    or any(
-                        first_collision_info([planned_states, obstacle]) is not None
-                        for obstacle in obstacles
-                        if obstacle
-                    )
-                ):
-                    planned_states = self.trajectory_planner.plan(
-                        agent, action, map_, obstacles, time_ms=frame
-                    )
+                planned_states = self.trajectory_planner._refine(
+                    agent, action, map_, obstacles, time_ms=frame, rough_states=planned_states
+                )
                 final_state_trajectories[agent.agent_id] = planned_states
             result.trajectories[agent.agent_id] = states_to_trajectory(
                 agent.agent_id, planned_states, frame, self.config.dt
@@ -216,7 +210,7 @@ class LimSimBehaviorModel(BehaviorModelBase):
         map_: Optional[Map],
         frame: int,
         agent_ids: Optional[Iterable[object]] = None,
-        route_map: Optional[Dict[object, Tuple[str, ...]]] = None,
+        route_map: Optional[Dict[object, Tuple[str | int, ...]]] = None,
         background_agent_ids: Optional[Iterable[object]] = None,
     ) -> Dict[object, Trajectory]:
         """Plan future trajectories for selected agents.
@@ -252,7 +246,7 @@ class LimSimBehaviorModel(BehaviorModelBase):
         controlled_ids: Optional[Iterable[object]] = None,
         *,
         horizon_ms: Optional[int] = None,
-        route_map: Optional[Dict[object, Tuple[str, ...]]] = None,
+        route_map: Optional[Dict[object, Tuple[str | int, ...]]] = None,
     ) -> TrajectoryRolloutResult:
         """Replay one vehicle's future in a receding-horizon loop.
 

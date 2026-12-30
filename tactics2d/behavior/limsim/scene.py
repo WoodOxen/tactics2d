@@ -34,7 +34,7 @@ class SceneBuilder:
         map_: Optional[Map],
         frame: int,
         agent_ids: Optional[Iterable[object]] = None,
-        route_map: Optional[Dict[object, Tuple[str, ...]]] = None,
+        route_map: Optional[Dict[object, Tuple[str | int, ...]]] = None,
     ) -> Dict[object, AgentDecisionState]:
         """Extract active participants at a frame as decision states.
 
@@ -98,9 +98,9 @@ class SceneBuilder:
         self,
         map_: Optional[Map],
         state: State,
-        route_lane_ids: Iterable[str] = (),
+        route_lane_ids: Iterable[str | int] = (),
         candidate_lane_ids=None,
-    ) -> Optional[str]:
+    ) -> str | int | None:
         if map_ is None:
             return None
         return map_.match_lane(
@@ -115,7 +115,7 @@ class SceneBuilder:
         )
 
     def _project_on_lane(
-        self, map_: Optional[Map], lane_id: Optional[str], point
+        self, map_: Optional[Map], lane_id: str | int | None, point
     ) -> Tuple[float, float]:
         if map_ is None or lane_id is None or lane_id not in map_.lanes:
             return 0.0, 0.0

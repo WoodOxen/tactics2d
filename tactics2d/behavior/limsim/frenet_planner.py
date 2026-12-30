@@ -11,15 +11,24 @@ from typing import Sequence
 import numpy as np
 from shapely.geometry import LineString, Point
 
-from tactics2d.geometry import frenet, polyline, spatial
+from tactics2d.geometry import frenet, spatial
 from tactics2d.geometry.frenet import FrenetPoint, ReferencePath
 from tactics2d.map.element import Map
+from tactics2d.map.element.lane import _lane_id_key
 from tactics2d.map.query import SemanticMapQuery, StopTarget
 
 from .action import LimSimAction
 from .config import LimSimConfig
 from .decision_state import AgentDecisionState
-from .lane_follower import LaneFollower, lane_change_target, route_end, route_for_agent
+from .interaction import first_collision_info
+from .lane_follower import LaneFollower, _route_path, lane_change_target, route_end, route_for_agent
+
+_ConflictPoints = dict[tuple[str | int, str | int], list[Point]]
+
+
+def _obstacle_lane_id(obstacle: Sequence[AgentDecisionState]) -> str | int | None:
+    """Keep the first matched lane, including integer zero, for both lookup and scoring."""
+    return next((state.lane_id for state in obstacle if state.lane_id is not None), None)
 
 
 @dataclass
@@ -96,7 +105,6 @@ class FrenetTrajectoryPlanner:
     def __init__(self, config: LimSimConfig):
         self.config = config
         self.fallback = LaneFollower(config)
-        self._ref_path_cache = {}
 
     def plan(
         self,
@@ -107,21 +115,43 @@ class FrenetTrajectoryPlanner:
         time_ms: int | None = None,
     ) -> list[AgentDecisionState]:
         """Generate a final trajectory for one agent after the behavior action is fixed."""
+        return self._refine(agent, action, map_, obstacle_trajectories, time_ms)
 
+    def _refine(
+        self,
+        agent: AgentDecisionState,
+        action: LimSimAction,
+        map_: Map | None,
+        obstacle_trajectories: Sequence[Sequence[AgentDecisionState]],
+        time_ms: int | None,
+        rough_states: list[AgentDecisionState] | None = None,
+    ) -> list[AgentDecisionState]:
+        """Reuse a collision-free longitudinal rollout only after checking required stops."""
+        if rough_states and (
+            action.is_lane_change
+            or any(
+                first_collision_info([rough_states, obstacle]) is not None
+                for obstacle in obstacle_trajectories
+                if obstacle
+            )
+        ):
+            rough_states = None
+        if rough_states and (map_ is None or not map_.regulations):
+            return rough_states
         agent = agent.with_lane_access(self.config.respect_lane_access and map_ is not None)
-        reference_path = _reference_path_from_agent(
-            agent, map_, self.config, cache=self._ref_path_cache
-        )
+        reference_path = _reference_path_from_agent(agent, map_, self.config)
         if reference_path is None or reference_path.path.length <= 1e-6:
-            return self.fallback.rollout(agent, action, map_)
+            return rough_states or self.fallback.rollout(agent, action, map_)
         start = reference_path.cartesian_to_frenet(agent.x, agent.y)
         if abs(start.d) > self.config.max_lateral_offset_for_lane_rollout:
-            return self.fallback.rollout(agent, action, map_)
+            return rough_states or self.fallback.rollout(agent, action, map_)
 
         # --- pre-compute map queries shared across all candidates ---
         stop_target_info = self._nearest_required_stop_target(
             agent, reference_path, map_, time_ms=time_ms
         )
+        if rough_states and stop_target_info is None:
+            return rough_states
         conflict_points_cache = self._build_conflict_cache(
             reference_path, map_, obstacle_trajectories
         )
@@ -196,17 +226,15 @@ class FrenetTrajectoryPlanner:
         reference_path: ReferencePath,
         map_: Map | None,
         obstacle_trajectories: Sequence[Sequence[AgentDecisionState]],
-    ) -> dict[tuple[str, str], list[Point]]:
+    ) -> _ConflictPoints:
         """Pre-compute conflict points for all (ref_lane, obs_lane) pairs."""
-        cache: dict[tuple[str, str], list[Point]] = {}
+        cache: _ConflictPoints = {}
         if map_ is None or not obstacle_trajectories:
             return cache
         query = SemanticMapQuery(map_)
         ref_lane_ids = set(reference_path.lane_ids)
         for obstacle in obstacle_trajectories:
-            if not obstacle:
-                continue
-            obs_lane_id = next((s.lane_id for s in obstacle if s.lane_id), None)
+            obs_lane_id = _obstacle_lane_id(obstacle)
             if obs_lane_id is None:
                 continue
             for lane_id in ref_lane_ids:
@@ -224,7 +252,7 @@ class FrenetTrajectoryPlanner:
         obstacle_trajectories: Sequence[Sequence[AgentDecisionState]] = (),
         time_ms: int | None = None,
         stop_target_info: tuple[StopTarget, float] | None = None,
-        conflict_points_cache: dict[tuple[str, str], list[Point]] | None = None,
+        conflict_points_cache: _ConflictPoints | None = None,
         obstacle_footprints: list[list[object]] | None = None,
     ) -> list[_FrenetCandidate]:
         agent = agent.with_lane_access(self.config.respect_lane_access and map_ is not None)
@@ -238,7 +266,7 @@ class FrenetTrajectoryPlanner:
                 neighbors = SemanticMapQuery(map_).get_passable_neighbors(
                     agent.lane_id, direction, s=start.s
                 )
-                target = min(neighbors, default=None)
+                target = min(neighbors, key=_lane_id_key, default=None)
             if target is None:
                 return []
         end = route_end(agent, map_, reference_path.lane_ids, reference_path.path, start.s)
@@ -412,7 +440,7 @@ class FrenetTrajectoryPlanner:
         map_: Map | None = None,
         time_ms: int | None = None,
         stop_target_info: tuple[StopTarget, float] | None = None,
-        conflict_points_cache: dict[tuple[str, str], list[Point]] | None = None,
+        conflict_points_cache: _ConflictPoints | None = None,
         obstacle_footprints: list[list[object]] | None = None,
     ) -> float:
         cost = 0.0
@@ -478,7 +506,7 @@ class FrenetTrajectoryPlanner:
         map_: Map | None = None,
         time_ms: int | None = None,
         stop_target_info: tuple[StopTarget, float] | None = None,
-        conflict_points_cache: dict[tuple[str, str], list[Point]] | None = None,
+        conflict_points_cache: _ConflictPoints | None = None,
         obstacle_footprints: list[list[object]] | None = None,
     ) -> _FrenetCandidate:
         states = [
@@ -578,7 +606,7 @@ class FrenetTrajectoryPlanner:
         obstacle_trajectories: Sequence[Sequence[AgentDecisionState]],
         map_: Map | None,
         time_ms: int | None = None,
-        conflict_points_cache: dict[tuple[str, str], list[Point]] | None = None,
+        conflict_points_cache: _ConflictPoints | None = None,
         obstacle_footprints: list[list[object]] | None = None,
     ) -> _FrenetCandidate:
         _, stop_s = stop_target_info
@@ -672,16 +700,14 @@ class FrenetTrajectoryPlanner:
         reference_path: ReferencePath,
         map_: Map,
         obstacle_trajectories: Sequence[Sequence[AgentDecisionState]],
-        conflict_points_cache: dict[tuple[str, str], list[Point]] | None = None,
+        conflict_points_cache: _ConflictPoints | None = None,
     ) -> float:
         if not states or not obstacle_trajectories:
             return 0.0
         lane_ids = set(reference_path.lane_ids)
         cost = 0.0
         for obstacle in obstacle_trajectories:
-            if not obstacle:
-                continue
-            obstacle_lane_id = next((state.lane_id for state in obstacle if state.lane_id), None)
+            obstacle_lane_id = _obstacle_lane_id(obstacle)
             if obstacle_lane_id is None:
                 continue
             conflict_points: list[Point] = []
@@ -727,46 +753,22 @@ def _lane_width(lane, default_width: float) -> float:
 
 
 def _reference_path_from_agent(
-    agent: AgentDecisionState, map_: Map | None, config: LimSimConfig, cache: dict | None = None
+    agent: AgentDecisionState, map_: Map | None, config: LimSimConfig
 ) -> ReferencePath | None:
-    """Build a generic reference path from LimSim agent state and map context.
-
-    Args:
-        cache: Optional ``dict`` keyed by ``(id(map_), tuple(route_lanes))``
-            that stores ``(path_array, route_lanes_tuple, lane_width)`` to
-            avoid rebuilding identical lane centerline concatenations.
-    """
+    """Align the current route to the agent without changing its travel-oriented geometry."""
 
     if map_ is None or agent.lane_id is None or agent.lane_id not in map_.lanes:
         return None
 
-    route_lanes_tuple = route_for_agent(agent, map_, config)
-    if not route_lanes_tuple:
+    route_lanes = route_for_agent(agent, map_, config)
+    path = _route_path(map_, route_lanes)
+    if path is None:
         return None
     lane_width = _lane_width(map_.lanes[agent.lane_id], config.default_lane_width)
-
-    # --- check cache for pre-built centerline concatenation ---
-    cache_key = (id(map_), route_lanes_tuple)
-    if cache is not None and cache_key in cache:
-        cached_array, _, cached_width = cache[cache_key]
-        path_array = cached_array.copy()  # copy before alignment may reverse
-        lane_width = cached_width
-    else:
-        centerlines = []
-        for lane_id in route_lanes_tuple:
-            centerline = map_.lanes[lane_id].centerline()
-            centerlines.append(
-                np.asarray(centerline.coords, dtype=float) if centerline is not None else None
-            )
-        path_array = polyline.concatenate(centerlines)
-        if path_array is None or len(path_array) < 2:
-            return None
-        if cache is not None:
-            cache[cache_key] = (path_array.copy(), route_lanes_tuple, lane_width)
-
-    path_array = frenet.align_path_with_heading(path_array, agent.x, agent.y, agent.heading)
-
-    return frenet.ReferencePath(LineString(path_array), route_lanes_tuple, lane_width=lane_width)
+    points = frenet.align_path_with_heading(
+        np.asarray(path.coords), agent.x, agent.y, agent.heading
+    )
+    return ReferencePath(LineString(points), route_lanes, lane_width=lane_width)
 
 
 def _footprint(state: AgentDecisionState):

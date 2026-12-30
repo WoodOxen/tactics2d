@@ -20,6 +20,9 @@ from shapely.geometry import LineString, MultiLineString, Polygon
 from tactics2d.map.element import Area, Lane, Map, Node, Regulatory, RoadLine
 from tactics2d.map.element.speed_limit import speed_limit_mps
 
+# Skip a malformed element without losing the rest of the map.
+_RECOVERABLE_ERRORS = (KeyError, IndexError, ValueError, SyntaxError)
+
 
 class _AreaMembers(NamedTuple):
     id_: int
@@ -739,13 +742,31 @@ class OSMParser:
             self._load_elements(xml_root, map_, projector, origin)
         return map_
 
+    def _load_lanelet_relations(self, xml_root: ET.Element, map_: Map) -> None:
+        """Register lanelets and areas before the rules that refer to them."""
+        rules = []
+        for relation in xml_root.iterfind("relation"):
+            if relation.get("action") == "delete":
+                continue
+            try:
+                kind = self._get_tags(relation).get("type")
+                if kind == "lanelet":
+                    map_.add_lane(self._parse_lane_lanelet2(relation, map_))
+                elif kind in ("multipolygon", "area"):
+                    map_.add_area(self._parse_area_lanelet2(relation, map_))
+                elif kind == "regulatory_element":
+                    rules.append(relation)
+            except _RECOVERABLE_ERRORS as error:
+                logging.warning("Skipping relation %s: %s", relation.get("id"), error)
+
+        for relation in rules:
+            try:
+                map_.add_regulatory(self._parse_regulatory_lanelet2(relation))
+            except _RECOVERABLE_ERRORS as error:
+                logging.warning("Skipping relation %s: %s", relation.get("id"), error)
+
     def _load_elements(self, xml_root, map_: Map, projector: Proj | None, origin: tuple | None):
         self._load_nodes(xml_root, map_, projector, origin)
-
-        # A single malformed element (missing node reference, empty member
-        # list, degenerate geometry) degrades to a warning instead of
-        # aborting the whole map.
-        recoverable_errors = (KeyError, IndexError, ValueError, SyntaxError)
 
         if self.lanelet2:
             for xml_node in xml_root.findall("way"):
@@ -753,35 +774,10 @@ class OSMParser:
                     continue
                 try:
                     map_.add_roadline(self._parse_roadline_lanelet2(xml_node, map_))
-                except recoverable_errors as error:
+                except _RECOVERABLE_ERRORS as error:
                     logging.warning("Skipping way %s: %s", xml_node.attrib.get("id"), error)
 
-            for xml_node in xml_root.findall("relation"):
-                if xml_node.get("action") == "delete":
-                    continue
-                for tag in xml_node.findall("tag"):
-                    try:
-                        if tag.attrib["v"] == "lanelet":
-                            map_.add_lane(self._parse_lane_lanelet2(xml_node, map_))
-                        elif tag.attrib["v"] in ["multipolygon", "area"]:
-                            map_.add_area(self._parse_area_lanelet2(xml_node, map_))
-                    except recoverable_errors as error:
-                        logging.warning(
-                            "Skipping relation %s: %s", xml_node.attrib.get("id"), error
-                        )
-
-            for xml_node in xml_root.findall("relation"):
-                if xml_node.get("action") == "delete":
-                    continue
-                for tag in xml_node.findall("tag"):
-                    if tag.attrib["v"] == "regulatory_element":
-                        try:
-                            map_.add_regulatory(self._parse_regulatory_lanelet2(xml_node))
-                        except recoverable_errors as error:
-                            logging.warning(
-                                "Skipping relation %s: %s", xml_node.attrib.get("id"), error
-                            )
-
+            self._load_lanelet_relations(xml_root, map_)
             if map_.regulations:
                 self._apply_speed_limits(map_)
             map_.build_lane_topology()
@@ -792,7 +788,7 @@ class OSMParser:
                     continue
                 try:
                     road_element = self._parse_way(xml_node, map_)
-                except recoverable_errors as error:
+                except _RECOVERABLE_ERRORS as error:
                     logging.warning("Skipping way %s: %s", xml_node.attrib.get("id"), error)
                     continue
 
@@ -806,7 +802,7 @@ class OSMParser:
                     continue
                 try:
                     road_element = self._parse_relation(xml_node, map_)
-                except recoverable_errors as error:
+                except _RECOVERABLE_ERRORS as error:
                     logging.warning("Skipping relation %s: %s", xml_node.attrib.get("id"), error)
                     continue
 

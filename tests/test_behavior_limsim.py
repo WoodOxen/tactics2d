@@ -377,7 +377,23 @@ def test_limsim_distinguishes_blocked_and_off_map_cars():
     assert model.predict(participants, None, 0)[1].last_state.y > 10
 
 
-def test_frenet_stops_on_red_and_passes_on_green():
+def test_predict_uses_edited_lane_geometry():
+    map_ = Map()
+    map_.add_lane(Lane("A", centerline=LineString([(0, 0), (0, 80)])))
+    model = LimSimBehaviorModel(LimSimConfig(dt=0.2, horizon_steps=5))
+
+    def endpoint(heading):
+        car = _vehicle(1, [0], 0, 0, heading=heading, speed=4)
+        return model.predict({1: car}, map_, 0)[1].last_state.location
+
+    # One second at 4 m/s on a straight lane, first north, then east.
+    assert endpoint(np.pi / 2) == pytest.approx((0, 4))
+    map_.lanes["A"].set_centerline(LineString([(0, 0), (80, 0)]))
+    assert endpoint(0) == pytest.approx((4, 0))
+
+
+@pytest.fixture
+def signal_map():
     map_ = _parallel_map()
     states = [{"time_ms": 0, "state": "red"}, {"time_ms": 5000, "state": "green"}]
     map_.add_regulatory(
@@ -388,11 +404,57 @@ def test_frenet_stops_on_red_and_passes_on_green():
             custom_tags={"lane_id": "A", "states": states},
         )
     )
+    return map_
+
+
+@pytest.mark.parametrize("refine", [True, False])
+def test_predict_checks_the_signal_at_the_planning_time(refine, signal_map):
+    config = LimSimConfig(
+        dt=0.2, horizon_steps=20, frenet_stop_distance_buffer=3, use_frenet_refinement=refine
+    )
+    model = LimSimBehaviorModel(config)
+
+    def predict(frame):
+        car = _vehicle(1, [frame], 1, 1, speed=4)
+        return model.predict({1: car}, signal_map, frame)[1].last_state
+
+    red = predict(0)
+    green = predict(5000)
+    # The signal is at 12 m. Without braking the car reaches 1 + 4 * 4 = 17 m.
+    assert (red.y, red.speed) == pytest.approx((9, 0) if refine else (17, 4))
+    assert (green.y, green.speed) == pytest.approx((17, 4))
+
+
+def test_plan_checks_stop_sign_on_successor_after_search(seeded_search):
+    map_ = Map()
+    map_.add_lane(_lane("A", 0, 2, 0, 6))
+    map_.add_lane(_lane(0, 0, 2, 6, 80))
+    map_.lanes["A"].successors.add(0)
+    map_.add_regulatory(
+        Regulatory("sign", subtype="stop_sign", position=(1, 12), custom_tags={"lane_id": 0})
+    )
+    config = LimSimConfig(
+        dt=0.2,
+        horizon_steps=20,
+        frenet_stop_distance_buffer=3,
+        use_frenet_refinement=True,
+        search_single_agent_groups=True,
+        terminal_depth=1,
+        mcts_iterations=2,
+        candidate_actions=(LimSimAction.KS,),
+    )
+    result = LimSimBehaviorModel(config).plan({1: _vehicle(1, [0], 1, 1, speed=4)}, map_, 0, {})
+    assert (1,) in result.root_nodes
+    stopped = result.trajectories[1].last_state
+    assert (stopped.y, stopped.speed) == pytest.approx((9, 0))
+
+
+def test_frenet_stops_on_red_and_passes_on_green(signal_map):
     agent = AgentDecisionState(1, 1, 1, np.pi / 2, 4, lane_id="A")
     config = LimSimConfig(dt=0.2, horizon_steps=20, frenet_stop_distance_buffer=3)
     planner = FrenetTrajectoryPlanner(config)
-    red = planner.plan(agent, LimSimAction.KS, map_, time_ms=0)
-    green = planner.plan(agent, LimSimAction.KS, map_, time_ms=5000)
+    red = planner.plan(agent, LimSimAction.KS, signal_map, time_ms=0)
+    green = planner.plan(agent, LimSimAction.KS, signal_map, time_ms=5000)
 
     # Stopping from 4 m/s in 8 m requires 1 m/s² of deceleration over 4 s.
     assert (red[9].y, red[9].speed) == pytest.approx((7, 2))
@@ -430,9 +492,10 @@ def test_frenet_extends_stopped_obstacle_predictions():
     assert blocked[-1].speed == pytest.approx(0)
 
 
-def test_frenet_yields_within_the_conflict_window():
+@pytest.mark.parametrize("crossing_id", ["C", 0, "0"], ids=["letter", "zero", "text-zero"])
+def test_frenet_yields_within_the_conflict_window(crossing_id):
     map_ = _parallel_map()
-    map_.add_lane(Lane("C", centerline=LineString([(-30, 18), (30, 18)])))
+    map_.add_lane(Lane(crossing_id, centerline=LineString([(-30, 18), (30, 18)])))
     agent = AgentDecisionState(1, 1, 0, np.pi / 2, 6, lane_id="A")
     config = LimSimConfig(
         dt=0.2,
@@ -444,7 +507,9 @@ def test_frenet_yields_within_the_conflict_window():
 
     def crossing(arrival_s):
         return [
-            AgentDecisionState(2, 1 + 6 * (step * config.dt - arrival_s), 18, 0, 6, lane_id="C")
+            AgentDecisionState(
+                2, 1 + 6 * (step * config.dt - arrival_s), 18, 0, 6, lane_id=crossing_id
+            )
             for step in range(1, config.horizon_steps + 1)
         ]
 
@@ -464,6 +529,70 @@ def plan_limsim(request):
     if request.param == "follower":
         return LaneFollower(config).rollout
     return FrenetTrajectoryPlanner(config).plan
+
+
+@pytest.mark.parametrize("edit", ["update", "replace", "new_map"])
+def test_limsim_refreshes_changed_route(plan_limsim, edit):
+    map_ = Map()
+    map_.add_lane(Lane("A", centerline=LineString([(0, 0), (0, 40)])))
+    agent = AgentDecisionState(1, 0, 0, np.pi / 2, 4, lane_id="A")
+    # The two planners advance 3 s at 4 m/s. Only the travel direction changes.
+    north = plan_limsim(agent, LimSimAction.KS, map_)
+    assert north[-1].location == pytest.approx((0, 12))
+
+    east = LineString([(0, 0), (40, 0)])
+    if edit == "update":
+        map_.lanes["A"].set_centerline(east)
+    elif edit == "replace":
+        with pytest.warns(UserWarning):
+            map_.add_lane(Lane("A", centerline=east))
+    else:
+        map_ = Map()
+        map_.add_lane(Lane("A", centerline=east))
+    replanned = plan_limsim(agent.with_updates(heading=0), LimSimAction.KS, map_)
+    assert replanned[-1].location == pytest.approx((12, 0))
+
+
+def test_limsim_rebuilds_the_joined_path_after_an_edit_to_a_successor(plan_limsim):
+    map_ = Map()
+    map_.add_lane(Lane("A", centerline=LineString([(0, 0), (0, 5)])))
+    for lane_id in (0, "0"):
+        map_.add_lane(Lane(lane_id, centerline=LineString([(0, 5), (0, 40)])))
+        map_.lanes["A"].successors.add(lane_id)
+    agent = AgentDecisionState(1, 0, 0, np.pi / 2, 4, lane_id="A")
+
+    before = plan_limsim(agent, LimSimAction.KS, map_)
+    assert before[-1].route_lane_ids == ("A", 0)
+    assert before[-1].y == pytest.approx(12)
+
+    # Only the numeric branch is shortened. Keep the front bumper on the route.
+    map_.lanes[0].set_centerline(LineString([(0, 5), (0, 10)]))
+    after = plan_limsim(agent, LimSimAction.KS, map_)
+    assert after[-1].route_lane_ids == ("A", 0)
+    assert after[-1].y == pytest.approx(10 - agent.length / 2)
+    assert after[-1].speed == pytest.approx(0)
+
+
+def test_limsim_refreshes_width_after_boundary_edit():
+    map_ = _parallel_map()
+    lane = map_.lanes["A"]
+    lane.right_neighbors.add("B")
+    agent = AgentDecisionState(1, 1, 0, np.pi / 2, 4, lane_id="A")
+    config = LimSimConfig(dt=0.1, horizon_steps=20, frenet_lateral_offsets=(0,))
+    follower = LaneFollower(config)
+    planner = FrenetTrajectoryPlanner(config)
+
+    assert follower.rollout(agent, LimSimAction.LCR, map_)[-1].lane_id == "B"
+    assert planner.plan(agent, LimSimAction.LCR, map_)[-1].x == pytest.approx(3)
+
+    # Widen A from 2 m to 6 m without changing its centerline. The follower's
+    # 2.34 m lateral travel is now short of the boundary. Frenet targets B's center.
+    wide = _lane("A", -2, 4, 0, 80)
+    lane.left_side, lane.right_side, lane.geometry = wide.left_side, wide.right_side, wide.geometry
+    with pytest.warns(UserWarning):
+        map_.add_lane(_lane("B", 4, 6, 0, 80))
+    assert follower.rollout(agent, LimSimAction.LCR, map_)[-1].lane_id == "A"
+    assert planner.plan(agent, LimSimAction.LCR, map_)[-1].x == pytest.approx(5)
 
 
 def test_limsim_replans_from_the_last_valid_lane_of_a_hint(plan_limsim):

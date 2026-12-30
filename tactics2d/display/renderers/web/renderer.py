@@ -272,7 +272,10 @@ class FrontendRenderer:
         wait_ack: bool | None = None,
         ack_timeout: float | None = None,
         drop_if_busy: bool | None = None,
+        *,
+        replace_state: bool = False,
     ) -> dict[str, Any]:
+        """Publish a delta, or replace all streams with a complete recording snapshot."""
         # Pace against the previous send *start*; anchoring on completion would
         # add the request time to every interval and cap the rate below max_fps.
         min_interval = 1.0 / self.max_fps
@@ -288,6 +291,8 @@ class FrontendRenderer:
             payload["layout"] = layout
         if sensor_id_to_remove is not None:
             payload["sensor_id_to_remove"] = list(sensor_id_to_remove)
+        if replace_state:
+            payload["replace_state"] = True
 
         payload["remove_missing_sensors"] = remove_missing_sensors
         payload["wait_ack"] = self.wait_ack if wait_ack is None else wait_ack

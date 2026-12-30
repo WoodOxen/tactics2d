@@ -71,7 +71,7 @@ class LimSimRolloutRunner:
         start_frame: Optional[int] = None,
         controlled_ids: Optional[Iterable[object]] = None,
         *,
-        route_map: Optional[Dict[object, Tuple[str, ...]]] = None,
+        route_map: Optional[Dict[object, Tuple[str | int, ...]]] = None,
     ) -> TrajectoryRolloutResult:
         runner = TrajectoryReplayRunner(self.config.step_ms, self.horizon_ms)
 

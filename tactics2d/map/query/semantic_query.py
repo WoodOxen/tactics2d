@@ -99,8 +99,8 @@ class StopLine:
 class LaneConflict:
     """A conflict relation between two lanes inferred for planners."""
 
-    lane_id: str
-    conflict_lane_id: str
+    lane_id: str | int
+    conflict_lane_id: str | int
     points: tuple[Point, ...]
     inferred: bool = True
     source: str = "geometry"
@@ -475,10 +475,10 @@ class SemanticMapQuery:
 
     def get_conflict_lanes(
         self,
-        lane_id: str,
-        candidate_lane_ids: Iterable[str] | None = None,
+        lane_id: str | int,
+        candidate_lane_ids: Iterable[str | int] | None = None,
         angle_threshold: float = np.deg2rad(20.0),
-    ) -> list[str]:
+    ) -> list[str | int]:
         """Infer lanes whose centerlines geometrically conflict with a lane."""
 
         return [
@@ -490,8 +490,8 @@ class SemanticMapQuery:
 
     def get_junction_conflicts(
         self,
-        lane_id: str,
-        candidate_lane_ids: Iterable[str] | None = None,
+        lane_id: str | int,
+        candidate_lane_ids: Iterable[str | int] | None = None,
         angle_threshold: float = np.deg2rad(20.0),
     ) -> list[LaneConflict]:
         """Infer planner-facing lane conflicts from geometry and topology."""
@@ -501,57 +501,51 @@ class SemanticMapQuery:
         for other_lane_id in candidates:
             if other_lane_id == lane_id:
                 continue
-            if self.has_conflict(lane_id, other_lane_id, angle_threshold=angle_threshold):
-                conflicts.append(
-                    LaneConflict(
-                        lane_id=lane_id,
-                        conflict_lane_id=other_lane_id,
-                        points=tuple(self.get_conflict_points(lane_id, other_lane_id)),
-                    )
-                )
+            conflict = self._lane_conflict(lane_id, other_lane_id, angle_threshold)
+            if conflict is not None:
+                conflicts.append(conflict)
         return conflicts
 
     def has_conflict(
-        self, lane_id_a: str, lane_id_b: str, angle_threshold: float = np.deg2rad(20.0)
+        self, lane_id_a: str | int, lane_id_b: str | int, angle_threshold: float = np.deg2rad(20.0)
     ) -> bool:
         """Return whether two lanes have crossing or overlapping drive paths."""
 
+        return self._lane_conflict(lane_id_a, lane_id_b, angle_threshold) is not None
+
+    def _lane_conflict(
+        self, lane_id_a: str | int, lane_id_b: str | int, angle_threshold: float
+    ) -> LaneConflict | None:
         if self._are_directly_connected(lane_id_a, lane_id_b):
-            return False
+            return None
 
         line_a = self._lane_centerline(lane_id_a)
         line_b = self._lane_centerline(lane_id_b)
         if line_a is None or line_b is None:
-            return False
+            return None
 
         intersection = line_a.intersection(line_b)
         if intersection.is_empty:
-            lane_a = self.map.lanes.get(lane_id_a)
-            lane_b = self.map.lanes.get(lane_id_b)
-            if (
-                lane_a is None
-                or lane_b is None
-                or lane_a.geometry is None
-                or lane_b.geometry is None
-            ):
-                return False
-            intersection = lane_a.geometry.intersection(lane_b.geometry)
-            if intersection.is_empty:
-                return False
+            # Overlapping lane surfaces need not have a centerline crossing.
+            area_a = self.map.lanes[lane_id_a].geometry
+            area_b = self.map.lanes[lane_id_b].geometry
+            if area_a is None or area_b is None or not area_a.intersects(area_b):
+                return None
+            return LaneConflict(lane_id_a, lane_id_b, ())
 
-        conflict_points = self.get_conflict_points(lane_id_a, lane_id_b)
+        conflict_points = tuple(self._points_from_geometry(intersection))
         if not conflict_points:
-            return not intersection.is_empty
+            return LaneConflict(lane_id_a, lane_id_b, ())
 
         for point in conflict_points:
             heading_a = polyline.line_heading(line_a, line_a.project(point))
             heading_b = polyline.line_heading(line_b, line_b.project(point))
             angle = abs(np.arctan2(np.sin(heading_a - heading_b), np.cos(heading_a - heading_b)))
             if angle_threshold <= angle <= np.pi - angle_threshold:
-                return True
-        return False
+                return LaneConflict(lane_id_a, lane_id_b, conflict_points)
+        return None
 
-    def get_conflict_points(self, lane_id_a: str, lane_id_b: str) -> list[Point]:
+    def get_conflict_points(self, lane_id_a: str | int, lane_id_b: str | int) -> list[Point]:
         """Return geometric conflict points between two lane centerlines."""
 
         line_a = self._lane_centerline(lane_id_a)
@@ -615,7 +609,7 @@ class SemanticMapQuery:
         )
         return stop_line.geometry if stop_line is not None else None
 
-    def _lane_centerline(self, lane_id: str) -> LineString | None:
+    def _lane_centerline(self, lane_id: str | int) -> LineString | None:
         lane = self.map.lanes.get(lane_id)
         return lane.centerline() if lane is not None else None
 
@@ -647,7 +641,7 @@ class SemanticMapQuery:
             ids = list(dict.fromkeys(ids + [segment["roadline_id"] for segment in segments]))
         return ids
 
-    def _are_directly_connected(self, lane_id_a: str, lane_id_b: str) -> bool:
+    def _are_directly_connected(self, lane_id_a: str | int, lane_id_b: str | int) -> bool:
         lane_a = self.map.lanes.get(lane_id_a)
         lane_b = self.map.lanes.get(lane_id_b)
         if lane_a is None or lane_b is None:

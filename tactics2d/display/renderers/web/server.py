@@ -23,6 +23,8 @@ from typing import Any
 
 import orjson
 
+from .frames import FrameState
+
 try:
     from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
     from fastapi.responses import FileResponse, JSONResponse
@@ -65,19 +67,19 @@ class ConnectionManager:
 
     def __init__(self):
         self._clients = []
+        self._broadcast_lock = asyncio.Lock()
         self._ack_events = {}
         self._dropped_frames = 0
         self._last_ack = None
         self._last_ack_seq = None
-        self._last_frame_message = None
-        self._last_snapshot_message = None
+        self._state = FrameState()
+        self._latest_frame_id = None
         self._last_frame_id = None
-        self._last_frame_seq = None
+        self._last_frame_seq = 0
         # Publisher frame ids are not unique across concurrent streams (two
         # environments both number their frames 0, 1, 2, ...), so ack
         # bookkeeping is keyed by a server-wide publish sequence instead.
         self._publish_seq = 0
-        self._sensor_snapshots = {}
         self._recording_file = None
         self._recording_path: Path | None = None
         self._recording_frames = 0
@@ -102,13 +104,55 @@ class ConnectionManager:
     def is_render_busy(self) -> bool:
         return (
             self.client_count > 0
-            and self._last_frame_seq is not None
-            and self._last_ack_seq != self._last_frame_seq
+            and self._last_frame_seq > 0
+            and (self._last_ack_seq is None or self._last_ack_seq < self._last_frame_seq)
         )
+
+    @property
+    def _last_snapshot_message(self) -> dict | None:
+        if self._publish_seq == 0:
+            return None
+        return self._frame_message(self._state.snapshot())
+
+    def _frame_message(self, payload: dict) -> dict:
+        return {
+            "type": "frame.update",
+            "frame_id": self._latest_frame_id,
+            "seq": self._publish_seq,
+            "payload": payload,
+        }
+
+    def _mark_sent(self, message: dict) -> None:
+        self._last_frame_id = message["frame_id"]
+        self._last_frame_seq = message["seq"]
+
+    async def _broadcast_frame(self, message: dict) -> int:
+        self._mark_sent(message)
+        delivered = await self.broadcast(message)
+        if not delivered:
+            self.record_ack(message["frame_id"], message["seq"])
+        return delivered
+
+    async def _flush_pending_snapshot(self) -> None:
+        # A finite preview may end while the browser is busy. Catch it up on
+        # acknowledgement without recording or waiting on the same input twice.
+        if self._publish_seq > self._last_frame_seq and not self.is_render_busy:
+            await self._broadcast_frame(self._last_snapshot_message)
 
     async def connect(self, websocket):
         await websocket.accept()
-        self._clients.append(websocket)
+        # Capture the snapshot before the first send can yield. A concurrent
+        # publisher will then queue its delta behind this snapshot.
+        async with self._broadcast_lock:
+            self._clients.append(websocket)
+            snapshot = self._last_snapshot_message
+            if snapshot is not None and self.client_count == 1:
+                # This browser is the entire audience for any pending update.
+                self._mark_sent(snapshot)
+            greeting = {"type": "client.count", "clients": self.client_count}
+            await websocket.send_text(_json_dumps(greeting).decode("utf-8"))
+            if snapshot is not None:
+                await websocket.send_text(_json_dumps(snapshot).decode("utf-8"))
 
     async def disconnect(self, websocket):
         self._clients = [client for client in self._clients if client is not websocket]
@@ -116,20 +160,15 @@ class ConnectionManager:
     async def broadcast(self, message: dict) -> int:
         payload = _json_dumps(message).decode("utf-8")
         clients = tuple(self._clients)
-
+        # A slow send must not let a later delta reach another browser first.
         delivered = 0
-        stale_clients = []
-        for websocket in clients:
-            try:
-                await websocket.send_text(payload)
-                delivered += 1
-            except Exception:
-                stale_clients.append(websocket)
-
-        if stale_clients:
-            for websocket in stale_clients:
-                self._clients = [client for client in self._clients if client is not websocket]
-
+        async with self._broadcast_lock:
+            for websocket in clients:
+                try:
+                    await websocket.send_text(payload)
+                    delivered += 1
+                except Exception:
+                    await self.disconnect(websocket)
         return delivered
 
     async def publish_frame(
@@ -140,7 +179,12 @@ class ConnectionManager:
         ack_timeout: float = 0.05,
         drop_if_busy: bool = False,
     ) -> dict:
-        # Record before the busy check so the recording is not thinned by browser speed.
+        # Producers send changes relative to the preceding input, even if it
+        # was never displayed. Keep recording and state independent of delivery.
+        self._state.update(payload)
+        self._latest_frame_id = frame_id
+        self._publish_seq += 1
+        seq = self._publish_seq
         if self._recording_file is not None:
             self._write_recording_line(frame_id, payload)
 
@@ -154,26 +198,13 @@ class ConnectionManager:
                 "dropped_frames": self._dropped_frames,
             }
 
-        self._publish_seq += 1
-        seq = self._publish_seq
-        self._last_frame_id = frame_id
-        self._last_frame_seq = seq
-        self._last_frame_message = {
-            "type": "frame.update",
-            "frame_id": frame_id,
-            "seq": seq,
-            "payload": payload,
-        }
-        self._last_snapshot_message = {
-            "type": "frame.update",
-            "frame_id": frame_id,
-            "seq": seq,
-            "payload": self._snapshot_payload(payload),
-        }
-        delivered = await self.broadcast(self._last_frame_message)
+        # A delta only applies to its immediate predecessor.
+        if seq == self._last_frame_seq + 1:
+            message = self._frame_message(payload)
+        else:
+            message = self._last_snapshot_message
+        delivered = await self._broadcast_frame(message)
         acked = delivered == 0
-        if acked:
-            self.record_ack(frame_id, seq)
         if wait_ack and delivered > 0:
             acked = await self.wait_for_ack(seq, ack_timeout)
 
@@ -199,10 +230,8 @@ class ConnectionManager:
         self._recording_path = path
         self._recording_frames = 0
         # Seed with the merged snapshot so a replay starts with the complete scene.
-        if self._last_snapshot_message is not None:
-            self._write_recording_line(
-                self._last_snapshot_message["frame_id"], self._last_snapshot_message["payload"]
-            )
+        if self._publish_seq:
+            self._write_recording_line(self._latest_frame_id, self._state.snapshot())
 
     def stop_recording(self) -> dict:
         info = {
@@ -222,20 +251,24 @@ class ConnectionManager:
         self._recording_frames += 1
 
     def record_ack(self, frame_id: Any, seq: Any = None) -> None:
-        self._last_ack = frame_id
         if seq is None and frame_id is not None and frame_id == self._last_frame_id:
             # Legacy clients echo only the frame id; map it onto the latest
             # published frame (correct for the single-stream case they serve).
             seq = self._last_frame_seq
         if seq is None:
+            if self._last_ack_seq is None:
+                self._last_ack = frame_id
             return
         # Only advance: a slow second browser acking an older frame must not
         # flip the stream back to busy.
-        if self._last_ack_seq is None or seq > self._last_ack_seq:
-            self._last_ack_seq = seq
-        event = self._ack_events.pop(seq, None)
-        if event is not None:
-            event.set()
+        if self._last_ack_seq is not None and seq <= self._last_ack_seq:
+            return
+        self._last_ack_seq = seq
+        self._last_ack = frame_id
+        # One browser refresh can include several updates from different streams.
+        for pending in tuple(self._ack_events):
+            if pending <= seq:
+                self._ack_events.pop(pending).set()
 
     async def wait_for_ack(self, seq: int, timeout: float) -> bool:
         # Sequences are monotonic, so an ack at or beyond seq covers it even
@@ -249,69 +282,8 @@ class ConnectionManager:
             return True
         except asyncio.TimeoutError:
             return False
-
-    def _snapshot_payload(self, payload: dict) -> dict:
-        sensor_id_to_remove = set(payload.get("sensor_id_to_remove", []))
-        for sensor_id in sensor_id_to_remove:
-            self._sensor_snapshots.pop(sensor_id, None)
-
-        sensors = payload.get("sensors", [])
-        if payload.get("remove_missing_sensors", True):
-            active_sensor_ids = {sensor.get("id") for sensor in sensors}
-            for sensor_id in list(self._sensor_snapshots):
-                if sensor_id not in active_sensor_ids:
-                    self._sensor_snapshots.pop(sensor_id, None)
-
-        for sensor in sensors:
-            sensor_id = sensor.get("id")
-            if sensor_id is None:
-                continue
-
-            snapshot = self._sensor_snapshots.get(
-                sensor_id, {"sensor": {"id": sensor_id}, "roads": {}, "participants": {}}
-            )
-            sensor_snapshot = dict(snapshot["sensor"])
-            for key, value in sensor.items():
-                if key not in {"map_data", "participant_data"}:
-                    sensor_snapshot[key] = value
-
-            roads = dict(snapshot["roads"])
-            map_data = sensor.get("map_data")
-            if map_data is not None:
-                for road_id in map_data.get("road_id_to_remove", []):
-                    roads.pop(road_id, None)
-                for road_element in map_data.get("road_elements", []):
-                    roads[road_element["id"]] = road_element
-
-            participants = dict(snapshot["participants"])
-            participant_data = sensor.get("participant_data")
-            if participant_data is not None:
-                for participant_id in participant_data.get("participant_id_to_remove", []):
-                    participants.pop(participant_id, None)
-                for participant in participant_data.get("participants", []):
-                    participants[participant["id"]] = participant
-
-            sensor_snapshot["map_data"] = {
-                "road_id_to_remove": [],
-                "road_elements": list(roads.values()),
-            }
-            sensor_snapshot["participant_data"] = {
-                "participant_id_to_create": list(participants.keys()),
-                "participant_id_to_remove": [],
-                "participants": list(participants.values()),
-            }
-            self._sensor_snapshots[sensor_id] = {
-                "sensor": sensor_snapshot,
-                "roads": roads,
-                "participants": participants,
-            }
-
-        snapshot_payload = dict(payload)
-        snapshot_payload["sensor_id_to_remove"] = []
-        snapshot_payload["sensors"] = [
-            snapshot["sensor"] for snapshot in self._sensor_snapshots.values()
-        ]
-        return snapshot_payload
+        finally:
+            self._ack_events.pop(seq, None)
 
 
 class _PreviewPauseEvent:
@@ -1004,18 +976,14 @@ def create_app(demo: bool = False, max_fps: int = 30):
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket):
-        await manager.connect(websocket)
-        await websocket.send_text(
-            orjson.dumps({"type": "client.count", "clients": manager.client_count}).decode("utf-8")
-        )
-        if manager._last_snapshot_message is not None:
-            await websocket.send_text(_json_dumps(manager._last_snapshot_message).decode("utf-8"))
         try:
+            await manager.connect(websocket)
             while True:
                 raw_message = await websocket.receive_text()
                 message = orjson.loads(raw_message)
                 if message.get("type") == "render.ack":
                     manager.record_ack(message.get("frame_id"), message.get("seq"))
+                    await manager._flush_pending_snapshot()
         except WebSocketDisconnect:
             await manager.disconnect(websocket)
             await manager.broadcast({"type": "client.count", "clients": manager.client_count})
