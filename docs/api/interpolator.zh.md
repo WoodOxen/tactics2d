@@ -8,6 +8,9 @@
 用 [`Bezier.get_curves()`](#tactics2d.interpolator.Bezier.get_curves) 批量采样同阶贝塞尔曲线。
 Dubins 和 Reeds-Shepp 路径用 `step_size` 指定采样步长（米）。
 
+`Spiral.get_curve` 沿弧长 `s`（米）使用有符号曲率 `start_curvature + gamma * s`。
+`gamma` 为负时曲率递减。初始航向单位为弧度，初始曲率为 m⁻¹，曲率变化率为 m⁻²。
+
 [对比 Dubins 和 Reeds-Shepp 路径](../tutorial/interpolator_visualization.ipynb) · [用 Reeds-Shepp 规划泊车路径](../tutorial/train_parking_demo.ipynb)
 
 ::: tactics2d.interpolator

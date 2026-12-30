@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import numpy as np
@@ -109,11 +109,11 @@ def build_optional_roadline_from_points(
         A tuple ``(roadline, next_id_counter)``.
     """
     if isinstance(points, LineString):
-        point_num = len(points.coords)
+        num_points = len(points.coords)
     else:
-        point_num = len(points)
+        num_points = len(points)
 
-    if point_num < 2:
+    if num_points < 2:
         return None, id_counter
 
     roadline = build_roadline_from_points(
@@ -198,19 +198,26 @@ def build_lane_from_boundaries(
     return lane
 
 
-def build_lane_with_virtual_boundaries(
-    first_id, left_points, right_points, *, speed_limit, custom_tags, boundary_tags, centerline=None
-) -> tuple[Lane, tuple[RoadLine, RoadLine]]:
-    """Build a lane and its two virtual roadlines from travel-oriented boundaries.
+def build_lane_with_markings(
+    first_id: int,
+    left_points: np.ndarray | LineString,
+    right_points: np.ndarray | LineString,
+    *,
+    markings: tuple[dict, dict],
+    boundary_tags: tuple[dict, dict],
+    speed_limit: float,
+    custom_tags: dict[str, Any],
+    centerline: np.ndarray | LineString | None = None,
+) -> tuple[Lane, list[RoadLine], int]:
+    """Build a lane, its left and right roadlines, and return the next free ID.
 
-    Coordinates are in metres and speed is in km/h. Consecutive IDs are assigned
-    to the left roadline, right roadline and lane. The two boundary tag mappings
-    follow the same left-to-right order. Optional centerline points follow travel direction.
+    Coordinates follow travel in metres and speed is in km/h. Marking styles and
+    boundary tags are left-to-right pairs. IDs follow left, right, lane order.
     """
+    left_marking, right_marking = markings
     left_tags, right_tags = boundary_tags
-    marking = get_roadline_render_kwargs("virtual")
-    left = build_roadline_from_points(first_id, left_points, marking, left_tags)
-    right = build_roadline_from_points(first_id + 1, right_points, marking, right_tags)
+    left = build_roadline_from_points(first_id, left_points, left_marking, left_tags)
+    right = build_roadline_from_points(first_id + 1, right_points, right_marking, right_tags)
     lane = build_lane_from_boundaries(
         first_id + 2,
         left.geometry,
@@ -220,6 +227,23 @@ def build_lane_with_virtual_boundaries(
         speed_limit=speed_limit,
         centerline=centerline,
         custom_tags=custom_tags,
+    )
+    return lane, [left, right], first_id + 3
+
+
+def build_lane_with_virtual_boundaries(
+    first_id, left_points, right_points, *, speed_limit, custom_tags, boundary_tags, centerline=None
+) -> tuple[Lane, tuple[RoadLine, RoadLine]]:
+    """Build a lane and its virtual roadlines in left-to-right order, in metres and km/h."""
+    lane, (left, right), _ = build_lane_with_markings(
+        first_id,
+        left_points,
+        right_points,
+        markings=(get_roadline_render_kwargs("virtual"),) * 2,
+        boundary_tags=boundary_tags,
+        speed_limit=speed_limit,
+        custom_tags=custom_tags,
+        centerline=centerline,
     )
     return lane, (left, right)
 
@@ -240,6 +264,37 @@ def add_ordered_lane_neighbors(
     for left, right in zip(lanes, lanes[1:]):
         left.add_related_lane(right.id_, right_relationship)
         right.add_related_lane(left.id_, left_relationship)
+
+
+def build_parallel_lanes(
+    first_id: int,
+    boundaries: Sequence[np.ndarray],
+    line_ids: Sequence[str | list[str]],
+    *,
+    speed_limit: float,
+    custom_tags: dict[str, Any],
+    reverse_neighbors: bool = False,
+) -> tuple[list[Lane], int]:
+    """Build lanes between adjacent travel-oriented boundaries and return the next ID.
+
+    Boundaries are XY coordinates in metres, with a marking ID or list of IDs per boundary.
+    Speed is in km/h. Reverse only neighbor assignment when the backward carriageway
+    is numbered from the shared divider, preserving lane indices and interface order.
+    """
+    lanes = [
+        build_lane_from_boundaries(
+            first_id + i,
+            boundaries[i],
+            boundaries[i + 1],
+            line_ids[i],
+            line_ids[i + 1],
+            speed_limit=speed_limit,
+            custom_tags={**custom_tags, "lane_index": i},
+        )
+        for i in range(len(boundaries) - 1)
+    ]
+    add_ordered_lane_neighbors(lanes[::-1] if reverse_neighbors else lanes)
+    return lanes, first_id + len(lanes)
 
 
 def build_pavement_junction(

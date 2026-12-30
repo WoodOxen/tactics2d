@@ -10,6 +10,7 @@ import shapely
 
 from tactics2d.map.extraction.clipping import lane_shape as _shape
 
+from .quality import _active_history
 from .selection import ParticipantID
 
 
@@ -67,16 +68,12 @@ def _motion(history, index):
     return longest, speed, accel
 
 
-def _proximity(scene, ids, radius):
+def _proximity(histories, frames, ids, radius):
     # A different neighbor cannot extend a previous pair's run.
     longest = dict.fromkeys(ids, 0)
     runs = {}
-    for t in scene.frames:
-        states = {
-            pid: actor.trajectory.history_states[t]
-            for pid, actor in scene.participants.items()
-            if t in actor.trajectory.history_states
-        }
+    for t in frames:
+        states = {pid: track[t] for pid, track in histories.items() if t in track}
         current = {}
         for pid in ids:
             if pid not in states:
@@ -120,6 +117,11 @@ class QualityRules:
     missing frames. Specify both proximity parameters or neither. Lane matching
     and proximity are computed only when requested. Missing required evidence
     fails the rule. Invalid settings raise ValueError.
+
+    Speed (m/s) uses consecutive positions. Acceleration (m/s²) divides the
+    change in velocity by the time between segment midpoints. Lane fraction
+    counts positions inside or on valid lane polygons. Proximity counts a run
+    within `proximity_m` meters of the same other participant.
     """
 
     scope: str = "targets"
@@ -140,7 +142,7 @@ class QualityRules:
                 continue
             if type(value) not in (int, float) or not isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and non-negative")
-            if name.endswith("frames") and (type(value) is not int or value < 1):
+            if name.endswith("frames") and (not isinstance(value, int) or value < 1):
                 raise ValueError(f"{name} must be a positive integer")
             if name.endswith(("coverage", "fraction")) and value > 1:
                 raise ValueError(f"{name} must be in [0, 1]")
@@ -160,12 +162,19 @@ class QualityRules:
             ids = [] if scene.ego_id is None else [scene.ego_id]
         if not ids:
             return ScreeningResult((), self.scope)
-        index = {t: i for i, t in enumerate(scene.frames)}
+        frames = scene.frames
+        index = {t: i for i, t in enumerate(frames)}
         tree = _lane_index(scene.map_) if self.min_lane_fraction is not None else None
-        near = _proximity(scene, ids, self.proximity_m) if self.proximity_m is not None else {}
+        needed = scene.participants if self.proximity_m is not None else ids
+        histories = {pid: _active_history(scene.participants[pid], frames) for pid in needed}
+        near = (
+            _proximity(histories, frames, ids, self.proximity_m)
+            if self.proximity_m is not None
+            else {}
+        )
         tracks = []
         for pid in ids:
-            history = scene.participants[pid].trajectory.history_states
+            history = histories[pid]
             observed = len(history) - len(set(scene.interpolated_frames.get(pid, ())))
             run, speed, accel = _motion(history, index)
             lane_fraction = _lane_fraction(tree, history)

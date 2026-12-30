@@ -6,7 +6,38 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.special import fresnel
+from scipy.integrate import fixed_quad
+from scipy.special import erfcx, fresnel
+
+
+def _spiral_offsets(s, start_curvature, gamma):
+    """Integrate the unit tangent in the starting frame at arc lengths s."""
+
+    def tangent(distance):
+        return np.exp(1j * distance * (start_curvature + 0.5 * gamma * distance))
+
+    # For turns below one milliradian, integrate the smooth tangent directly
+    # to avoid cancellation between two almost identical primitive values.
+    if s[-1] * (abs(start_curvature) + 0.5 * abs(gamma) * s[-1]) < 1e-3:
+        return s * fixed_quad(lambda t: tangent(s[:, None] * t), 0, 1, n=4)[0]
+
+    # Completing the square shifts the Fresnel origin by k(0) / gamma.
+    sign = np.sign(gamma)
+    scale = np.sqrt(abs(gamma))
+    u0 = sign * start_curvature / scale
+    u = u0 + scale * s
+    if abs(u0) > 1 and u0 * u[-1] > 0:
+        # Near a circular arc, subtracting two saturated Fresnel values and
+        # rotating by a large phase loses precision. Use the scaled Gaussian
+        # tails instead, choosing the root that keeps their real arguments positive.
+        root = np.copysign(0.5, u0) * (1 - 1j * sign)
+        tail = erfcx(root * u)
+        return np.sqrt(np.pi) / (2 * root * scale) * (tail[0] - tangent(s) * tail)
+
+    sine, cosine = fresnel(u / np.sqrt(np.pi))
+    primitive = cosine + 1j * sign * sine
+    phase = np.exp(-0.5j * sign * u0**2)
+    return np.sqrt(np.pi) / scale * phase * (primitive - primitive[0])
 
 
 class Spiral:
@@ -23,6 +54,8 @@ class Spiral:
         n_interpolation: int = 100,
     ) -> np.ndarray:
         """Sample a spiral curve, including both endpoints.
+
+        At arc length s the signed curvature is start_curvature + gamma * s.
 
         Args:
             length (float): The length of the spiral in meters.
@@ -64,24 +97,8 @@ class Spiral:
             )
 
         else:
-            # Proper Euler spiral using arc-length param
-            a = np.sqrt(np.pi / np.abs(gamma))
-            scaled_s = interpolations * np.sqrt(np.abs(gamma) / np.pi)
-
-            S, C = fresnel(scaled_s)
-
-            # Compute delta from s=0
-            delta_C = C
-            delta_S = S
-
-            # Complex offset
-            complex_offset = a * (delta_C + 1j * delta_S)
-
-            # Rotation
-            theta_0 = heading - start_curvature**2 / (2 * gamma)
-            rotation = np.exp(1j * theta_0)
-
-            spiral_points = complex_offset * rotation
+            offsets = _spiral_offsets(interpolations, start_curvature, gamma)
+            spiral_points = offsets * np.exp(1j * heading)
             x_interpolated = x_start + spiral_points.real
             y_interpolated = y_start + spiral_points.imag
 

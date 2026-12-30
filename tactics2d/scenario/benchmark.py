@@ -60,7 +60,6 @@ def benchmark_export(
     *,
     duration_s,
     fps,
-    format="tactics",
     workers=1,
     directory=None,
     backend="thread",
@@ -71,7 +70,8 @@ def benchmark_export(
     """Export to a fresh temporary folder, audit, load sequentially and clean up even on failure.
 
     Pass an initialized ScenarioBuilder. Source parsing is excluded. The optional directory
-    selects the storage volume, and limit bounds the number of windows via builder.export.
+    selects the storage volume. Extra options pass through to `ScenarioBuilder.export`,
+    including `format` (`"tactics"` by default or `"pt"`) and the window `limit`.
     Each load includes validation and may benefit from OS caches. Read time is the sum of
     individual load calls. P95 uses nearest rank. No device synchronization or cache flushing
     is performed. Setting batch_size adds a second, warm read pass with read_workers
@@ -87,13 +87,7 @@ def benchmark_export(
     with TemporaryDirectory(dir=directory, prefix="tactics2d-") as tmp:
         start = perf_counter()
         manifest = builder.export(
-            tmp,
-            duration_s=duration_s,
-            fps=fps,
-            format=format,
-            workers=workers,
-            backend=backend,
-            **options,
+            tmp, duration_s=duration_s, fps=fps, workers=workers, backend=backend, **options
         )
         elapsed = perf_counter() - start
         count = validate_manifests(manifest)
@@ -134,7 +128,7 @@ def benchmark_export(
             batch_size=batch_size,
             read_workers=read_workers,
             batch_read_seconds=batch_seconds,
-            format=format,
+            format=options.get("format", "tactics"),
             workers=workers,
             duration_s=float(duration_s),
             fps=float(fps),

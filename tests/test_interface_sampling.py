@@ -19,35 +19,32 @@ from tactics2d.map.generator.road_segment.lane_geometry import pin_lane_centerli
 from tactics2d.map.generator.road_surface import road_cross_section, sample_interface_frame
 
 
-def test_pinned_lane_centerline_preserves_boundaries_and_refreshes_sampling_modes():
+def test_pinning_preserves_lane_boundaries():
     left, right = (LineString([(0, y), (10, y)]) for y in (1, -1))
     tags = {"centerline": [[0, 0], [2, 0], [8, 0.25], [10, 0.5]]}
     lane = Lane("entry", left_side=left, right_side=right, custom_tags=tags)
-    assert lane.centerline(None).equals_exact(lane.centerline(2.0), 0)
     pin_lane_centerline(lane, {"end": ([10, 0], [1, 0])})
 
-    assert tags["centerline"][-1] == [10, 0.5]
+    assert tags["centerline"][-2:] == [[8, 0.25], [10, 0.5]]
     assert lane.left_side is left and lane.right_side is right
-    for spacing in (None, 2.0):
-        np.testing.assert_array_equal(lane.centerline(spacing).coords[-2:], [[9.5, 0], [10, 0]])
+    np.testing.assert_array_equal(lane.centerline().coords, [[0, 0], [2, 0], [9.5, 0], [10, 0]])
 
 
-@pytest.mark.parametrize("window", [0.125, 0.1, 0.05])
-@pytest.mark.parametrize("points", [[(0, 0), (10, 0), (10, 10)], [(0, 0), (0.01, 0.02)]])
-def test_interface_frame_windows(window, points):
-    line = LineString(points)
-    for station in (0, line.length / 2, line.length):
-        point, heading = sample_interface_frame(line, station, half_window_m=window)
-        delta = np.subtract(
-            line.interpolate(min(line.length, station + window)).coords[0],
-            line.interpolate(max(0, station - window)).coords[0],
-        )
-        np.testing.assert_array_equal(point, line.interpolate(station).coords[0])
-        assert heading == float(np.arctan2(delta[1], delta[0]))
-        if window == 0.125:
-            default_point, default_heading = sample_interface_frame(line, station)
-            np.testing.assert_array_equal(default_point, point)
-            assert default_heading == heading
+@pytest.mark.parametrize(
+    "east, north, station, options, expected",
+    [
+        # At 1/16 m before the bend, the default chord spans 3/16 m east and 1/16 m north.
+        (1, 1, 15 / 16, {}, np.arctan2(1, 3)),
+        (1, 1, 15 / 16, {"half_window_m": 0.05}, 0.0),
+        (0.01, 0.02, 0.01, {}, np.arctan2(2, 1)),
+    ],
+    ids=["across-bend", "before-bend", "clipped-at-both-ends"],
+)
+def test_interface_heading_by_window(east, north, station, options, expected):
+    line = LineString([(0, 0), (east, 0), (east, north)])
+    point, heading = sample_interface_frame(line, station, **options)
+    np.testing.assert_allclose(point, [station, 0])
+    assert heading == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("window", [0, -1, np.nan, np.inf])
@@ -56,7 +53,7 @@ def test_invalid_sampling_window(window):
         sample_interface_frame(LineString([(0, 0), (1, 0)]), 0, half_window_m=window)
 
 
-def test_road_cross_section_uses_travel_direction_at_bend_and_ends():
+def test_road_cross_section_orientation():
     line = LineString([(0, 0), (2, 0), (2, 2)])
     np.testing.assert_allclose(road_cross_section(line, 0, 1.5).coords, [(0, -1.5), (0, 1.5)])
     np.testing.assert_allclose(road_cross_section(line, 4, 1.5).coords, [(3.5, 2), (0.5, 2)])

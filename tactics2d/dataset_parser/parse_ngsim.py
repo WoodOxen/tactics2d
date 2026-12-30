@@ -74,6 +74,9 @@ class NGSIMParser:
     ) -> TrajectoryParseResult:
         """Read NGSIM vehicle trajectories sampled at 10 Hz.
 
+        Both the time filter and the returned timestamps use `Frame_ID * 100`
+        milliseconds. Frame 1 corresponds to 100 ms.
+
         Args:
             file: Trajectory CSV file name.
             folder: Directory containing the input file.
@@ -81,8 +84,11 @@ class NGSIMParser:
             ids: Integer vehicle IDs or their decimal strings.
 
         Returns:
-            Participants keyed by integer vehicle ID and the inclusive range in milliseconds
-            of observations retained by both filters. Frame 1 corresponds to 100 ms.
+            Participants keyed by integer vehicle ID and the time range of observations
+            retained by both filters.
+
+        Raises:
+            ValueError: A vehicle ID is fractional, Boolean or an invalid integer string.
         """
         if time_range is not None:
             # Round the inclusive interval inward without scaling the int64 frame column.

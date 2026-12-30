@@ -6,7 +6,7 @@
 
 import logging
 import math
-from typing import Tuple, Union
+from typing import Optional, Tuple, Union
 
 import numpy as np
 
@@ -15,7 +15,7 @@ from tactics2d.participant.trajectory import State
 from .physics_model_base import PhysicsModelBase
 
 
-class PointMass(PhysicsModelBase):
+class PointMass(PhysicsModelBase[State]):
     """This class implements a point mass model for a traffic participant. The point mass model supposes that the mass of the object is concentrated at the center of the object. The state of the object is represented by its center position, velocity, and heading. The object is assumed to be operating in a 2D plane (x-y).
 
     !!! warning
@@ -187,24 +187,24 @@ class PointMass(PhysicsModelBase):
 
         speed_range = self.speed_range
         for dt in dts:
-            vx_next = vx + ax * dt
-            vy_next = vy + ay * dt
-            speed = math.hypot(vx_next, vy_next)
+            next_vx = vx + ax * dt
+            next_vy = vy + ay * dt
+            speed = math.hypot(next_vx, next_vy)
             if speed_range is not None:
                 speed_clipped = max(speed_range[0], min(speed, speed_range[1]))
             else:
                 speed_clipped = speed
             # Use tolerance for floating point comparison
             if abs(speed - speed_clipped) > 1e-12:
-                vx_next = speed_clipped * math.cos(heading)
-                vy_next = speed_clipped * math.sin(heading)
+                next_vx = speed_clipped * math.cos(heading)
+                next_vy = speed_clipped * math.sin(heading)
 
             # Exact displacement for the constant-acceleration ODE over dt: the trapezoidal
             # (midpoint) update equals a 4th-order Runge-Kutta step for this linear system
             # and integrates the ballistic term exactly (x += vx*dt + 0.5*ax*dt**2).
-            x += 0.5 * (vx + vx_next) * dt
-            y += 0.5 * (vy + vy_next) * dt
-            vx, vy = vx_next, vy_next
+            x += 0.5 * (vx + next_vx) * dt
+            y += 0.5 * (vy + next_vy) * dt
+            vx, vy = next_vx, next_vy
             heading = math.atan2(vy, vx)
 
         next_state = State(
@@ -213,7 +213,9 @@ class PointMass(PhysicsModelBase):
 
         return next_state
 
-    def step(self, state: State, accel: Tuple[float, float], interval: int = None) -> State:
+    def step(
+        self, state: State, accel: Tuple[float, float], interval: Optional[int] = None
+    ) -> State:
         """This function updates the state of the traffic participant based on the point mass model.
 
         Args:
@@ -239,7 +241,9 @@ class PointMass(PhysicsModelBase):
         return next_state
 
     def verify_state(self, state: State, last_state: State, interval: int = None) -> bool:
-        """This function provides a very rough check for the state transition. It checks whether the acceleration and the steering angle are within the range.
+        """Check the acceleration implied by displacement and the previous velocity.
+
+        A constrained transition requires velocity components or a speed and heading.
 
         Args:
             state (State): The new state of the traffic participant.
@@ -250,17 +254,17 @@ class PointMass(PhysicsModelBase):
             True if the new state is valid, False otherwise.
         """
         interval = state.frame - last_state.frame if interval is None else interval
-        # Handle zero interval case
-        if interval == 0:
-            return True  # No time elapsed, state should be valid
-        dt = interval / 1000  # convert to second
-        denominator = 2 / dt**2
-        ax = (state.x - last_state.x - last_state.vx * dt) * denominator
-        ay = (state.y - last_state.y - last_state.vy * dt) * denominator
+        # At zero elapsed time, displacement tells us nothing about acceleration.
+        if interval == 0 or self.accel_range is None:
+            return True
+        velocity = last_state.velocity
+        if velocity is None:
+            return False
 
-        if self.accel_range is not None:
-            accel = np.linalg.norm([ax, ay])
-            if not self.accel_range[0] <= accel <= self.accel_range[1]:
-                return False
-
-        return True
+        vx, vy = velocity
+        # Solve displacement = v0 * dt + 0.5 * a * dt**2 for each axis, with dt in seconds.
+        dt = interval / 1000
+        scale = 2 / dt**2
+        ax = (state.x - last_state.x - vx * dt) * scale
+        ay = (state.y - last_state.y - vy * dt) * scale
+        return bool(self.accel_range[0] <= np.linalg.norm([ax, ay]) <= self.accel_range[1])

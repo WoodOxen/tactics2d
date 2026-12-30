@@ -327,7 +327,7 @@
     $("full").disabled = !data.lanes.length && !data.lines.length;
     for (const [label, value] of [
       ["Complete tracks", q.complete_tracks + " / " + q.participants],
-      ["Interpolated states", pct(q.interpolated_states, q.states)],
+      ["Interpolated states", q.states ? pct(q.interpolated_states, q.states) : "—"],
       [
         "Ego observations",
         q.ego_observed_frames === null ? "—" : q.ego_observed_frames + " / " + q.frames,
@@ -398,6 +398,10 @@
       if (all) {
         data.lines.forEach((l) => l.forEach(add));
         data.lanes.forEach((l) => l[0].forEach(add));
+      }
+      if (!Number.isFinite(x0)) {
+        draw();
+        return;
       }
       cx = (x0 + x1) / 2;
       cy = (y0 + y1) / 2;
@@ -485,13 +489,13 @@
       $("counter").textContent = index + 1 + " / " + q.frames;
       $("active").textContent = active + " active";
       if (!active) ctx.fillText("No active participants", 16, 48);
-      const s = actors[selected].states[index];
+      const s = actors[selected]?.states[index];
       $("readout").textContent =
         data.frames[index] +
         " ms · " +
-        ["Missing", "Interpolated", "Observed"][status(s)] +
+        (actors.length ? ["Missing", "Interpolated", "Observed"][status(s)] : "Map only") +
         (s ? "  (" + s[0].toFixed(2) + ", " + s[1].toFixed(2) + ") m" : "");
-      for (const id of ["grid", "track"]) {
+      for (const id of actors.length ? ["grid", "track"] : ["grid"]) {
         $(id).querySelector(".current")?.classList.remove("current");
         $(id).children[index].classList.add("current");
       }
@@ -573,9 +577,15 @@
       canvas.width = width * ratio;
       canvas.height = height * ratio;
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-      if (width && height) fit(false);
+      if (width && height) fit(!actors.length);
     }
-    choose(selected);
+    if (actors.length) {
+      choose(selected);
+    } else {
+      $("actor").disabled = $("fit").disabled = true;
+      $("roles").textContent = "Map only";
+      $("track").hidden = true;
+    }
     resize();
     window.addEventListener("resize", resize);
   </script>

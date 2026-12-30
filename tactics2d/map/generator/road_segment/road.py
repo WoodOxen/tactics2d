@@ -9,7 +9,7 @@ import numpy as np
 
 from tactics2d.geometry import polyline
 from tactics2d.map import DraftMap
-from tactics2d.map.element import Lane, LaneRelationship, RoadLine
+from tactics2d.map.element import RoadLine
 from tactics2d.map.generator.rules.lane_marking_rules import (
     get_roadline_render_kwargs,
     one_way_boundary_token,
@@ -19,11 +19,7 @@ from tactics2d.map.generator.rules.lane_marking_rules import (
 )
 
 from .boundary import boundary_offset
-from .elements import (
-    add_ordered_lane_neighbors,
-    build_lane_from_boundaries,
-    build_roadline_from_points,
-)
+from .elements import build_parallel_lanes, build_roadline_from_points
 from .interface import build_lane_interface
 from .reference_curve import fit_reference_line
 
@@ -108,7 +104,6 @@ class Road:
                 speed_limit=speed,
             )
 
-        lanes: list[Lane] = []
         roadlines: list[RoadLine] = []
         id_counter = 0
 
@@ -124,7 +119,7 @@ class Road:
         roadlines.append(center_roadline)
 
         forward_boundary_pts: list[np.ndarray] = [center_pts]
-        forward_boundary_rls: list[RoadLine] = [center_roadline]
+        forward_boundary_ids = [center_roadline.id_]
 
         for i in range(1, forward_n + 1):
             pts = polyline.offset(center_pts, -i * lane_w)
@@ -139,27 +134,18 @@ class Road:
             id_counter += 1
             roadlines.append(rl)
             forward_boundary_pts.append(pts)
-            forward_boundary_rls.append(rl)
+            forward_boundary_ids.append(rl.id_)
 
-        forward_lanes: list[Lane] = []
-        for i in range(forward_n):
-            lane = build_lane_from_boundaries(
-                id_=id_counter,
-                left_points=forward_boundary_pts[i],
-                right_points=forward_boundary_pts[i + 1],
-                left_roadline_ids=forward_boundary_rls[i].id_,
-                right_roadline_ids=forward_boundary_rls[i + 1].id_,
-                speed_limit=speed,
-                custom_tags={"module": "road", "direction": "forward", "lane_index": i},
-            )
-            id_counter += 1
-            forward_lanes.append(lane)
-            lanes.append(lane)
-
-        add_ordered_lane_neighbors(forward_lanes)
+        forward_lanes, id_counter = build_parallel_lanes(
+            id_counter,
+            forward_boundary_pts,
+            forward_boundary_ids,
+            speed_limit=speed,
+            custom_tags={"module": "road", "direction": "forward"},
+        )
 
         backward_boundary_pts: list[np.ndarray] = [center_pts[::-1]]
-        backward_boundary_rls: list[RoadLine] = [center_roadline]
+        backward_boundary_ids = [center_roadline.id_]
 
         for i in range(1, backward_n + 1):
             pts = polyline.offset(center_pts, i * lane_w)[::-1]
@@ -174,27 +160,15 @@ class Road:
             id_counter += 1
             roadlines.append(rl)
             backward_boundary_pts.append(pts)
-            backward_boundary_rls.append(rl)
+            backward_boundary_ids.append(rl.id_)
 
-        backward_lanes: list[Lane] = []
-        for i in range(backward_n):
-            lane = build_lane_from_boundaries(
-                id_=id_counter,
-                left_points=backward_boundary_pts[i],
-                right_points=backward_boundary_pts[i + 1],
-                left_roadline_ids=backward_boundary_rls[i].id_,
-                right_roadline_ids=backward_boundary_rls[i + 1].id_,
-                speed_limit=speed,
-                custom_tags={"module": "road", "direction": "backward", "lane_index": i},
-            )
-            id_counter += 1
-            backward_lanes.append(lane)
-            lanes.append(lane)
-
-        add_ordered_lane_neighbors(
-            backward_lanes,
-            left_relationship=LaneRelationship.RIGHT_NEIGHBOR,
-            right_relationship=LaneRelationship.LEFT_NEIGHBOR,
+        backward_lanes, id_counter = build_parallel_lanes(
+            id_counter,
+            backward_boundary_pts,
+            backward_boundary_ids,
+            speed_limit=speed,
+            custom_tags={"module": "road", "direction": "backward"},
+            reverse_neighbors=True,
         )
 
         forward_ids = tuple(lane.id_ for lane in forward_lanes)
@@ -216,7 +190,10 @@ class Road:
         }
 
         return DraftMap.from_elements(
-            lanes=lanes, roadlines=roadlines, interfaces=interfaces, next_id=id_counter
+            lanes=forward_lanes + backward_lanes,
+            roadlines=roadlines,
+            interfaces=interfaces,
+            next_id=id_counter,
         )
 
     @staticmethod
@@ -249,21 +226,13 @@ class Road:
                 )
             )
             counter += 1
-        lanes = []
-        for index in range(lane_n):
-            lanes.append(
-                build_lane_from_boundaries(
-                    counter,
-                    boundary_points[index],
-                    boundary_points[index + 1],
-                    roadlines[index].id_,
-                    roadlines[index + 1].id_,
-                    speed_limit=speed_limit,
-                    custom_tags={"module": "road", "direction": "forward", "lane_index": index},
-                )
-            )
-            counter += 1
-        add_ordered_lane_neighbors(lanes)
+        lanes, counter = build_parallel_lanes(
+            counter,
+            boundary_points,
+            [line.id_ for line in roadlines],
+            speed_limit=speed_limit,
+            custom_tags={"module": "road", "direction": "forward"},
+        )
         ids = tuple(lane.id_ for lane in lanes)
         interfaces = {
             "in": build_lane_interface(

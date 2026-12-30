@@ -16,12 +16,16 @@ from .cost_builder import (
     build_cost_function,
 )
 from .route import Route, RouteSegment
+from .route_extractor import extract_all_lane_sequences, extract_lane_sequence, match_lane_for_state
 from .router import Router
 
 __all__ = [
     "Route",
     "RouteSegment",
     "Router",
+    "match_lane_for_state",
+    "extract_lane_sequence",
+    "extract_all_lane_sequences",
     "RoutingCostFunction",
     "RoutingCostMode",
     "CostBuilder",

@@ -9,7 +9,6 @@ from dataclasses import asdict
 from pathlib import Path
 
 from tactics2d.dataset_parser import LevelXParser
-from tactics2d.map.map_config import HIGHD_MAP_CONFIG
 from tactics2d.map.parser import OSMParser
 from tactics2d.scenario import ScenarioBuilder, benchmark_export
 
@@ -29,12 +28,11 @@ def main():
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
-    actors, times = LevelXParser("highD").parse_trajectory(
-        1, str(args.root / "trajectory_sample/highD/data")
-    )
-    m = OSMParser(lanelet2=True).parse(
-        str(args.root / "map/highD/highD_2.osm"), HIGHD_MAP_CONFIG["highD_2"]
-    )
+    source = args.root / "trajectory_sample/highD/data"
+    levelx = LevelXParser("highD")
+    config = levelx.parse_recording(1, source)["map_config"]
+    actors, times = levelx.parse_trajectory(1, source)
+    m = OSMParser(lanelet2=True).parse(str(args.root / "map/highD" / config["osm_file"]), config)
     builder = ScenarioBuilder(actors, m, times, recording_id="highD/01")
     for run in range(args.repeat):
         # Rotate execution order to distribute first-run effects.

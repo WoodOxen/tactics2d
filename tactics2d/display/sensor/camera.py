@@ -309,6 +309,17 @@ class BEVCamera(SensorBase):
             if not participant.is_active(frame):
                 continue
 
+            if isinstance(participant, Vehicle) and participant.geometry is None:
+                # Pose-only tracks (for example a sensor platform) have no footprint.
+                # Render a local proxy so the dataset and collision geometry stay unchanged.
+                participant = Vehicle(
+                    participant.id_,
+                    type_=participant.type_,
+                    trajectory=participant.trajectory,
+                    color=participant.color,
+                    length=4.5 if participant.length is None else participant.length,
+                    width=1.9 if participant.width is None else participant.width,
+                )
             participant_geometry = participant.get_pose(frame)
 
             if isinstance(participant, Pedestrian):
@@ -433,6 +444,8 @@ class BEVCamera(SensorBase):
         Pass `None` to use current states. Empty trajectories are skipped. The camera
         assigns stable negative rendering IDs to string tokens, negative IDs and
         integers too large for the fractional heading-arrow ID. Source IDs are unchanged.
+        For vehicles missing a length or width, the display substitutes 4.5 m or
+        1.9 m respectively without changing the source measurements.
         """
         self._set_position_heading(position, heading)
 

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from math import isfinite
 
@@ -58,12 +59,19 @@ def _validate_track(pid, p, valid):
 
 @dataclass
 class Scenario:
-    """A self-contained traffic sample.
+    """A self-contained sample of participants, trajectories, annotations and an optional map.
 
-    time_range is [start_ms, stop_ms) in absolute milliseconds. The last grid
-    timestamp is frames[-1].
-    IDs retain their integer or string types. fps is the output grid rate in Hz.
-    Actors may be absent on some frames. Positions are map metres and headings radians.
+    `time_range` is the half-open interval `[start_ms, stop_ms)` in absolute milliseconds.
+    `frames` gives the full grid at `fps` Hz. A participant's `trajectory.frames` lists
+    only available states. `interpolated_frames` maps participant IDs to interpolated
+    timestamps. Positions use map coordinates in meters and headings use radians.
+
+    IDs retain their types, so `0`, `"0"` and `"001"` are distinct. Use `ego_id`,
+    `target_ids` and `groups` to annotate participants. `external_links` records lane
+    relations removed during map extraction.
+
+    For a map-only sample, pass an empty participant dictionary and a map with at
+    least one registered element. The same grid and map checks apply.
     """
 
     id_: str
@@ -125,8 +133,16 @@ class Scenario:
         self.groups[name] = checked_ids(participant_ids, self.participants)
 
     def validate(self):
-        """Return nonfatal diagnostics. Raise ValueError for invalid IDs, frames or geometry."""
-        if not self.participants:
+        """Return warnings about missing states, map bounds, geometry and topology.
+
+        Static obstacles count as present throughout their declared lifetimes.
+        For maps with lanes, the bounds check uses each participant's center.
+        Invalid annotations, tracks, map references, geometry or signal times
+        raise `ValueError`.
+        """
+        if not isinstance(self.participants, Mapping):
+            raise ValueError("Expected a participant dictionary")
+        if not self.participants and (self.map_ is None or not self.map_.ids):
             raise ValueError("Empty scenario")
         if self.ego_id is not None:
             checked_ids([self.ego_id], self.participants)
@@ -138,12 +154,12 @@ class Scenario:
         grid = self.frames
         valid = set(grid)
         warnings = []
-        for pid, p in self.participants.items():
-            traj = p.trajectory
-            _validate_track(pid, p, valid)
+        for pid, participant in self.participants.items():
+            traj = participant.trajectory
+            _validate_track(pid, participant, valid)
             count = len(traj.frames)
-            if isinstance(p, Obstacle) and p.static_time_range is not None:
-                first, last = p.static_time_range
+            if isinstance(participant, Obstacle) and participant.static_time_range is not None:
+                first, last = participant.static_time_range
                 if traj.first_frame < first or traj.last_frame > last:
                     raise ValueError(f"Observation outside static lifetime for {pid!r}")
                 count = bisect_right(grid, last) - bisect_left(grid, first)
@@ -158,25 +174,39 @@ class Scenario:
             warnings.extend(validate_map(self.map_, self.time_range))
             if self.map_.lanes:
                 xmin, xmax, ymin, ymax = self.map_.boundary
-                for pid, p in self.participants.items():
+                for pid, participant in self.participants.items():
                     if any(
                         not (xmin <= s.x <= xmax and ymin <= s.y <= ymax)
-                        for s in p.trajectory.history_states.values()
+                        for s in participant.trajectory.history_states.values()
                     ):
                         warnings.append(f"{pid!r} leaves the local map bounds")
         return warnings
 
     def save(self, path, *, compression_level=None):
-        """Write a .tactics or .pt sample and return validation warnings.
+        """Write a validated sample atomically and return validation warnings.
 
-        Optional compression_level selects gzip level 0–9 for .tactics (default 9).
-        Passing a level for .pt or an invalid level raises ValueError.
+        Both formats use the `tactics2d.scenario/1` schema. Choose `.tactics` for
+        gzip-compressed JSON with WKB geometry or `.pt` for PyTorch. Custom map
+        elements, arbitrary Python objects and model runtime state need separate adapters.
+
+        For `.tactics`, `compression_level` sets the gzip level from 0 to 9 (default 9).
+        Passing a level for `.pt` or an invalid level raises `ValueError`.
+
+        Metadata preserves NumPy array shapes, including empty axes. Supported types
+        include booleans, integers, Unicode and 16-, 32- or 64-bit floats. Object arrays,
+        extended-precision floats and non-finite numbers raise `ValueError` with
+        the field name.
         """
         return io.save(self, path, compression_level=compression_level)
 
     @classmethod
     def load(cls, path):
-        """Load and validate an independent sample from a .tactics or .pt path."""
+        """Load and validate a `.tactics` or `.pt` sample without the source recording.
+
+        PyTorch files load on the CPU with `weights_only=True`. The optional
+        `map_boundary` field stores `(min_x, max_x, min_y, max_y)` in meters.
+        For older samples without this field, the map derives bounds from geometry.
+        """
         scene, _ = cls._load_checked(path)
         return scene
 
@@ -201,7 +231,7 @@ class Scenario:
         return write_inspection(self, path)
 
     def visualize(self, ax=None, *, labels=False):
-        """Draw trajectories in metres, optionally labeling IDs and groups. Return the axes."""
+        """Draw trajectories in meters, optionally labeling IDs and groups. Return the axes."""
         from matplotlib import pyplot as plt
         from shapely.geometry.polygon import orient
         from shapely.plotting import patch_from_polygon
@@ -216,7 +246,7 @@ class Scenario:
                 ax.plot(*line.xy, color="0.75", linewidth=0.8)
             for line in self.map_.roadlines.values():
                 ax.plot(*line.geometry.xy, color="0.5", linewidth=0.5)
-        for key, actor in self.participants.items():
+        for key, participant in self.participants.items():
             color = (
                 "tab:red"
                 if key == self.ego_id
@@ -224,9 +254,9 @@ class Scenario:
             )
             if labels:
                 names = [name for name, members in self.groups.items() if key in members]
-                point = actor.trajectory.initial_state.location
+                point = participant.trajectory.initial_state.location
                 ax.annotate(" ".join([repr(key), *names]), point, color=color)
-            states = actor.trajectory.history_states.values()
+            states = participant.trajectory.history_states.values()
             ax.plot([s.x for s in states], [s.y for s in states], color=color, marker=".")
         ax.set_aspect("equal")
         ax.set(xlabel="x (m)", ylabel="y (m)")

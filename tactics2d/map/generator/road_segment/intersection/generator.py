@@ -22,7 +22,9 @@ from ..elements import (
 )
 from ..interface import build_junction_interfaces
 from ..junction_layout import search_station_layouts
+from ..lane_geometry import lane_polygons
 from .bundle import connector_bundle_geometries
+from .connector_validation import MAX_OUTSIDE_AREA_M2
 from .layout import (
     adapt_socket_radii,
     arm_boundary_points,
@@ -39,7 +41,7 @@ def _encloses(pavement, footprints):
     """Test uncovered area only for lanes crossing the road perimeter."""
     prepare(pavement)
     uncovered = compress(footprints, ~covers(pavement, footprints))
-    return all(surface.difference(pavement).area <= 0.01 for surface in uncovered)
+    return all(surface.difference(pavement).area <= MAX_OUTSIDE_AREA_M2 for surface in uncovered)
 
 
 class Intersection:
@@ -254,7 +256,7 @@ class Intersection:
                 failure = error
             else:
                 footprints = [
-                    Polygon(np.vstack([left, right[::-1]]))
+                    lane_polygons(left, right)
                     for geometry, _ in bundles
                     for _, left, right in geometry.values()
                 ]

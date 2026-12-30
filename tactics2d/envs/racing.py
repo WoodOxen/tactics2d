@@ -7,10 +7,8 @@
 import logging
 from typing import Union
 
-import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
-from gymnasium.error import InvalidAction
 from shapely.geometry import Polygon
 
 from tactics2d.display import create_display_backend
@@ -20,23 +18,25 @@ from tactics2d.map.element import Map
 from tactics2d.map.generator import RacingTrackGenerator
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State
-from tactics2d.physics import SingleTrackKinematics
+from tactics2d.physics import SingleTrackKinematics, VehicleControl
 from tactics2d.traffic import ScenarioManager, ScenarioStatus, TrafficStatus
 from tactics2d.traffic.event_detection import NoAction, OffLane, OutBound, TimeExceed
+
+from .ego_snapshot import _EgoEnv
+from .episode_status import check_scenario_limits, episode_flags
 
 MAX_STEER = 0.5
 MAX_ACCEL = 2.0
 MIN_ACCEL = -4.0
 
 
-class RacingEnv(gym.Env):
+class RacingEnv(_EgoEnv):
     """Drive a vehicle around a generated racing track.
 
     ## Observation
 
     Each bird's-eye image is a `(200, 200, 3)` array. The first return value
-    of `reset()` is the image itself. The first return value of `step()` is a
-    list containing that sensor's latest image.
+    of both `reset()` and `step()` is the image itself.
 
     ## Action
 
@@ -48,9 +48,10 @@ class RacingEnv(gym.Env):
     ## Status and Reward
 
     The car completes the track by visiting all its tiles. The completion
-    reward is `100 * (1 - 0.1 * steps / total_tiles)`. Exceeding the step
-    limit costs 1. Leaving the track sets `TrafficStatus.OFF_LANE` and
-    truncates the episode with a reward of −5. During normal driving the reward is
+    reward is `100 * (1 - 0.1 * steps / total_tiles)`. Exceeding the step or
+    inactivity limit costs 1. Leaving the map sets `ScenarioStatus.OUT_BOUND`.
+    Leaving the track within the map sets `TrafficStatus.OFF_LANE`. Both truncate
+    the episode with a reward of −5. During normal driving the reward is
     `0.1 * (visited_tiles - steps)`.
 
     A successful episode sets `terminated`. An abnormal status sets
@@ -58,8 +59,7 @@ class RacingEnv(gym.Env):
     the info dictionary.
     """
 
-    _metadata = {"render_modes": ["human", "rgb_array", "browser", "matplotlib", "none"]}
-    _max_fps = 200
+    _perception_range = 30.0
     _max_steer = MAX_STEER
     _max_accel = MAX_ACCEL
     _min_accel = MIN_ACCEL
@@ -82,23 +82,7 @@ class RacingEnv(gym.Env):
         Raises:
             NotImplementedError: If the render mode is not supported.
         """
-        super().__init__()
-
-        if render_mode is None:
-            render_mode = "none"
-
-        if render_mode not in self._metadata["render_modes"]:
-            raise NotImplementedError(f"Render mode {render_mode} is not supported.")
-        self.render_mode = render_mode
-
-        self.render_fps = np.clip(render_fps, 1, self._max_fps)
-        if self.render_fps != render_fps:
-            logging.warning(f"Render FPS {render_fps} is not supported. Set to {self.render_fps}.")
-
-        self.max_step = max_step
-        self.continuous = continuous
-
-        self.observation_space = spaces.Box(0, 255, shape=(200, 200, 3), dtype=np.uint8)
+        super().__init__(render_mode, render_fps, max_step, continuous)
 
         if self.continuous:
             self.action_space = spaces.Box(
@@ -110,8 +94,8 @@ class RacingEnv(gym.Env):
             x = np.linspace(-self._max_steer, self._max_steer, 11)
             y = np.linspace(self._min_accel, self._max_accel, 13)
             xx, yy = np.meshgrid(x, y)
-            self._discrete_action = np.vstack([xx.ravel(), yy.ravel()]).T
-            self.action_space = spaces.Discrete(len(self._discrete_action))
+            self._discrete_actions = np.vstack([xx.ravel(), yy.ravel()]).T
+            self.action_space = spaces.Discrete(len(self._discrete_actions))
 
         self.scenario_manager = self._RacingScenarioManager(
             self.max_step, 100, self.render_fps, off_screen=self.render_mode != "human"
@@ -120,29 +104,27 @@ class RacingEnv(gym.Env):
         # Create the unified display backend for browser/matplotlib modes.
         self._display = create_display_backend(self.render_mode)
 
-    def _get_rewards(self, scenario_status: ScenarioStatus, traffic_status: TrafficStatus):
-        num_tile = self.scenario_manager.num_tile
-        cnt_step = self.scenario_manager.cnt_step
+    def _get_reward(self, scenario_status: ScenarioStatus, traffic_status: TrafficStatus):
+        num_tiles = self.scenario_manager.num_tile
+        num_steps = self.scenario_manager.cnt_step
 
         if (
-            scenario_status == ScenarioStatus.TIME_EXCEEDED
-            or scenario_status == ScenarioStatus.NO_ACTION
+            scenario_status is ScenarioStatus.TIME_EXCEEDED
+            or scenario_status is ScenarioStatus.NO_ACTION
         ):
             reward = -1
-        elif traffic_status == ScenarioStatus.OUT_BOUND or traffic_status == TrafficStatus.OFF_LANE:
+        elif (
+            scenario_status is ScenarioStatus.OUT_BOUND or traffic_status is TrafficStatus.OFF_LANE
+        ):
             reward = -5
-        elif scenario_status == ScenarioStatus.COMPLETED:
-            reward = (num_tile - 0.1 * cnt_step) / num_tile * 100
+        elif scenario_status is ScenarioStatus.COMPLETED:
+            reward = (num_tiles - 0.1 * num_steps) / num_tiles * 100
         else:
-            time_penalty = -0.1 * cnt_step
+            time_penalty = -0.1 * num_steps
             tile_reward = 0.1 * self.scenario_manager.num_visited_tile
             reward = time_penalty + tile_reward
 
         return reward
-
-    def get_ego_state(self) -> State:
-        """This function returns the current state of the ego vehicle."""
-        return self.scenario_manager.agent.trajectory.last_state
 
     def step(self, action: Union[tuple, int]):
         """This function takes a step in the environment.
@@ -154,95 +136,26 @@ class RacingEnv(gym.Env):
             InvalidAction: If the action is not in the action space.
 
         Returns:
-            observation (list[np.ndarray]): A one-element list containing the bird's-eye image.
+            observation (np.ndarray): The bird's-eye image.
             reward (float): The reward of the environment.
             terminated (bool): Whether the scenario is terminated. If the agent has completed the scenario, the scenario is terminated.
             truncated (bool): Whether the scenario is truncated. If the scenario status goes abnormal or the traffic status goes abnormal, the scenario is truncated.
-            infos (dict): The information of the environment.
+            info (dict): Additional state and status information.
         """
-        if not self.action_space.contains(action):
-            raise InvalidAction(f"Action {action} is not in the action space.")
-        action = action if self.continuous else self._discrete_action[action]
+        observations = self.scenario_manager.update(self._control(action))
+        scenario_status, traffic_status = self.scenario_manager.check_status()
 
-        steering, accel = action
-        observation = self.scenario_manager.update(steering, accel)
-        scenario_status, traffic_status = self.scenario_manager.check_status(action)
+        terminated, truncated = episode_flags(scenario_status, traffic_status)
 
-        terminated = False
-        truncated = False
-        if scenario_status == ScenarioStatus.COMPLETED:
-            terminated = True
-        elif (scenario_status != ScenarioStatus.NORMAL) or (traffic_status != TrafficStatus.NORMAL):
-            truncated = True
+        reward = self._get_reward(scenario_status, traffic_status)
 
-        reward = self._get_rewards(scenario_status, traffic_status)
-
-        infos = {
+        info = {
             "state": self.scenario_manager.agent.current_state,
             "traffic_status": traffic_status,
             "scenario_status": scenario_status,
         }
 
-        return observation, reward, terminated, truncated, infos
-
-    def render(self):
-        if self.render_mode == "human":
-            self.scenario_manager.render()
-        elif self.render_mode == "rgb_array":
-            self.scenario_manager.render()
-            return self.scenario_manager.get_observation()[0]
-        elif self.render_mode in ("browser", "matplotlib"):
-            return self._display.render(self._build_snapshot())
-
-    def close(self):
-        """This function closes the environment."""
-        self.scenario_manager.render_manager.close()
-        self._display.close()
-        super().close()
-
-    def _build_snapshot(self) -> "SceneSnapshot":
-        """Build a SceneSnapshot from current scenario state.
-
-        Returns:
-            A :class:`~tactics2d.display.SceneSnapshot` for the current frame.
-        """
-        from tactics2d.display.snapshot import CameraMetadata, ParticipantElement, SceneSnapshot
-
-        agent = self.scenario_manager.agent
-        state = agent.current_state
-        participants = self.scenario_manager.participants
-        pose = agent.get_pose()
-
-        participant_elements = {}
-        for pid, p in participants.items():
-            element = ParticipantElement(
-                id_=pid,
-                shape="polygon",
-                geometry=list(pose.coords) if pid == 0 else [],
-                position=(state.x, state.y),
-                rotation=state.heading,
-                type_="vehicle",
-                velocity=(state.vx, state.vy),
-                length=p.length,
-                width=p.width,
-            )
-            participant_elements[pid] = element
-
-        cameras = [
-            CameraMetadata(
-                id_="ego-camera",
-                position=(state.x, state.y),
-                yaw=state.heading,
-                perception_range=30.0,
-            )
-        ]
-
-        return SceneSnapshot(
-            frame=self.scenario_manager.cnt_step,
-            participants=participant_elements,
-            cameras=cameras,
-            ego_participant_id=0,
-        )
+        return observations[0], reward, terminated, truncated, info
 
     def reset(self, seed: int = None, options: dict = None):
         super().reset(seed=seed, options=options)
@@ -251,13 +164,13 @@ class RacingEnv(gym.Env):
         observations = self.scenario_manager.get_observation()
         observation = observations[0]
 
-        infos = {
+        info = {
             "state": self.scenario_manager.agent.current_state,
-            "traffic_status": TrafficStatus.NORMAL,
-            "scenario_status": ScenarioStatus.NORMAL,
+            "traffic_status": self.scenario_manager.traffic_status,
+            "scenario_status": self.scenario_manager.scenario_status,
         }
 
-        return observation, infos
+        return observation, info
 
     class _RacingScenarioManager(ScenarioManager):
         _max_steer = MAX_STEER
@@ -382,52 +295,35 @@ class RacingEnv(gym.Env):
                 % (start_loc[0], start_loc[1], heading)
             )
 
-        def update(self, steering: float, accel: float):
+        def update(self, action: VehicleControl):
             self.cnt_step += 1
-            current_state = self.agent.current_state
-            next_state, _, _ = self.agent.physics_model.step(current_state, accel, steering)
-            self.agent.add_state(next_state)
+            step = self.agent.physics_model.step(self.agent.current_state, action)
+            self.agent.add_state(step.next_state)
 
             self._locate_agent()
             self.render_manager.update(self.participants, [0], self.agent.current_state.frame)
 
             return self.get_observation()
 
-        def check_status(self, action: np.ndarray):
-            scenario_status = ScenarioStatus.NORMAL
-            traffic_status = TrafficStatus.NORMAL
+        def check_status(self):
             agent_pose = Polygon(self.agent.get_pose())
-
-            is_time_exceed = self.status_checklist["time_exceed"].update()
-            if is_time_exceed:
-                scenario_status = ScenarioStatus.TIME_EXCEEDED
-                return scenario_status, traffic_status
-
-            is_no_action = self.status_checklist["no_action"].update(agent_pose)
-            if is_no_action:
-                traffic_status = ScenarioStatus.NO_ACTION
-                return scenario_status, traffic_status
-
-            is_out_bound = self.status_checklist["out_bound"].update(agent_pose)
-            if is_out_bound:
-                traffic_status = ScenarioStatus.OUT_BOUND
-                return scenario_status, traffic_status
-
-            if self.status_checklist["off_road"].update(agent_pose):
-                return ScenarioStatus.FAILED, TrafficStatus.OFF_LANE
-
-            # regard the scenario as accomplished if all the tiles are visited
-            if all(self.tile_visited.values()):
-                scenario_status = ScenarioStatus.COMPLETED
-                return scenario_status, traffic_status
-
-            return scenario_status, traffic_status
+            self.scenario_status = check_scenario_limits(self.status_checklist, agent_pose)
+            self.traffic_status = TrafficStatus.NORMAL
+            if self.scenario_status is ScenarioStatus.NORMAL:
+                if self.status_checklist["off_road"].update(agent_pose):
+                    self.scenario_status = ScenarioStatus.FAILED
+                    self.traffic_status = TrafficStatus.OFF_LANE
+                elif all(self.tile_visited.values()):
+                    self.scenario_status = ScenarioStatus.COMPLETED
+            return self.scenario_status, self.traffic_status
 
         def render(self):
             self.render_manager.render()
 
         def reset(self):
             self.tile_visited.clear()
+            self.scenario_status = ScenarioStatus.NORMAL
+            self.traffic_status = TrafficStatus.NORMAL
             self.tile_visiting = None
             self.start_line = None
             self.end_line = None

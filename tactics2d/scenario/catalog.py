@@ -15,6 +15,7 @@ from tactics2d.participant.trajectory.sampling import integer as _integer
 
 from .batch import ordered_map
 from .builder import _manifest_reader, _manifest_row, validate_manifests
+from .quality import _active_history
 from .scenario import Scenario
 from .selection import check_id
 
@@ -60,8 +61,9 @@ class ScenarioEntry:
             # Only recompute searchable counts here. Full geometry metrics are
             # calculated separately when publishing a new manifest.
             observed = set()
+            grid = scene.frames
             for pid, actor in scene.participants.items():
-                times = actor.trajectory.history_states.keys()
+                times = _active_history(actor, grid).keys()
                 observed.update(times - scene.interpolated_frames.get(pid, ()))
             lanes = len(scene.map_.lanes) if scene.map_ is not None else None
             if len(observed) / self.frames != self.observed_coverage or lanes != self.lanes:
@@ -121,7 +123,10 @@ class ScenarioCatalog:
 
     Checks for overlapping windows per recording before combining manifests. Uses
     only single-component filenames inside the manifest directory. Keep the source
-    directories unchanged while using the catalog.
+    directories unchanged while using the catalog. Searches use CSV rows alone.
+    Loads and ZIP exports check timing, roles and filter metrics against the
+    sample. Regenerate the manifest after editing a sample, since a stale row
+    may exclude it from search before these checks can run.
     """
 
     def __init__(self, *manifests):

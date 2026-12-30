@@ -1,68 +1,33 @@
 # Copyright (C) 2026, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Screen intersection connector candidates."""
+"""Search ordered families of intersection connector curves."""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
 from itertools import product
-from typing import NamedTuple
 
 import numpy as np
-from shapely import area, covers, difference, is_simple, is_valid, linestrings
-from shapely import points as geometry_points
-from shapely import polygons
-from shapely.geometry import LineString, Polygon, box
+from shapely import is_simple, linestrings
+from shapely.geometry import LineString
 
 from tactics2d.geometry import polyline, spatial
 from tactics2d.interpolator import Bezier, Dubins
 
-from ..lane_geometry import build_lane_surface
-from ..lane_selection import is_valid_lane_surface
+from ..lane_geometry import lane_polygons, pinned_lane_boundaries
 from ..reference_curve import connect_bezier, connect_fillet, fit_reference_line
+from . import connector_validation, construction_metrics
 from .construction_cache import construction_cache
 
-_metrics = ContextVar("intersection_construction_metrics", default=None)
-
-
-class ConnectorSurface(NamedTuple):
-    """Hold one evaluated connector and its reusable surface."""
-
-    centerline: np.ndarray
-    left: np.ndarray | None
-    right: np.ndarray | None
-    polygon: Polygon | None
-    centerline_valid: bool
-    curvature_excess: float
-    surface_valid: bool
-
-    @property
-    def geometry(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Return the evaluated centerline and boundaries."""
-        if self.left is None or self.right is None:
-            raise ValueError("intersection bundle connector centerline is invalid")
-        return self.centerline, self.left, self.right
-
-
-@contextmanager
-def collect_construction_metrics():
-    """Collect connector-search counters for one construction request."""
-    metrics = {}
-    token = _metrics.set(metrics)
-    try:
-        yield metrics
-    finally:
-        _metrics.reset(token)
-
-
-def _record_construction_metric(name: str, value: int = 1) -> None:
-    """Add a connector-search counter when collection is active."""
-    metrics = _metrics.get()
-    if metrics is not None:
-        metrics[name] = metrics.get(name, 0) + value
-
+# Preserve the original connector imports for map builders and diagnostics.
+ConnectorSurface = connector_validation.ConnectorSurface
+build_connector_surface = connector_validation.build_connector_surface
+connector_surface_errors = connector_validation.connector_surface_errors
+evaluate_connector_surface = connector_validation.evaluate_connector_surface
+surface_fits_pavement = connector_validation.surface_fits_pavement
+surface_outside_area = connector_validation.surface_outside_area
+collect_construction_metrics = construction_metrics.collect_construction_metrics
+record_construction_metric = construction_metrics.record_construction_metric
 
 # Enumeration order breaks exact score ties. The fallback grid omits
 # every pair already evaluated in the primary cubic grid.
@@ -93,46 +58,100 @@ def _smooth_controls(start, first, last, end, *interior):
     )
 
 
-def _lane_boundaries(centerline, p0, p3, half_width, normals):
-    """Pin end cross sections to the travel tangents rather than secant estimates."""
-    offset = half_width * polyline.left_normals_batch(centerline)
-    left, right = centerline + offset, centerline - offset
-    for i, point, normal in ((0, p0, normals[0]), (-1, p3, normals[1])):
-        delta = half_width * normal
-        left[..., i, :], right[..., i, :] = point + delta, point - delta
-    return left, right
-
-
-def _polyline_curvatures(deltas: np.ndarray, segment_lengths: np.ndarray) -> np.ndarray:
-    """Return unsigned discrete curvature without materializing headings."""
-    first, second = deltas[..., :-1, :], deltas[..., 1:, :]
-    cross = first[..., 0] * second[..., 1] - first[..., 1] * second[..., 0]
-    dot = np.sum(first * second, axis=-1)
-    turns = np.abs(np.arctan2(cross, dot))
-    scale = np.maximum(0.5 * (segment_lengths[..., :-1] + segment_lengths[..., 1:]), 1e-6)
-    return turns / scale
-
-
-def _curvature_excess(points, min_radius):
-    delta = np.diff(points, axis=-2)
-    curvature = _polyline_curvatures(delta, np.linalg.norm(delta, axis=-1))
-    return np.maximum(0.0, curvature.max(axis=-1, initial=0.0) - (1.05 / min_radius + 1e-3))
-
-
-def connector_surface_errors(centerlines, normals, lane_width, min_radius, pavement):
-    """Score pinned centerlines (B, N, 2) in metres before final lane validation."""
-    valid = is_simple(linestrings(centerlines))
-    left, right = _lane_boundaries(
-        centerlines, centerlines[:, 0], centerlines[:, -1], lane_width / 2, normals
+def _septic_controls(parameters, start, end, length, t0, t3, lane_width):
+    # Lateral shifts let the seventh-order curve steer around a third throat.
+    delta = end - start
+    normal = np.array([-delta[1], delta[0]]) / length
+    return _smooth_controls(
+        start,
+        parameters[..., :1] * length * t0 / 2,
+        parameters[..., 1:2] * length * t3 / 2,
+        end,
+        start + delta / 3 + parameters[..., 2:3] * lane_width * normal,
+        start + 2 * delta / 3 + parameters[..., 3:] * lane_width * normal,
     )
-    surfaces = polygons(np.concatenate((left, right[:, ::-1]), axis=1))
-    valid &= is_valid(surfaces)
-    # Curvature and coverage both contribute, even on a turn that is too tight.
-    outside = np.zeros(len(centerlines))
-    exposed = valid.copy()
-    exposed[valid] = ~covers(pavement, surfaces[valid])
-    outside[exposed] = area(difference(surfaces[exposed], pavement))
-    return valid, _curvature_excess(centerlines, min_radius), outside
+
+
+def _control_grids(p0, h0, p3, h3, lane_width):
+    # Grid controls use double positions and the input angles' trig precision.
+    start, end = np.asarray(p0, dtype=float), np.asarray(p3, dtype=float)
+    length = float(np.linalg.norm(end - start))
+    t0 = np.array([np.cos(h0), np.sin(h0)])
+    t3 = np.array([np.cos(h3), np.sin(h3)])
+    for name, grid in _CUBICS:
+        first = start + (length * grid[:, :1]) * t0
+        last = end - (length * grid[:, 1:]) * t3
+        yield name, np.stack(np.broadcast_arrays(start, first, last, end), axis=1)
+    yield "quintic", _smooth_controls(
+        start, (0.5 * length * _QUINTIC[:, :1]) * t0, (0.5 * length * _QUINTIC[:, 1:]) * t3, end
+    )
+    yield "septic", _septic_controls(_SEPTIC, start, end, length, t0, t3, lane_width)
+
+
+def _optimize_controls(
+    p0,
+    p3,
+    chord,
+    start_tangent,
+    end_tangent,
+    lane_width,
+    step_size,
+    maximum_lateral_excursion,
+    batch_surface_error,
+):
+    """Fit a seventh-order curve using the caller's batch cost and a fixed search budget."""
+    from scipy.optimize import differential_evolution
+
+    # Use coarse affine samples only for the objective, then validate the
+    # optimizer's proposal at the original and fine sample spacings.
+    optimization_spacing = min(max(step_size, 0.25), 0.5)
+    coarse_count = max(8, int(np.ceil(chord / optimization_spacing)) + 1)
+    record_construction_metric("continuous_optimizer_calls")
+    pose = p0, p3, chord, start_tangent, end_tangent, lane_width
+    base_controls = _septic_controls(np.zeros(4), *pose)
+    basis_controls = _septic_controls(np.eye(4), *pose) - base_controls
+    base_points = Bezier.get_curve(base_controls, n_interpolation=coarse_count)
+    basis_points = Bezier.get_curves(basis_controls, n_interpolation=coarse_count)
+    objective_values = {}
+
+    def objective(parameters):
+        population = np.atleast_2d(parameters.T)
+        if parameters.ndim == 2:
+            record_construction_metric("continuous_optimizer_batches")
+            record_construction_metric("continuous_optimizer_candidates", len(population))
+        keys = list(map(tuple, population))
+        missing = list(dict.fromkeys(key for key in keys if key not in objective_values))
+        if missing:
+            points = base_points + np.einsum("si,ijk->sjk", missing, basis_points)
+            values = np.asarray(batch_surface_error(points))
+            if values.shape != (len(missing),):
+                raise ValueError("Expected one surface error per candidate.")
+            objective_values.update(zip(missing, values))
+        values = np.asarray([objective_values[key] for key in keys])
+        return values[0] if parameters.ndim == 1 else values
+
+    def stop_when_feasible(parameters, _convergence):
+        return objective(parameters) <= 1e-9
+
+    lateral_bound = max(4.0, maximum_lateral_excursion / lane_width)
+    solution = differential_evolution(
+        objective,
+        [
+            (0.02, 1.0),
+            (0.02, 1.0),
+            (-lateral_bound, lateral_bound),
+            (-lateral_bound, lateral_bound),
+        ],
+        seed=0,
+        maxiter=32,
+        popsize=8,
+        tol=1e-4,
+        callback=stop_when_feasible,
+        polish=False,
+        updating="deferred",
+        vectorized=True,
+    )
+    return _septic_controls(solution.x, *pose)
 
 
 def search_connector_geometry(
@@ -162,7 +181,7 @@ def search_connector_geometry(
         def batch_surface_error(points):
             return list(map(surface_error, points))
 
-    _record_construction_metric("connector_searches")
+    record_construction_metric("connector_searches")
     chord = float(np.linalg.norm(p3 - p0))
     if chord < 1e-6:
         raise ValueError("intersection connector endpoints coincide")
@@ -214,15 +233,15 @@ def search_connector_geometry(
             return result.geometry
 
     def template(points, kind):
-        _record_construction_metric(f"template_{kind}_attempts")
+        record_construction_metric(f"template_{kind}_attempts")
         points = polyline.remove_repeated_vertices(points)
         if len(points) < 2:
             return None
         points[0], points[-1] = p0, p3
-        geometry = check_curve(points, np.linalg.norm(np.diff(points, axis=0), axis=1).sum())
+        geometry = check_curve(points, polyline.arc_length(points))
         if geometry is not None:
-            _record_construction_metric(f"template_{kind}_accepted")
-            _record_construction_metric("connectors_accepted")
+            record_construction_metric(f"template_{kind}_accepted")
+            record_construction_metric("connectors_accepted")
         return geometry
 
     selected = template(fit_reference_line(p0, h0, p3, h3, spacing), "reference")
@@ -237,74 +256,44 @@ def search_connector_geometry(
 
     count = max(8, int(np.ceil(chord / step_size)) + 1)
     dense_count = max(8, int(np.ceil(chord / spacing)) + 1)
-    curvature_limit = 1.05 / min_radius + 1e-3
+    limit = connector_validation.curvature_limit(min_radius)
 
     def fine_surface(controls):
         # Densify only viable curves. Check pavement before allocating boundary lines.
         center = Bezier.get_curve(controls, n_interpolation=dense_count)
-        left, right = _lane_boundaries(center, p0, p3, lane_width / 2, normals)
-        polygon = Polygon(np.vstack((left, right[::-1])))
-        if polygon.is_valid and polygon.area > 1e-3:
+        left, right = pinned_lane_boundaries(center, p0, p3, lane_width / 2, normals)
+        polygon = lane_polygons(left, right)
+        if polygon.is_valid and polygon.area > connector_validation.MIN_SURFACE_AREA_M2:
             if surface_fits(center, left, right, polygon):
-                _record_construction_metric("geos_checks", 3)
-                if is_valid_lane_surface(
-                    LineString(left), LineString(right), polygon, min_area=1e-3
-                ):
-                    _record_construction_metric("connectors_accepted")
+                record_construction_metric("geos_checks", 3)
+                if connector_validation.is_valid_connector_surface(left, right, polygon):
+                    record_construction_metric("connectors_accepted")
                     return center, left, right
             else:
-                _record_construction_metric("surface_rejections")
+                record_construction_metric("surface_rejections")
         rejected["polygon"] += 1
 
-    def controls_for(parameters, start, end, length, t0, t3):
-        # Lateral shifts let the seventh-order curve steer around a third throat.
-        delta = end - start
-        normal = np.array([-delta[1], delta[0]]) / length
-        return _smooth_controls(
-            start,
-            parameters[..., :1] * length * t0 / 2,
-            parameters[..., 1:2] * length * t3 / 2,
-            end,
-            start + delta / 3 + parameters[..., 2:3] * lane_width * normal,
-            start + 2 * delta / 3 + parameters[..., 3:] * lane_width * normal,
-        )
-
-    def control_grids():
-        # Grid controls use double positions and the input angles' trig precision.
-        start, end = np.asarray(p0, dtype=float), np.asarray(p3, dtype=float)
-        length = float(np.linalg.norm(end - start))
-        t0 = np.array([np.cos(h0), np.sin(h0)])
-        t3 = np.array([np.cos(h3), np.sin(h3)])
-        for name, grid in _CUBICS:
-            first = start + (length * grid[:, :1]) * t0
-            last = end - (length * grid[:, 1:]) * t3
-            yield name, np.stack(np.broadcast_arrays(start, first, last, end), axis=1)
-        yield "quintic", _smooth_controls(
-            start, (0.5 * length * _QUINTIC[:, :1]) * t0, (0.5 * length * _QUINTIC[:, 1:]) * t3, end
-        )
-        yield "septic", controls_for(_SEPTIC, start, end, length, t0, t3)
-
-    for name, controls in control_grids():
-        _record_construction_metric(f"{name}_attempts")
-        _record_construction_metric("numeric_candidates", len(controls))
+    for name, controls in _control_grids(p0, h0, p3, h3, lane_width):
+        record_construction_metric(f"{name}_attempts")
+        record_construction_metric("numeric_candidates", len(controls))
         curves = Bezier.get_curves(controls, n_interpolation=count)
-        steps = np.diff(curves, axis=1)
-        segments = np.linalg.norm(steps, axis=2)
+        segments, curvature = polyline.segment_lengths_and_abs_curvatures(
+            curves, min_spacing=connector_validation.MIN_CURVATURE_SPACING_M
+        )
         lengths = segments.sum(axis=1)
         lateral = excursion(curves)
-        curvature = _polyline_curvatures(steps, segments)
         centerline_ok = (
             (lengths >= chord)
             & (lengths <= maximum_curve_length)
             & (lateral <= maximum_lateral_excursion)
         )
-        curvature_ok = curvature.max(axis=1) <= curvature_limit
+        curvature_ok = curvature.max(axis=1) <= limit
         rejected["centerline"] += int(np.count_nonzero(~centerline_ok))
         rejected["curvature"] += int(np.count_nonzero(centerline_ok & ~curvature_ok))
         survivors = np.flatnonzero(centerline_ok & curvature_ok)
         if not len(survivors):
             continue
-        _record_construction_metric("geos_checks", len(survivors))
+        record_construction_metric("geos_checks", len(survivors))
         simple = is_simple(linestrings(curves[survivors]))
         rejected["centerline"] += int(np.count_nonzero(~simple))
         survivors = survivors[simple]
@@ -318,11 +307,11 @@ def search_connector_geometry(
         for index in survivors[np.argsort(score, kind="stable")]:
             selected = fine_surface(controls[index])
             if selected is not None:
-                _record_construction_metric(f"{name}_accepted")
+                record_construction_metric(f"{name}_accepted")
                 return selected
 
     # Try forward constant-radius maneuvers before the expensive recovery search.
-    _record_construction_metric("dubins_attempts")
+    record_construction_metric("dubins_attempts")
     for extra in (0.0, 0.5, 1.0, 2.0):
         paths = Dubins(min_radius + extra * lane_width).get_all_paths(p0, h0, p3, h3)
         for path in sorted((path for path in paths if path is not None), key=lambda x: x.length):
@@ -334,13 +323,13 @@ def search_connector_geometry(
             except ValueError:
                 continue
             if selected is not None:
-                _record_construction_metric("dubins_accepted")
+                record_construction_metric("dubins_accepted")
                 return selected
 
     state = construction_cache()
     recovery = state is None or state["continuous_recovery"]
     if recovery:
-        _record_construction_metric("straight_lead_attempts")
+        record_construction_metric("straight_lead_attempts")
         start_tangent = spatial.heading_unit(h0)
         end_tangent = spatial.heading_unit(h3)
         # Narrow throats need a straight lead before the quintic transition.
@@ -361,132 +350,56 @@ def search_connector_geometry(
                 points = np.vstack((lead, middle, tail))
                 selected = check_curve(points, LineString(points).length)
                 if selected is not None:
-                    _record_construction_metric("straight_lead_accepted")
+                    record_construction_metric("straight_lead_accepted")
                     return selected
 
     if batch_surface_error is not None and recovery:
-        from scipy.optimize import differential_evolution
-
-        # Use coarse affine samples only for the objective, then validate the
-        # optimizer's proposal at the original and fine sample spacings.
-        optimization_spacing = min(max(step_size, 0.25), 0.5)
-        coarse_count = max(8, int(np.ceil(chord / optimization_spacing)) + 1)
-        _record_construction_metric("continuous_optimizer_calls")
-        pose = p0, p3, chord, start_tangent, end_tangent
-        base_controls = controls_for(np.zeros(4), *pose)
-        basis_controls = controls_for(np.eye(4), *pose) - base_controls
-        base_points = Bezier.get_curve(base_controls, n_interpolation=coarse_count)
-        basis_points = Bezier.get_curves(basis_controls, n_interpolation=coarse_count)
-        objective_values = {}
-
-        def objective(parameters):
-            population = np.atleast_2d(parameters.T)
-            if parameters.ndim == 2:
-                _record_construction_metric("continuous_optimizer_batches")
-                _record_construction_metric("continuous_optimizer_candidates", len(population))
-            keys = list(map(tuple, population))
-            missing = list(dict.fromkeys(key for key in keys if key not in objective_values))
-            if missing:
-                points = base_points + np.einsum("si,ijk->sjk", missing, basis_points)
-                values = np.asarray(batch_surface_error(points))
-                if values.shape != (len(missing),):
-                    raise ValueError("Expected one surface error per candidate.")
-                objective_values.update(zip(missing, values))
-            values = np.asarray([objective_values[key] for key in keys])
-            return values[0] if parameters.ndim == 1 else values
-
-        def stop_when_feasible(parameters, _convergence):
-            return objective(parameters) <= 1e-9
-
-        lateral_bound = max(4.0, maximum_lateral_excursion / lane_width)
-        solution = differential_evolution(
-            objective,
-            [
-                (0.02, 1.0),
-                (0.02, 1.0),
-                (-lateral_bound, lateral_bound),
-                (-lateral_bound, lateral_bound),
-            ],
-            seed=0,
-            maxiter=32,
-            popsize=8,
-            tol=1e-4,
-            callback=stop_when_feasible,
-            polish=False,
-            updating="deferred",
-            vectorized=True,
+        controls = _optimize_controls(
+            p0,
+            p3,
+            chord,
+            start_tangent,
+            end_tangent,
+            lane_width,
+            step_size,
+            maximum_lateral_excursion,
+            batch_surface_error,
         )
-        controls = controls_for(solution.x, *pose)
-        _record_construction_metric("numeric_candidates")
+        record_construction_metric("numeric_candidates")
         points = Bezier.get_curve(controls, n_interpolation=count)
-        _record_construction_metric("geos_checks")
+        record_construction_metric("geos_checks")
         line = LineString(points)
-        delta = np.diff(points, axis=0)
         if not line.is_simple or line.length < chord:
             rejected["centerline"] += 1
-        elif _polyline_curvatures(delta, np.linalg.norm(delta, axis=1)).max() > curvature_limit:
+        elif (
+            polyline.segment_lengths_and_abs_curvatures(
+                points, min_spacing=connector_validation.MIN_CURVATURE_SPACING_M
+            )[1].max()
+            > limit
+        ):
             rejected["curvature"] += 1
         elif line.length > maximum_curve_length or excursion(points) > maximum_lateral_excursion:
             rejected["centerline"] += 1
         else:
             selected = fine_surface(controls)
             if selected is not None:
-                _record_construction_metric("continuous_optimizer_accepted")
+                record_construction_metric("continuous_optimizer_accepted")
                 return selected
 
     if batch_surface_error is not None and not recovery:
-        _record_construction_metric("continuous_optimizer_deferred")
+        record_construction_metric("continuous_optimizer_deferred")
         reason = "deterministic_search_exhausted"
     else:
         reason = (
             surface_failure_reason() if surface_failure_reason is not None else "search_exhausted"
         )
-    _record_construction_metric(f"connector_failure_{reason}")
+    record_construction_metric(f"connector_failure_{reason}")
     raise ValueError(
         f"no valid curvature-constrained connector: chord={chord:.2f}m "
         f"min_radius={min_radius:.2f}m h0={np.degrees(h0):.1f}deg "
         f"h3={np.degrees(h3):.1f}deg p0={p0.tolist()} p3={p3.tolist()} "
         f"reason={reason} rejected={rejected}"
     )
-
-
-def evaluate_connector_surface(
-    centerline: np.ndarray,
-    p0: np.ndarray,
-    h0: float,
-    p3: np.ndarray,
-    h3: float,
-    lane_width: float,
-    min_radius: float,
-    *,
-    validate_surface: bool = True,
-    copy_centerline: bool = True,
-    endpoint_normals: tuple[np.ndarray, np.ndarray] | None = None,
-) -> ConnectorSurface:
-    """Evaluate one connector while retaining reusable surface geometry."""
-    centerline = np.asarray(centerline, dtype=float)
-    if copy_centerline:
-        centerline = centerline.copy()
-    centerline[0] = p0
-    centerline[-1] = p3
-    line = LineString(centerline)
-    # With endpoints pinned above, polygonal length cannot be shorter than
-    # their Euclidean distance. Only simplicity remains an independent gate.
-    if not line.is_simple:
-        return ConnectorSurface(centerline, None, None, None, False, np.inf, False)
-
-    curvature_excess = float(_curvature_excess(centerline, min_radius))
-
-    if endpoint_normals is None:
-        endpoint_normals = spatial.left_normal(h0), spatial.left_normal(h3)
-    left, right = _lane_boundaries(centerline, p0, p3, lane_width / 2, endpoint_normals)
-    if validate_surface:
-        left_line, right_line, polygon = build_lane_surface(left, right)
-        surface_valid = is_valid_lane_surface(left_line, right_line, polygon, min_area=1e-3)
-    else:
-        polygon = Polygon(np.vstack((left, right[::-1])))
-        surface_valid = False
-    return ConnectorSurface(centerline, left, right, polygon, True, curvature_excess, surface_valid)
 
 
 def iter_connector_templates(p0, h0, p3, h3, step_size, lane_width, min_radius):
@@ -503,50 +416,3 @@ def iter_connector_templates(p0, h0, p3, h3, step_size, lane_width, min_radius):
         surface = evaluate_connector_surface(points, p0, h0, p3, h3, lane_width, min_radius)
         if surface.surface_valid:
             yield surface
-
-
-def build_connector_surface(
-    centerline: np.ndarray,
-    p0: np.ndarray,
-    h0: float,
-    p3: np.ndarray,
-    h3: float,
-    lane_width: float,
-    min_radius: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Build and validate one connector surface from a bundle centerline."""
-    evaluation = evaluate_connector_surface(centerline, p0, h0, p3, h3, lane_width, min_radius)
-    if not evaluation.centerline_valid:
-        raise ValueError("intersection bundle connector centerline is invalid")
-    if evaluation.curvature_excess > 0.0:
-        raise ValueError("intersection bundle connector exceeds curvature limit")
-    if not evaluation.surface_valid:
-        raise ValueError("intersection bundle connector surface is invalid")
-    return evaluation.geometry
-
-
-def surface_outside_area(surface: Polygon, pavement: Polygon) -> float:
-    """Return uncovered surface area, avoiding overlay for enclosed surfaces."""
-    if pavement.covers(surface):
-        return 0.0
-    return float(surface.difference(pavement).area)
-
-
-def surface_fits_pavement(surface: Polygon, pavement: Polygon, centerline: np.ndarray) -> bool:
-    """Check the 0.01 square metre outside-area limit with exact witnesses.
-
-    A box covered by the candidate and disjoint from pavement certifies a
-    lower bound on uncovered area. Sampling only chooses witnesses; it never
-    certifies acceptance. Ambiguous cases use the complete polygon overlay.
-    """
-    if pavement.covers(surface):
-        return True
-    indices = np.linspace(0, len(centerline) - 1, min(9, len(centerline)), dtype=int)
-    samples = np.asarray(centerline)[indices]
-    outside = ~covers(pavement, geometry_points(samples))
-    for x, y in samples[outside]:
-        witness = box(x - 0.1, y - 0.1, x + 0.1, y + 0.1)
-        if witness.area > 0.01 and pavement.disjoint(witness) and surface.covers(witness):
-            _record_construction_metric("certified_pavement_rejections")
-            return False
-    return float(surface.difference(pavement).area) <= 0.01

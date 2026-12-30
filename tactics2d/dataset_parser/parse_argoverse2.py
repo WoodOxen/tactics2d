@@ -16,53 +16,27 @@ from tactics2d.map.element import Area, Lane, LaneRelationship, Map, RoadLine
 from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 
+from .participant_spec import ParticipantSpec
 from .trajectory_parse_result import TrajectoryParseResult
 
 
 class Argoverse2Parser:
-    """This class implements a parser for Argoverse 2 dataset. The default size of the participants are referred to the [official visualization toolkit](https://github.com/argoverse/av2-api/blob/main/src/av2/datasets/motion_forecasting/viz/scenario_visualization.py).
+    """Read Argoverse 2 scenarios and local maps.
+
+    Default participant dimensions follow the
+    [official visualization toolkit](https://github.com/argoverse/av2-api/blob/main/src/av2/datasets/motion_forecasting/viz/scenario_visualization.py).
 
     !!! quote "Reference"
         Wilson, Benjamin, et al. "Argoverse 2: Next generation datasets for self-driving perception and forecasting." arXiv preprint arXiv:2301.00493 (2023).
     """
 
-    _TYPE_MAPPING = {
-        "vehicle": "car",
-        "bus": "bus",
-        "motorcyclist": "motorcycle",
-        "cyclist": "bicycle",
-        "riderless_bicycle": "bicycle",
-        "pedestrian": "pedestrian",
-        "background": "background",
-        "static": "static",
-        "construction": "construction",
-        "unknown": "unknown",
-    }
-
-    _CLASS_MAPPING = {
-        "vehicle": Vehicle,
-        "bus": Vehicle,
-        "motorcyclist": Cyclist,
-        "cyclist": Cyclist,
-        "riderless_bicycle": Cyclist,
-        "pedestrian": Pedestrian,
-        "background": Other,
-        "static": Other,
-        "construction": Other,
-        "unknown": Other,
-    }
-
-    _DEFAULT_SIZE = {
-        "vehicle": (4.0, 2.0),
-        "bus": (4.0, 2.0),
-        "motorcyclist": (2.0, 0.7),
-        "cyclist": (2.0, 0.7),
-        "riderless_bicycle": (2.0, 0.7),
-        "pedestrian": (0.5, 0.5),
-        "background": (None, None),
-        "static": (None, None),
-        "construction": (None, None),
-        "unknown": (None, None),
+    _PARTICIPANT_SPECS = {
+        "vehicle": ParticipantSpec(Vehicle, "car", 4.0, 2.0),
+        "bus": ParticipantSpec(Vehicle, "bus", 4.0, 2.0),
+        "motorcyclist": ParticipantSpec(Cyclist, "motorcycle", 2.0, 0.7),
+        "cyclist": ParticipantSpec(Cyclist, "bicycle", 2.0, 0.7),
+        "riderless_bicycle": ParticipantSpec(Cyclist, "bicycle", 2.0, 0.7),
+        "pedestrian": ParticipantSpec(Pedestrian, "pedestrian", 0.5, 0.5),
     }
 
     _LANE_TYPE_MAPPING = {"VEHICLE": "road", "BIKE": "bicycle_lane"}
@@ -88,15 +62,19 @@ class Argoverse2Parser:
     _REVERSED_MARKINGS = {"solid_dashed": "dashed_solid", "dashed_solid": "solid_dashed"}
 
     def parse_trajectory(self, file: str, folder: str) -> TrajectoryParseResult:
-        """This function parses trajectories from a single Argoverse parquet file. Because the duration of the scenario has been well articulated, the parser will not provide an option to select time range within a single scenario. The states were collected at 10Hz.
+        """Read a complete Argoverse 2 scenario at 10 Hz.
+
+        Buses are `Vehicle` instances with `type_="bus"`. Motorcyclists are
+        `Cyclist` instances with `type_="motorcycle"`. Unrecognized categories
+        retain their original label on an `Other` participant.
 
         Args:
-            file (str): The name of the trajectory data file. The file is expected to be a parquet file.
-            folder (str): The path to the folder containing the trajectory data.
+            file: Name of the Parquet file.
+            folder: Directory containing the file.
 
         Returns:
-            participants (dict): A dictionary of participants. The keys are the ids of the participants. The values are the participants.
-            time_range: Inclusive bounds in milliseconds or (inf, -inf) for no observations.
+            Participants keyed by track ID and the time range in milliseconds
+            (`timestep * 100`).
         """
         columns = [
             "track_id",
@@ -116,14 +94,8 @@ class Argoverse2Parser:
         for row in df.itertuples(index=False):
             if row.track_id not in participants:
                 kind = row.object_type
-                length, width = self._DEFAULT_SIZE.get(kind, (None, None))
-                participants[row.track_id] = self._CLASS_MAPPING.get(kind, Other)(
-                    id_=row.track_id,
-                    type_=self._TYPE_MAPPING.get(kind, kind),
-                    trajectory=Trajectory(id_=row.track_id, fps=10.0),
-                    length=length,
-                    width=width,
-                )
+                spec = self._PARTICIPANT_SPECS.get(kind) or ParticipantSpec(Other, kind)
+                participants[row.track_id] = spec.build(Trajectory(id_=row.track_id, fps=10.0))
             participants[row.track_id].trajectory.add_state(
                 State(
                     frame=int(row.timestep * 100),

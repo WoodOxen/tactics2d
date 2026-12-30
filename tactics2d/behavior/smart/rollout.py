@@ -5,7 +5,7 @@
 
 """Closed-loop joint rollout for the SMART port."""
 
-from dataclasses import dataclass, field
+from dataclasses import field
 from typing import Dict, Iterable, List, Optional
 
 import numpy as np
@@ -14,14 +14,14 @@ from tactics2d.map.element import Map
 from tactics2d.participant.element import Vehicle
 
 from ..joint_replay import JointReplayState
-from ..results import BehaviorRolloutResult
+from ..results import BehaviorRolloutResult, rollout_result
 from ..rollout_metrics import collision_kind
 from ..selection import validate_controlled_ids
 from ..trajectory_processing import resample_participants, trajectory_from_poses
 from .config import SmartConfig
 
 
-@dataclass
+@rollout_result
 class SmartRolloutResult(BehaviorRolloutResult):
     """SMART-specific rollout state plus shared closed-loop metrics.
 

@@ -61,7 +61,7 @@ class PygameRenderer:
             position (Point | None): Sensor position in global coordinates. *None* triggers the
                 static (full-map) transform.
             heading (float | None): Sensor yaw angle in radians.
-            background_color (Tuple[int, int, int] | None): Optional (R, G, B) fill colour.
+            background_color (Tuple[int, int, int] | None): Optional (R, G, B) fill color.
                 Defaults to ``COLOR_PALETTE["white"]``.
         """
         if background_color is not None:
@@ -103,7 +103,7 @@ class PygameRenderer:
             py = d * world_x + e * world_y + y_off
         """
         if position is None or heading is None:
-            # Static mode -- centre the whole map in the window.
+            # Static mode -- center the whole map in the window.
             x_center = 0.0
             y_center = 0.0
             if self.map_boundary is not None:
@@ -144,13 +144,13 @@ class PygameRenderer:
         return (a * x + b * y + x_off, d * x + e * y + y_off)
 
     # ------------------------------------------------------------------
-    # Colour resolution
+    # Color resolution
     # ------------------------------------------------------------------
 
     def _resolve_color(self, element: dict):
-        colour_str = element.get("color")
-        if colour_str in COLOR_PALETTE:
-            return pygame.Color(COLOR_PALETTE[colour_str])
+        color_str = element.get("color")
+        if color_str in COLOR_PALETTE:
+            return pygame.Color(COLOR_PALETTE[color_str])
 
         # Fallback: look up the element *type* in DEFAULT_COLOR.
         element_type = element.get("type", "")
@@ -167,20 +167,20 @@ class PygameRenderer:
 
     def _draw_road_element(self, element: dict, transform):
         shape = element.get("shape")
-        colour = self._resolve_color(element)
+        color = self._resolve_color(element)
 
         if shape == "polygon":
             pts = self._transform_coords(element.get("geometry", []), transform)
-            pygame.draw.polygon(self._surface, colour, pts)
+            pygame.draw.polygon(self._surface, color, pts)
 
         elif shape == "line":
             pts = self._transform_coords(element.get("geometry", []), transform)
             line_width = max(1, int(element.get("line_width", 1) * self.scale))
-            pygame.draw.lines(self._surface, colour, False, pts, line_width)
+            pygame.draw.lines(self._surface, color, False, pts, line_width)
 
     def _draw_participant(self, participant: dict, transform):
         shape = participant.get("shape")
-        colour = self._resolve_color(participant)
+        color = self._resolve_color(participant)
         position = participant.get("position", [0, 0])
         rotation = participant.get("rotation", 0.0)
 
@@ -196,10 +196,10 @@ class PygameRenderer:
                 wx = lx * cos_r - ly * sin_r + px
                 wy = lx * sin_r + ly * cos_r + py
                 pts.append(self._apply_transform((wx, wy), transform))
-            pygame.draw.polygon(self._surface, colour, pts)
+            pygame.draw.polygon(self._surface, color, pts)
 
             # Draw a thin outline for heading arrows so they remain
-            # visible even when the vehicle colour is dark.
+            # visible even when the vehicle color is dark.
             if participant.get("type") == "heading_arrow":
                 pygame.draw.polygon(self._surface, (0, 0, 0), pts, width=1)
 
@@ -208,13 +208,13 @@ class PygameRenderer:
             cx = a * position[0] + b * position[1] + x_off
             cy = d * position[0] + e * position[1] + y_off
             radius = max(1, int(participant.get("radius", 0.5) * self.scale))
-            pygame.draw.circle(self._surface, colour, (cx, cy), radius)
+            pygame.draw.circle(self._surface, color, (cx, cy), radius)
 
     def _draw_point_cloud(self, point_cloud: dict, transform):
-        colour_str = point_cloud.get("color", "red")
-        colour = (
-            pygame.Color(COLOR_PALETTE[colour_str])
-            if colour_str in COLOR_PALETTE
+        color_str = point_cloud.get("color", "red")
+        color = (
+            pygame.Color(COLOR_PALETTE[color_str])
+            if color_str in COLOR_PALETTE
             else pygame.Color(COLOR_PALETTE["red"])
         )
         point_size = max(1, int(point_cloud.get("point_size", 1)))
@@ -239,11 +239,11 @@ class PygameRenderer:
             # (one vectorized assignment instead of one draw call per point).
             try:
                 pixels = pygame.surfarray.pixels3d(self._surface)
-                pixels[px, py] = (colour.r, colour.g, colour.b)
+                pixels[px, py] = (color.r, color.g, color.b)
                 del pixels  # release the surface lock
             except (ValueError, pygame.error):
                 for x, y in zip(px.tolist(), py.tolist()):
-                    pygame.draw.circle(self._surface, colour, (x, y), point_size)
+                    pygame.draw.circle(self._surface, color, (x, y), point_size)
         else:
             for x, y in zip(px.tolist(), py.tolist()):
-                pygame.draw.circle(self._surface, colour, (x, y), point_size)
+                pygame.draw.circle(self._surface, color, (x, y), point_size)

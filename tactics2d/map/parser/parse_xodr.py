@@ -615,7 +615,7 @@ class XODRParser:
         line_ids = {}
         access = _access_rules(node)
         if access or len(left.markings) > 1 or len(right.markings) > 1:
-            distances = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(centers, axis=0), axis=1))]
+            distances = polyline.arc_lengths(centers)
             if not forward:
                 distances = distances[-1] - distances
             if access:
@@ -765,7 +765,7 @@ class XODRParser:
 
         return Area(id_=self._next_id(), geometry=shape, subtype=obj_type)
 
-    def load_road(self, road_node: ET.Element) -> tuple:
+    def _load_road(self, road_node: ET.Element) -> tuple[list[Lane], list[RoadLine], list[Area]]:
         """Parse a <road> element.
 
         Args:
@@ -888,7 +888,7 @@ class XODRParser:
         hdgs.append(hdgs[-1])
         return hdgs
 
-    def load_junction(self, junction_node: ET.Element) -> Junction:
+    def _load_junction(self, junction_node: ET.Element) -> Junction:
         """Parse a ``<junction>`` element and return a Junction object.
 
         Args:
@@ -896,18 +896,6 @@ class XODRParser:
 
         Returns:
             Junction: A Junction populated with all ``<connection>`` child elements.
-
-        Example:
-        ```python
-        import xml.etree.ElementTree as ET
-
-        from tactics2d.map.parser import XODRParser
-
-        parser = XODRParser()
-        tree = ET.parse("path/to/map.xodr")
-        junction_node = tree.getroot().find("junction")
-        junction = parser.load_junction(junction_node)
-        ```
         """
         junction = Junction(
             id_=self._next_id(), custom_tags={"xodr_junction_id": junction_node.get("id")}
@@ -948,7 +936,7 @@ class XODRParser:
         roads = xml_root.findall("road")
         with map_.batch_load():
             for road_node in roads:
-                lanes, roadlines, objects = self.load_road(road_node)
+                lanes, roadlines, objects = self._load_road(road_node)
                 for lane in lanes:
                     map_.add_lane(lane)
                 for roadline in roadlines:
@@ -957,7 +945,7 @@ class XODRParser:
                     map_.add_area(obj)
 
             for junction_node in xml_root.findall("junction"):
-                map_.add_junction(self.load_junction(junction_node))
+                map_.add_junction(self._load_junction(junction_node))
 
         link_roads(roads, map_.junctions.values(), map_.lanes.values())
         self._id_counter = 0

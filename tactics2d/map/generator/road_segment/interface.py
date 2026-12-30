@@ -18,6 +18,7 @@ from tactics2d.map.element import Lane
 
 from .lane_geometry import (
     INTERFACE_PINS_TAG,
+    lane_polygons,
     pin_centerline_endpoints,
     pin_lane_centerline,
     set_lane_geometry,
@@ -204,7 +205,7 @@ def align_centerline(centerline, boundaries):
     points = np.asarray(substring(centerline, start, end).coords).copy()
     points[0], points[-1] = targets
     result = LineString(points)
-    polygon = Polygon(np.vstack((left, right[::-1])))
+    polygon = lane_polygons(left, right)
     if not result.is_simple or result.difference(polygon.buffer(0.02)).length > 0.01:
         raise RuntimeError("road offset centerline leaves its shared boundaries")
     return result

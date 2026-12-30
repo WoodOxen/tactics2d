@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -129,6 +130,59 @@ def arm_opening_half_angle(arm: dict[str, Any], outer_ring_radius: float) -> flo
     return float(np.arcsin(ratio))
 
 
+@dataclass
+class _RingBuilder:
+    """Allocate the outer marking, inner marking and lane for each circulating arc."""
+
+    center: np.ndarray
+    radius: float
+    lane_count: int
+    lane_width: float
+    speed_limit: float
+    step_size: float
+    next_id: int
+    lanes: list[Lane] = field(default_factory=list, init=False)
+    roadlines: list[RoadLine] = field(default_factory=list, init=False)
+
+    def add_lane(self, index, start_angle, end_angle, location, lane_tags) -> Lane:
+        def arc(offset):
+            return _ring_arc_points(
+                self.center,
+                self.radius + (index + offset) * self.lane_width,
+                start_angle,
+                end_angle,
+                clockwise=False,
+                step_size=self.step_size,
+            )
+
+        inner, outer = arc(0), arc(1)
+        for side, points, role in (
+            ("outer", outer, "ring_outer" if index == self.lane_count - 1 else "ring_interior"),
+            ("inner", inner, "ring_inner" if index == 0 else "ring_interior"),
+        ):
+            marking = get_roadline_render_kwargs(
+                roundabout_marking_token(role), {**location, "side": side, "render_width": 0.6}
+            )
+            self.roadlines.append(
+                build_roadline_from_points(id_=self.next_id, points=points, marking_kwargs=marking)
+            )
+            self.next_id += 1
+
+        lane = build_lane_from_boundaries(
+            id_=self.next_id,
+            left_points=inner,
+            right_points=outer,
+            left_roadline_ids=self.roadlines[-1].id_,
+            right_roadline_ids=self.roadlines[-2].id_,
+            speed_limit=self.speed_limit,
+            centerline=arc(0.5),
+            custom_tags={"module": "roundabout", **lane_tags},
+        )
+        self.next_id += 1
+        self.lanes.append(lane)
+        return lane
+
+
 def build_ring_sections(
     *,
     center: np.ndarray,
@@ -143,8 +197,9 @@ def build_ring_sections(
     id_counter: int,
 ) -> tuple[list[Lane], list[RoadLine], dict[tuple[int, int, int], Lane], int]:
     """Build circulating lanes between consecutive arm openings."""
-    lanes: list[Lane] = []
-    roadlines: list[RoadLine] = []
+    ring = _RingBuilder(
+        center, ring_radius, ring_lane_count, lane_width, speed_limit, step_size, id_counter
+    )
     lanes_by_section: dict[tuple[int, int, int], Lane] = {}
 
     for section_index, current_arm in enumerate(sorted_arm_indices):
@@ -159,80 +214,20 @@ def build_ring_sections(
         section_lanes: list[Lane] = []
 
         for lane_index in range(ring_lane_count):
-            inner_arc = _ring_arc_points(
-                center,
-                ring_radius + lane_index * lane_width,
+            location = {"segment": section_index, "ring_lane_index": lane_index}
+            lane = ring.add_lane(
+                lane_index,
                 start_angle,
                 end_angle,
-                clockwise=False,
-                step_size=step_size,
+                location,
+                {**location, "from_arm": current_arm, "to_arm": next_arm},
             )
-            outer_arc = _ring_arc_points(
-                center,
-                ring_radius + (lane_index + 1) * lane_width,
-                start_angle,
-                end_angle,
-                clockwise=False,
-                step_size=step_size,
-            )
-            center_arc = _ring_arc_points(
-                center,
-                ring_radius + (lane_index + 0.5) * lane_width,
-                start_angle,
-                end_angle,
-                clockwise=False,
-                step_size=step_size,
-            )
-            boundary_lines = []
-            for side, points, role in (
-                (
-                    "outer",
-                    outer_arc,
-                    "ring_outer" if lane_index == ring_lane_count - 1 else "ring_interior",
-                ),
-                ("inner", inner_arc, "ring_inner" if lane_index == 0 else "ring_interior"),
-            ):
-                roadline = build_roadline_from_points(
-                    id_=id_counter,
-                    points=points,
-                    marking_kwargs=get_roadline_render_kwargs(
-                        roundabout_marking_token(role),
-                        {
-                            "segment": section_index,
-                            "ring_lane_index": lane_index,
-                            "side": side,
-                            "render_width": 0.6,
-                        },
-                    ),
-                )
-                id_counter += 1
-                roadlines.append(roadline)
-                boundary_lines.append(roadline)
-
-            lane = build_lane_from_boundaries(
-                id_=id_counter,
-                left_points=inner_arc,
-                right_points=outer_arc,
-                left_roadline_ids=boundary_lines[1].id_,
-                right_roadline_ids=boundary_lines[0].id_,
-                speed_limit=speed_limit,
-                centerline=center_arc,
-                custom_tags={
-                    "module": "roundabout",
-                    "segment": section_index,
-                    "ring_lane_index": lane_index,
-                    "from_arm": current_arm,
-                    "to_arm": next_arm,
-                },
-            )
-            id_counter += 1
-            lanes.append(lane)
             section_lanes.append(lane)
             lanes_by_section[(current_arm, next_arm, lane_index)] = lane
 
         add_ordered_lane_neighbors(section_lanes)
 
-    return lanes, roadlines, lanes_by_section, id_counter
+    return ring.lanes, ring.roadlines, lanes_by_section, ring.next_id
 
 
 def build_ring_openings(
@@ -256,8 +251,9 @@ def build_ring_openings(
     id_counter: int,
 ) -> tuple[list[Lane], list[RoadLine], int]:
     """Build circulating lane pieces across arm openings and connect them."""
-    lanes: list[Lane] = []
-    roadlines: list[RoadLine] = []
+    ring = _RingBuilder(
+        center, ring_radius, ring_lane_count, lane_width, speed_limit, step_size, id_counter
+    )
     positions = {arm_index: position for position, arm_index in enumerate(sorted_arm_indices)}
 
     for arm_index, arm in enumerate(arms):
@@ -285,75 +281,10 @@ def build_ring_openings(
             for part, (start_angle, end_angle) in enumerate(
                 zip(split_angles[:-1], split_angles[1:])
             ):
-                inner_arc = _ring_arc_points(
-                    center,
-                    ring_radius + lane_index * lane_width,
-                    start_angle,
-                    end_angle,
-                    clockwise=False,
-                    step_size=step_size,
+                location = {"arm": arm_index, "opening_part": part, "ring_lane_index": lane_index}
+                lane = ring.add_lane(
+                    lane_index, start_angle, end_angle, location, {"type": "opening", **location}
                 )
-                outer_arc = _ring_arc_points(
-                    center,
-                    ring_radius + (lane_index + 1) * lane_width,
-                    start_angle,
-                    end_angle,
-                    clockwise=False,
-                    step_size=step_size,
-                )
-                center_arc = _ring_arc_points(
-                    center,
-                    ring_radius + (lane_index + 0.5) * lane_width,
-                    start_angle,
-                    end_angle,
-                    clockwise=False,
-                    step_size=step_size,
-                )
-                boundary_lines = []
-                for side, points, role in (
-                    (
-                        "outer",
-                        outer_arc,
-                        "ring_outer" if lane_index == ring_lane_count - 1 else "ring_interior",
-                    ),
-                    ("inner", inner_arc, "ring_inner" if lane_index == 0 else "ring_interior"),
-                ):
-                    roadline = build_roadline_from_points(
-                        id_=id_counter,
-                        points=points,
-                        marking_kwargs=get_roadline_render_kwargs(
-                            roundabout_marking_token(role),
-                            {
-                                "arm": arm_index,
-                                "opening_part": part,
-                                "ring_lane_index": lane_index,
-                                "side": side,
-                                "render_width": 0.6,
-                            },
-                        ),
-                    )
-                    id_counter += 1
-                    roadlines.append(roadline)
-                    boundary_lines.append(roadline)
-
-                lane = build_lane_from_boundaries(
-                    id_=id_counter,
-                    left_points=inner_arc,
-                    right_points=outer_arc,
-                    left_roadline_ids=boundary_lines[1].id_,
-                    right_roadline_ids=boundary_lines[0].id_,
-                    speed_limit=speed_limit,
-                    centerline=center_arc,
-                    custom_tags={
-                        "module": "roundabout",
-                        "type": "opening",
-                        "arm": arm_index,
-                        "opening_part": part,
-                        "ring_lane_index": lane_index,
-                    },
-                )
-                id_counter += 1
-                lanes.append(lane)
                 opening_lanes.append(lane)
                 opening_groups[part].append(lane)
 
@@ -370,7 +301,7 @@ def build_ring_openings(
         for group in opening_groups:
             add_ordered_lane_neighbors(group)
 
-    return lanes, roadlines, id_counter
+    return ring.lanes, ring.roadlines, ring.next_id
 
 
 def _ray_circle_intersection(

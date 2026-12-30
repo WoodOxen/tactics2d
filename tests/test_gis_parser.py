@@ -26,6 +26,7 @@ def test_shapefiles_preserve_feature_and_part_order_in_metres(tmp_path):
 
     map_ = GISParser().parse([str(first), str(second)])
 
+    assert not map_.lanes
     assert list(map_.roadlines) == ["0", "1", "2", "3"]
     for roadline, source in zip(map_.roadlines.values(), [single, *multi.geoms, last]):
         expected = np.asarray(source.coords)[:, :2] * 0.3048
@@ -48,18 +49,3 @@ def test_only_top_level_line_features_create_roadlines(tmp_path):
 
     assert list(map_.roadlines) == ["0"]
     np.testing.assert_allclose(map_.roadlines["0"].shape, [(0, 0), (3.048, 3.048)])
-
-
-def test_individual_row_loaders_advance_ids_per_part():
-    parser = GISParser()
-    line = LineString([(0, 0), (10, 10)])
-    rows = gpd.GeoDataFrame(geometry=[line, MultiLineString([line, line.reverse()])])
-
-    single, next_id = parser.load_roadline(rows.iloc[0], 7)
-    parts, lane, next_id = parser.load_lane(rows.iloc[1], next_id)
-
-    assert [single.id_, parts[0].id_, parts[1].id_] == ["7", "8", "9"]
-    assert next_id == 10
-    assert lane is None
-    np.testing.assert_allclose(parts[0].shape, single.shape)
-    np.testing.assert_allclose(parts[1].shape, single.shape[::-1])

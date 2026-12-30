@@ -16,10 +16,11 @@ from .status import ScenarioStatus, TrafficStatus
 
 
 class ScenarioReplay(ScenarioManager):
-    """Replay a sample in absolute milliseconds with optional ego state replacement.
+    """Replay a scenario on its recorded grid with optional ego state replacement.
 
-    The recorded map is shared read-only. Each reset builds independent participant
-    histories. Observations contain only actors with a state at the current grid point.
+    Read the initial states with `get_observation()`, then call `update()` until
+    `scenario_status` reaches `ScenarioStatus.COMPLETED` at the last grid point.
+    The replay shares the scenario's map. Treat it as read-only.
     """
 
     def __init__(self, scenario: Scenario):
@@ -36,17 +37,21 @@ class ScenarioReplay(ScenarioManager):
         return self.frames[self.cnt_step]
 
     def reset(self, *, start_time_ms: int | None = None) -> dict:
-        """Start a new replay at a grid point, defaulting to the first one."""
+        """Clear participant histories and return the observation at the starting frame.
+
+        Omit `start_time_ms` to start at the first frame. An absolute timestamp in
+        milliseconds outside the scenario's grid raises `ValueError`.
+        """
         self.cnt_step = 0 if start_time_ms is None else self.frames.index(start_time_ms)
-        self._actors = {}
+        self._participants_by_id = {}
         for key, original in self.scenario.participants.items():
             track = Trajectory(key, fps=self.scenario.fps)
-            actor = deepcopy(original, {id(original.trajectory): track})
-            if hasattr(actor, "_pose_cache"):
-                actor._pose_cache = None
-            self._actors[key] = actor
-        self.participants = list(self._actors.values())
-        self.agent = self._actors.get(self.scenario.ego_id)
+            participant = deepcopy(original, {id(original.trajectory): track})
+            if hasattr(participant, "_pose_cache"):
+                participant._pose_cache = None
+            self._participants_by_id[key] = participant
+        self.participants = list(self._participants_by_id.values())
+        self.agent = self._participants_by_id.get(self.scenario.ego_id)
         self.traffic_status = TrafficStatus.UNKNOWN
         return self._record_frame(None)
 
@@ -58,7 +63,7 @@ class ScenarioReplay(ScenarioManager):
                 state = original.get_state(self.frame)
             else:
                 continue
-            self._actors[key].trajectory.add_state(deepcopy(state))
+            self._participants_by_id[key].trajectory.add_state(deepcopy(state))
         if self.cnt_step == self.max_step:
             self.scenario_status = ScenarioStatus.COMPLETED
             self.step_size = 0
@@ -71,15 +76,17 @@ class ScenarioReplay(ScenarioManager):
         """Advance by one recorded interval.
 
         Args:
-            action: Optional ego state at the next absolute timestamp in milliseconds.
-                If omitted, use the recorded state.
+            action: Optional state for the annotated ego at the next absolute
+                timestamp in milliseconds. It overrides the recording for one
+                step. Omit it to resume recorded playback.
 
         Returns:
             Active states keyed by participant ID, including any static obstacles.
 
         Raises:
             RuntimeError: If the last grid point has already been reached.
-            ValueError: If the override has no matching ego or next timestamp.
+            ValueError: If an override is supplied without an annotated ego or
+                is not a `State` for the next grid point.
         """
         if self.scenario_status == ScenarioStatus.COMPLETED:
             raise RuntimeError("The replay is complete. Call reset() to start again.")
@@ -94,17 +101,26 @@ class ScenarioReplay(ScenarioManager):
         return self._record_frame(action)
 
     def get_observation(self) -> dict:
-        """Return copies of the active states, indexed by native participant ID."""
+        """Return independent state copies keyed by active participant ID at `frame`.
+
+        Moving participants with a missing state are absent from this observation.
+        Static obstacles remain visible throughout their declared lifetimes, even
+        after a reset.
+        """
         return {
-            key: deepcopy(actor.trajectory.get_state(self.frame))
-            for key, actor in self._actors.items()
-            if actor.trajectory.has_state(self.frame)
+            key: deepcopy(participant.trajectory.get_state(self.frame))
+            for key, participant in self._participants_by_id.items()
+            if participant.trajectory.has_state(self.frame)
         }
 
     def check_status(self) -> tuple[ScenarioStatus, TrafficStatus]:
-        """Report grid completion. Replay alone does not classify traffic events."""
+        """Return scenario and traffic status.
+
+        Replay leaves traffic status at `TrafficStatus.UNKNOWN`. Evaluate traffic
+        events separately.
+        """
         return self.scenario_status, self.traffic_status
 
     def render(self, ax=None):
         """Plot just the replayed histories on the sample map and return the axes."""
-        return replace(self.scenario, participants=self._actors).visualize(ax=ax)
+        return replace(self.scenario, participants=self._participants_by_id).visualize(ax=ax)

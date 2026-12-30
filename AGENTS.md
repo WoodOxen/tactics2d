@@ -100,6 +100,16 @@ instruction files should point here instead of duplicating these rules.
 
 ## Documentation and notebooks
 
+- For dataset parsing, scenario building and replay, keep interface details and usage
+  constraints in English docstrings. Both API translations render the same docstrings.
+  Declare modules once in the English API page and include the named sections in Chinese.
+- Keep the bilingual scenario tutorial focused on the workflow. Map each stable
+  section ID to a tested Python function once in `hooks/scenario_tutorial.py`.
+  The build extracts the source for both languages. Keep the shell commands in
+  the English tutorial's shared Bash block. Pytest runs those commands and the
+  standalone quickstart with synthetic AV2 data.
+- Run `python -m mkdocs build --strict` followed by `python -m hooks.check_scenario_docs`
+  to check the rendered API and examples in both languages.
 - When a public interface or example call changes, find and update every affected
   notebook under `docs/` as part of the same change.
 - Re-run affected documentation notebooks from a clean kernel and verify that all cells

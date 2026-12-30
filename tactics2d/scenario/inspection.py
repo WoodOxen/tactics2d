@@ -10,7 +10,7 @@ from pathlib import Path
 
 from tactics2d.map.extraction.clipping import lane_shape as _shape
 
-from .quality import summarize
+from .quality import _active_history, summarize
 
 
 def _points(line):
@@ -24,8 +24,9 @@ def _payload(scene):
     for key, actor in scene.participants.items():
         states = []
         derived = set(scene.interpolated_frames.get(key, ()))
+        history = _active_history(actor, frames)
         for t in frames:
-            s = actor.trajectory.history_states.get(t)
+            s = history.get(t)
             if s is None:
                 states.append(None)
                 continue
@@ -52,6 +53,10 @@ def _payload(scene):
             elif shape.geom_type == "LineString":
                 lines.append(_points(shape))
         lines.extend(_points(line.geometry) for line in scene.map_.roadlines.values())
+        for area in scene.map_.areas.values():
+            polygon = area.geometry
+            lines.append(_points(polygon.exterior))
+            lines.extend(_points(ring) for ring in polygon.interiors)
     return dict(
         name=scene.id_,
         frames=frames,

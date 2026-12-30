@@ -139,7 +139,7 @@ def test_bits_paired_weights_keep_the_planner_encoder():
 
 
 @pytest.mark.integration
-def test_bits_predict_preserves_motion_for_reordered_agent_subset():
+def test_bits_tracks_reordered_agents_across_batches():
     """Each requested vehicle follows its own motion in world coordinates."""
     config = BitsConfig(future_steps=4)
 
@@ -160,6 +160,7 @@ def test_bits_predict_preserves_motion_for_reordered_agent_subset():
 
     assert set(trajectories) == set(requested)
     for agent_id, trajectory in trajectories.items():
+        assert trajectory.id_ == agent_id
         assert trajectory.frames == [1100, 1200, 1300, 1400]
         for frame in trajectory.frames:
             state = trajectory.get_state(frame)

@@ -344,7 +344,7 @@ def list_vehicle_templates():
         "Front Overhang (m)",
         "Rear Overhang (m)",
         "Kerb Weight (kg)",
-        "Max Speed (km/h)",
+        "Max Speed (m/s)",
         "0-100 km/h (s)",
         "Driven Mode",
     ]
@@ -377,12 +377,12 @@ def list_cyclist_templates():
         "Length (m)",
         "Width (m)",
         "Height (m)",
-        "Max Speed (km/h)",
+        "Max Speed (m/s)",
         "Max Steer (rad)",
         "Max Acceleration (m/s^2)",
-        "Max Deceleration (m/s&2)",
+        "Max Deceleration (m/s^2)",
     ]
-    keys = ["length", "width", "height", "max_steer", "max_speed", "max_accel", "max_decel"]
+    keys = ["length", "width", "height", "max_speed", "max_steer", "max_accel", "max_decel"]
     table_data = []
     for key, value in CYCLIST_TEMPLATE.items():
         line = [key]
@@ -400,14 +400,14 @@ def list_pedestrian_templates():
         "Length (m)",
         "Width (m)",
         "Height (m)",
-        "Max Speed (km/h)",
+        "Max Speed (m/s)",
         "Max Acceleration (m/s^2)",
     ]
     keys = ["length", "width", "height", "max_speed", "max_accel"]
     table_data = []
     for key, value in PEDESTRIAN_TEMPLATE.items():
         line = [key]
-        for key in keys[1:]:
+        for key in keys:
             line.append(value[key])
         table_data.append(line)
 

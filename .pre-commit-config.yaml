@@ -10,6 +10,11 @@ repos:
     exclude: tactics2d/participant/trajectory_classifier.m
   - id: check-toml
   - id: check-yaml
+    exclude: ^mkdocs\.yml$
+  - id: check-yaml
+    name: Check MkDocs YAML syntax with custom tags
+    files: ^mkdocs\.yml$
+    args: [--unsafe]
   - id: check-added-large-files
     args: [--maxkb=5000]
   - id: requirements-txt-fixer

@@ -29,19 +29,19 @@ class Region:
 
     @staticmethod
     def polygon(vertices):
-        """Return a valid polygon from XY vertices in metres."""
+        """Return a valid polygon from XY vertices in meters."""
         return check_region(Polygon(vertices))
 
     @staticmethod
     def bbox(min_x, max_x, min_y, max_y):
-        """Return a rectangle using Map.query_bbox ordering, in metres."""
+        """Return a rectangle using Map.query_bbox ordering, in meters."""
         if min_x >= max_x or min_y >= max_y:
             raise ValueError("Invalid bounds")
         return check_region(box(min_x, min_y, max_x, max_y))
 
     @staticmethod
     def circle(center, radius_m):
-        """Buffer a centre point by a positive radius in metres."""
+        """Buffer a center point by a positive radius in meters."""
         return check_region(Point(center).buffer(radius_m))
 
     @staticmethod
@@ -60,12 +60,22 @@ class Region:
 
 @dataclass(frozen=True)
 class ParticipantFilter:
-    """Select actors by centre positions in metres, retaining all their in-window states.
+    """Select participants while retaining their full tracks within the window.
 
-    Use any_frame, all_frames or at_frame (absolute reference_time_ms). Limit by
-    distance to the core, then stable typed ID. Mandatory IDs count toward max_count.
-    A custom_filter takes a participant and returns a boolean. ScenarioBuilder
-    passes window-local copies to the callback. Direct calls to select share inputs.
+    `types` matches parser labels or lowercase class names such as `"vehicle"`.
+    For `min_duration_s`, duration in seconds is the number of available states
+    (including interpolated states) divided by `fps`.
+
+    Spatial tests use each participant's center and a margin of `buffer_m` meters
+    around the region. Set `selection_mode` to `"any_frame"` or `"all_frames"` to
+    test available states, or `"at_frame"` to require a state at the absolute
+    timestamp `reference_time_ms`.
+
+    Mandatory IDs, including `include_ids`, count toward `max_count`. Remaining
+    places go to the nearest participants, with ties broken by ID type and value.
+    `custom_filter` takes one participant and returns a boolean. `ScenarioBuilder`
+    passes independent window copies to the callback. Direct calls to `select`
+    share input objects.
     """
 
     buffer_m: float = 0
@@ -95,12 +105,12 @@ class ParticipantFilter:
                 raise ValueError("Pass a collection of participant types, e.g. ['vehicle']")
             object.__setattr__(self, "types", tuple(self.types))
 
-    def _matches_type(self, actor):
+    def _matches_type(self, participant):
         """Match a parser label or a lowercase participant class name."""
         return (
             self.types is None
-            or actor.type_ in self.types
-            or type(actor).__name__.lower() in self.types
+            or participant.type_ in self.types
+            or type(participant).__name__.lower() in self.types
         )
 
     def select(self, actors, region, required, fps):
@@ -108,7 +118,7 @@ class ParticipantFilter:
 
         Args:
             actors (dict): Participants keyed by ID, sampled at the same rate.
-            region (Polygon | MultiPolygon | None): Region in metres. None skips spatial filtering.
+            region (Polygon | MultiPolygon | None): Region in meters. None skips spatial filtering.
             required (set): IDs to retain regardless of the filters. Use set() for none.
             fps (float): Positive sampling rate of the window in Hz.
 
@@ -117,7 +127,8 @@ class ParticipantFilter:
                 as read-only, including inside custom_filter.
 
         Raises:
-            ValueError: If rules conflict or a required participant is missing.
+            ValueError: If a rule is invalid, a required participant is missing or
+                excluded, or the count limit cannot accommodate all required IDs.
         """
         if not all(isfinite(x) and x >= 0 for x in (self.buffer_m, self.min_duration_s)):
             raise ValueError("Negative or non-finite participant buffer or duration")
@@ -148,10 +159,10 @@ class ParticipantFilter:
             )
 
         def candidates():
-            for pid, actor in actors.items():
+            for pid, participant in actors.items():
                 if pid in required or pid in excluded:
                     continue
-                distance = self._distance(actor, region, fps, bounds)
+                distance = self._distance(participant, region, fps, bounds)
                 if distance is not None:
                     yield distance, type(pid).__name__, pid
 
@@ -159,15 +170,15 @@ class ParticipantFilter:
         if self.max_count is not None:
             ranked = nsmallest(self.max_count - len(required), ranked)
         chosen = required.union(row[2] for row in ranked)
-        return {pid: p for pid, p in actors.items() if pid in chosen}
+        return {pid: participant for pid, participant in actors.items() if pid in chosen}
 
-    def _distance(self, actor, region, fps, bounds):
-        if not self._matches_type(actor):
+    def _distance(self, participant, region, fps, bounds):
+        if not self._matches_type(participant):
             return None
-        states = actor.trajectory.history_states
+        states = participant.trajectory.history_states
         if len(states) / fps < self.min_duration_s:
             return None
-        if self.custom_filter is not None and not self.custom_filter(actor):
+        if self.custom_filter is not None and not self.custom_filter(participant):
             return None
         if self.selection_mode == "at_frame":
             if self.reference_time_ms not in states:

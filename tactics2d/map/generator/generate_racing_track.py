@@ -35,7 +35,7 @@ class RacingTrackGenerator:
         bezier_interpolation (int): The number of interpolation points for each Bezier curve. Defaults to 50.
     """
 
-    _n_checkpoint = (10, 20)  # the number of turns is ranging in 10-20
+    _checkpoint_count_range = (10, 20)
     _track_width = 5  # the width of the track is varying around 5m
     _track_rad = 800  # the maximum curvature radius
     _curve_rad = (50, 150)  # the curvature radius is ranging in 50-150m
@@ -49,10 +49,10 @@ class RacingTrackGenerator:
         self._bezier_interpolation = bezier_interpolation
 
     def _sample_checkpoints(self) -> Tuple[List[np.ndarray], List[np.ndarray], bool]:
-        n_checkpoint = np.random.randint(*self._n_checkpoint)
-        noise = np.random.uniform(0, 2 * np.pi / n_checkpoint, n_checkpoint)
-        alpha = 2 * np.pi * np.arange(n_checkpoint) / n_checkpoint + noise
-        rad = np.random.uniform(self._track_rad / 5, self._track_rad, n_checkpoint)
+        num_checkpoints = np.random.randint(*self._checkpoint_count_range)
+        noise = np.random.uniform(0, 2 * np.pi / num_checkpoints, num_checkpoints)
+        alpha = 2 * np.pi * np.arange(num_checkpoints) / num_checkpoints + noise
+        rad = np.random.uniform(self._track_rad / 5, self._track_rad, num_checkpoints)
 
         checkpoints = np.array([rad * np.cos(alpha), rad * np.sin(alpha)])
         success = False
@@ -63,10 +63,10 @@ class RacingTrackGenerator:
             glued_cnt = 0
             control_points.clear()
 
-            for i in range(n_checkpoint):
+            for i in range(num_checkpoints):
                 pt1 = checkpoints[:, i - 1]
                 pt2 = checkpoints[:, i]
-                next_i = 0 if i + 1 == n_checkpoint else i + 1
+                next_i = 0 if i + 1 == num_checkpoints else i + 1
                 pt3 = checkpoints[:, next_i]
 
                 t1 = np.random.uniform(low=1 / 4, high=1 / 2)
@@ -98,7 +98,7 @@ class RacingTrackGenerator:
                     glued_cnt += 1
                     control_points.append([pt1_, pt3_])
 
-            if glued_cnt == n_checkpoint:
+            if glued_cnt == num_checkpoints:
                 success = True
                 break
 
@@ -107,15 +107,15 @@ class RacingTrackGenerator:
         return checkpoints, control_points, success
 
     def _sample_start_point(
-        self, n_checkpoint: int, control_points: List[np.ndarray]
+        self, num_checkpoints: int, control_points: List[np.ndarray]
     ) -> Tuple[Point, int]:
         # get the lengths of the straight track
         straight_lens = []
-        for i in range(n_checkpoint):
+        for i in range(num_checkpoints):
             straight_lens.append(np.linalg.norm([control_points[i][0], control_points[i - 1][1]]))
 
         # find the first three longest straight track
-        sorted_id = sorted(range(n_checkpoint), key=lambda i: straight_lens[i], reverse=True)
+        sorted_id = sorted(range(num_checkpoints), key=lambda i: straight_lens[i], reverse=True)
         start_id = None
         for i in range(3):
             start_id = sorted_id[i]
@@ -210,10 +210,10 @@ class RacingTrackGenerator:
         while not success:
             checkpoints, control_points, success = self._sample_checkpoints()
 
-        n_checkpoints = checkpoints.shape[1]
-        logging.info(f"Start generating a track with {n_checkpoints} checkpoints.")
+        num_checkpoints = checkpoints.shape[1]
+        logging.info(f"Start generating a track with {num_checkpoints} checkpoints.")
 
-        start_point, start_id = self._sample_start_point(n_checkpoints, control_points)
+        start_point, start_id = self._sample_start_point(num_checkpoints, control_points)
         map_.customs["start_state"] = State(frame=0, x=start_point.x, y=start_point.y, vx=0, vy=0)
 
         # generate center line

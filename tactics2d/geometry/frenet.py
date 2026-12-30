@@ -9,6 +9,7 @@ from typing import Tuple
 import numpy as np
 from shapely.geometry import LineString, Point
 
+from .polyline import line_heading
 from .spatial import normalize_angle
 
 
@@ -54,9 +55,7 @@ class ReferencePath:
         """Return the local tangent heading along this reference path."""
 
         s0 = float(np.clip(s, 0.0, self.path.length))
-        ahead = self.path.interpolate(min(s0 + 0.5, self.path.length))
-        behind = self.path.interpolate(max(s0 - 0.5, 0.0))
-        return normalize_angle(np.arctan2(ahead.y - behind.y, ahead.x - behind.x))
+        return normalize_angle(line_heading(self.path, s0))
 
 
 def align_path_with_heading(

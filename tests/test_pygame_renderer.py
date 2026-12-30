@@ -115,6 +115,28 @@ def test_pygame_render_manager_binds_and_removes_missing_sensor():
         manager.close()
 
 
+@pytest.mark.parametrize("reset", [False, True])
+def test_removing_bound_sensor_releases_the_camera(reset):
+    from tactics2d.display.renderers import RenderManager
+    from tactics2d.display.sensor import BEVCamera
+
+    manager = RenderManager(windows_size=(32, 32), off_screen=True)
+    try:
+        camera = BEVCamera(1, _build_map(), perception_range=(10, 10, 10, 10))
+        manager.add_sensor(camera, window_size=(16, 16), off_screen=True)
+        manager.bind(1, 0)
+        assert camera.bind_id == 0
+        if reset:
+            manager.reset()
+        else:
+            manager.remove_sensor(1)
+        assert not camera.is_bound
+        assert not manager.is_bound(1)
+        assert manager.get_observation() == []
+    finally:
+        manager.close()
+
+
 def test_pygame_render_manager_rejects_unknown_layout():
     from tactics2d.display.renderers import RenderManager
 
@@ -150,7 +172,7 @@ def test_top_down_camera_renders_map_and_participants():
     renderer.render(geometry_data, Point(0, 0), 0.0)
     bound_observation = renderer.get_observation()
     assert bound_observation.shape == (80, 80, 3)
-    # At least two distinct colours should be present (background + elements).
+    # At least two distinct colors should be present (background + elements).
     assert len(np.unique(bound_observation.reshape(-1, 3), axis=0)) > 1
 
 

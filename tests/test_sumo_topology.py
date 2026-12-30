@@ -84,7 +84,7 @@ def test_lane_shapes_keep_xy_samples_widths_and_original_indices(tmp_path):
     assert lanes["fallback"].left_neighbors == {lanes["next"].id_}
 
 
-def test_only_missing_junction_shapes_use_incoming_and_internal_endpoints(tmp_path):
+def test_missing_junction_shape_uses_lane_endpoints(tmp_path):
     map_, _ = _network(
         tmp_path,
         _edge("in", "0,0 10,0", 'to="missing"', 'width="2"'),
@@ -143,7 +143,7 @@ def ordered_network(tmp_path, request):
     )
 
 
-def test_rebuilding_topology_preserves_explicit_movements_and_dead_ends(ordered_network):
+def test_topology_rebuild_preserves_turns_and_dead_ends(ordered_network):
     map_, lanes = ordered_network
     map_.build_lane_topology()
     augment_lane_successors(map_)
@@ -155,7 +155,7 @@ def test_rebuilding_topology_preserves_explicit_movements_and_dead_ends(ordered_
     assert not lanes["straight"].predecessors
 
 
-def test_roundabout_completes_via_without_creating_geometric_shortcuts():
+def test_roundabout_follows_via_without_shortcuts():
     map_, lanes = _parse(SAMPLES / "roundabout.net.xml")
     entry, via, target = (lanes[name] for name in ("north_in_0", ":jn_0_0", "ring_ne_0"))
     assert entry.successors == {via.id_}
@@ -212,7 +212,7 @@ def test_lane_change_permissions_follow_the_departing_lane(ordered_network):
 
 
 @pytest.mark.parametrize("algorithm", ["dijkstra", "a_star"])
-def test_connection_filters_turns_without_closing_destination_lanes(tmp_path, algorithm):
+def test_turn_restrictions_leave_other_approaches_open(tmp_path, algorithm):
     map_, lanes = _network(
         tmp_path,
         _edge("in", "0,0 10,0", 'from="start" to="fork"'),
@@ -274,7 +274,7 @@ def test_gap_closing_cannot_bypass_restricted_or_missing_via(tmp_path):
     assert missing.is_empty
 
 
-def test_pedestrian_connection_inherits_access_across_untagged_internal_lanes(tmp_path):
+def test_internal_lanes_inherit_pedestrian_access(tmp_path):
     map_, lanes = _network(
         tmp_path,
         _edge("a", "0,0 10,0", 'type="highway.footway"'),

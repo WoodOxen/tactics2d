@@ -2,33 +2,19 @@
 
 # Dataset parsers {#dataset-parsers}
 
-Read recorded trajectories and maps, then match participants to lanes.
+[Build scenarios](../tutorial/scenario_export.md#parse-a-recording){#build-scenarios-from-parser-output} ·
+[nuScenes](../tutorial/scenario_export.md#nuscenes){#nuscenes} ·
+[LevelX maps](#tactics2d.dataset_parser.LevelXParser.parse_recording){#levelx-maps}
 
-[Supported datasets](../dataset_support/index.md) · [Visualize a recording](../tutorial/dataset_visualization.ipynb)
+[CitySimParser](#tactics2d.dataset_parser.CitySimParser) ·
+[CitySimCatalog](#tactics2d.dataset_parser.CitySimCatalog) ·
+[CitySim configuration](../tutorial/browser_frontend.md#citysim)
 
-## Build scenarios from parser output
+[Supported datasets](../dataset_support/index.md) ·
+[Visualize a recording](../tutorial/dataset_visualization.ipynb) ·
+[Match participants to lanes](routing.md#recorded-routes)
 
-`parse_trajectory()` returns a `TrajectoryParseResult`. Read `result.participants` and
-`result.time_range`, or unpack `people, times = result` and pass them to
-[`ScenarioBuilder(people, map_, times)`](scenario.md). Dictionary keys match participant IDs.
-The range includes the first and last selected timestamps in milliseconds. An empty window
-returns `({}, (inf, -inf))`. Check for an empty selection before building a scenario.
-
-Parsers that support time filtering accept `time_range=(start_ms, end_ms)` with both
-endpoints included. For DriveInsightD, replace the former `stamp_range` keyword with
-`time_range`. Argoverse 2 and WOMD read whole scenarios. WOMD accepts a `scenario_id`
-and either a `dataset` iterator or the `file` and `folder` arguments.
-
-- DLP uses the original token for the key, participant and trajectory. Static obstacles carry
-  the recording lifetime, so later windows can still include them. After parsing, `parser.frame_ids`
-  lists the selected timestamps in milliseconds, including frames with no moving agents.
-- NGSIM uses integer IDs. Time filters and returned bounds use `Frame_ID * 100` milliseconds.
-  Pass integers or their decimal strings to `ids`. The parser rejects fractional IDs.
-- For WOMD and nuPlan, a reconstructed boundary can lack a source road line. The lane retains
-  these references in `custom_tags["missing_line_ids"]`. Missing nuPlan speed limits are `None`.
-- Participant filters match a parser's `type_` label or its lowercase class name. For example,
-  Argoverse 2 preserves `bus` and `motorcycle` for vehicles and cyclists respectively.
-  A parser that only supplies the broad class cannot recover the original subtype.
-
+<!-- --8<-- [start:api] -->
 ::: tactics2d.dataset_parser
+<!-- --8<-- [end:api] -->
     options: {toc_label: Dataset parser API}

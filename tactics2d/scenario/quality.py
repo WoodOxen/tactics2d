@@ -6,6 +6,7 @@
 from dataclasses import dataclass
 
 from tactics2d.map.extraction.clipping import lane_shape as _shape
+from tactics2d.participant.element import Obstacle
 
 
 @dataclass(frozen=True)
@@ -15,7 +16,8 @@ class ScenarioQuality:
     A frame is observed if any participant has a non-interpolated state. An
     interpolated-only frame contains states but no observations. Counts of states
     use participant/time pairs instead. Map bounds refer to the axis-aligned map
-    extent in metres, not lane membership. None denotes unavailable map evidence.
+    extent in metres, independent of lane membership. None denotes unavailable
+    evidence. Static poses count throughout their inclusive lifetime, as in replay.
     """
 
     frames: int
@@ -44,8 +46,16 @@ class ScenarioQuality:
 
     @property
     def interpolation_fraction(self):
-        """Fraction of stored actor states produced by this builder's interpolation."""
-        return self.interpolated_states / self.states
+        """Fraction of interpolated actor states, or None for a map-only sample."""
+        return self.interpolated_states / self.states if self.states else None
+
+
+def _active_history(actor, frames):
+    """Match replay for sparse static obstacles without modifying the source track."""
+    history = actor.trajectory.history_states
+    if isinstance(actor, Obstacle) and actor.static_time_range is not None:
+        return {t: actor.get_state(t) for t in frames if actor.is_active(t)}
+    return history
 
 
 def _map_bounds(m):
@@ -60,7 +70,8 @@ def _map_bounds(m):
 
 def summarize(scene):
     """Summarize a validated scene using only its stored interpolation provenance."""
-    frames = scene.num_frames
+    grid = scene.frames
+    frames = len(grid)
     occupied, observed = set(), set()
     count = interpolated = complete = 0
     ego_observed = None
@@ -70,7 +81,7 @@ def summarize(scene):
     if bounds is not None:
         xmin, xmax, ymin, ymax = bounds
     for key, actor in scene.participants.items():
-        history = actor.trajectory.history_states
+        history = _active_history(actor, grid)
         derived = set(scene.interpolated_frames.get(key, ()))
         occupied.update(history)
         observed.update(history.keys() - derived)

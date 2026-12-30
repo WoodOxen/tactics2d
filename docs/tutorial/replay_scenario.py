@@ -25,7 +25,13 @@ def commands(scene, bindings, offset):
     for key, edge, lane in bindings:
         if type(key) not in (int, str) or key in tracks or key not in scene.participants:
             raise ValueError(f"Invalid or duplicate participant ID {key!r}")
-        if type(lane) is not int or lane < 0 or not isinstance(edge, str) or not edge:
+        if (
+            isinstance(lane, bool)
+            or not isinstance(lane, int)
+            or lane < 0
+            or not isinstance(edge, str)
+            or not edge
+        ):
             raise ValueError(f"Invalid edge or lane for {key!r}")
         actor = scene.participants[key]
         if not isinstance(actor, Vehicle) or actor.trajectory.frames != frames:

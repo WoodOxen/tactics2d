@@ -1,17 +1,9 @@
 # Copyright (C) 2024, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Tests for participant."""
+"""Tests for traffic participants and their trajectories."""
 
-
-import sys
-
-sys.path.append(".")
-sys.path.append("..")
-
-import logging
-from io import StringIO
-
+import numpy as np
 import pytest
 from shapely.geometry import LinearRing, LineString, Point
 
@@ -19,7 +11,6 @@ from tactics2d.participant.element import (
     Cyclist,
     Obstacle,
     Other,
-    ParticipantBase,
     Pedestrian,
     Vehicle,
     list_cyclist_templates,
@@ -29,65 +20,36 @@ from tactics2d.participant.element import (
 from tactics2d.participant.guess_type import GuessType
 from tactics2d.participant.trajectory import State, Trajectory
 
-
-@pytest.mark.participant
-def test_printers():
-    print_output = StringIO()
-    sys.stdout = print_output
-    print()
-    for func in [list_vehicle_templates, list_cyclist_templates, list_pedestrian_templates]:
-        func()
-
-    logging.info(print_output.getvalue())
-    sys.stdout = sys.__stdout__
+pytestmark = pytest.mark.participant
 
 
-@pytest.mark.participant
-def test_load_trajectory():
-    trajectory = Trajectory(0)
-    trajectory.add_state(State(0, 5, 6, 0.5, 0.5, 0.5))
-    trajectory.add_state(State(100, 6, 8, 0.8, 0.8, 0.8))
-    logging.info(trajectory.frames)
-    logging.info(trajectory.history_states)
-    logging.info(trajectory.initial_state)
-    logging.info(trajectory.last_state)
-    logging.info(trajectory.first_frame)
-    logging.info(trajectory.last_frame)
-    logging.info(trajectory.average_speed)
-    logging.info(trajectory.get_state(0))
-    logging.info(trajectory.get_trace())
-    trajectory.reset()
+def test_template_tables(capsys):
+    list_vehicle_templates()
+    list_cyclist_templates()
+    list_pedestrian_templates()
+    tables = capsys.readouterr().out
+    assert "Vehicle Type" in tables
+    assert "Cyclist Type" in tables
+    assert "Pedestrian Type" in tables
+    assert tables.count("Max Speed (m/s)") == 3
+    rows = [line.split() for line in tables.splitlines()]
+    assert ["cyclist", "1.8", "0.65", "1.7", "22.78", "1.05", "5.8", "7.8"] in rows
+    assert ["adult_male", "0.24", "0.4", "1.75", "7", "1.5"] in rows
 
 
-@pytest.mark.participant
-def test_participant_base():
-    class TestParticipant(ParticipantBase):
-        def __init__(self, id_, type_="test", **kwargs):
-            super().__init__(id_, type_, **kwargs)
-
-        @property
-        def geometry(self):
-            return None
-
-        def bind_trajectory(self):
-            return
-
-        def get_pose(self):
-            return
-
-        def get_trace(self):
-            return
-
-    class_instance = TestParticipant(0)
-    class_instance.add_state(State(0, 5, 6, 0.5))
-    class_instance.add_state(State(100, 6, 8, 0.8))
-    class_instance.get_pose()
-    logging.info(class_instance.geometry)
-    logging.info(class_instance.get_trace())
-    assert class_instance.id_ == 0
+def test_trajectory_reset_keeps_only_the_initial_state():
+    track = Trajectory(0)
+    initial = State(0, 5, 6, speed=1)
+    track.add_state(initial)
+    track.add_state(State(100, 6, 8, speed=3))
+    assert track.get_trace() == [(5, 6), (6, 8)]
+    assert track.average_speed == pytest.approx(2)
+    track.reset()
+    assert track.frames == [0]
+    assert track.initial_state is track.last_state is track.get_state(0) is initial
+    assert track.average_speed == pytest.approx(1)
 
 
-@pytest.mark.participant
 @pytest.mark.parametrize(
     "class_, type_name, overwrite, attributes",
     [
@@ -97,6 +59,7 @@ def test_participant_base():
         (Vehicle, "no_exist", True, {"max_speed": 55.56}),
         (Cyclist, "motorcycle", True, {"max_accel": 5.0}),
         (Cyclist, "motorcycle", False, {"max_accel": 5.8}),
+        (Cyclist, "no_exist", True, {"max_accel": 5.8}),
         (Pedestrian, "adult_female", True, {"height": 1.65}),
         (Pedestrian, "adult_female", False, {"height": 1.75}),
     ],
@@ -108,589 +71,238 @@ def test_load_template(class_, type_name: str, overwrite: bool, attributes: dict
         assert getattr(class_instance, key) == value
 
 
-@pytest.mark.participant
-@pytest.mark.parametrize("class_", [Vehicle, Cyclist, Pedestrian, Other])
-def test_functions(class_):
-    # TODO: This test currently exists to increase test coverage. There is room for future improvements.
-    class_instance = class_(0, length=4, width=3, height=5)
-    class_instance.add_state(State(0, 5, 6, 0.5))
-    class_instance.add_state(State(100, 6, 8, 0.8))
-    class_instance.get_pose()
-    logging.info(class_instance.geometry)
-    logging.info(class_instance.get_trace())
+@pytest.mark.smoke
+def test_cyclist_overrides_and_template_reload():
+    cyclist = Cyclist(
+        0, "motorcycle", length=2.2, width=0.6, max_speed=12.0, max_steer=0.3, verify=True
+    )
+    cyclist.add_state(State(0, 5, 6, 0))
+    assert (cyclist.length, cyclist.width, cyclist.height) == (2.2, 0.6, 1.7)
+    assert cyclist.get_pose().bounds == pytest.approx((3.9, 5.7, 6.1, 6.3))
+    assert cyclist.speed_range == (0, 12.0)
+    assert cyclist.steer_range == (-0.3, 0.3)
+    assert (cyclist.physics_model.lf, cyclist.physics_model.lr) == (1.1, 1.1)
+
+    cyclist.load_from_template("cyclist", overwrite=True)
+    assert cyclist.geometry.bounds == pytest.approx((-0.9, -0.325, 0.9, 0.325))
+    assert cyclist.get_pose().bounds == pytest.approx((4.1, 5.675, 5.9, 6.325))
+    assert cyclist.speed_range == (0, 22.78)
+    assert (cyclist.physics_model.lf, cyclist.physics_model.lr) == (0.9, 0.9)
 
 
-@pytest.mark.participant
+@pytest.mark.smoke
+def test_pedestrian_measured_radius_and_explicit_template_reload():
+    pedestrian = Pedestrian(0, width=0.62, height=1.89, max_speed=4.0, max_accel=1.2)
+    pedestrian.add_state(State(0, 5, 6, 0))
+    assert (pedestrian.length, pedestrian.width, pedestrian.height) == (0.24, 0.62, 1.89)
+    assert pedestrian.get_pose() == ((5, 6), 0.31)
+    assert pedestrian.speed_range == (-4.0, 4.0)
+    assert pedestrian.accel_range == (-1.2, 1.2)
+    assert pedestrian.physics_model.speed_range == [0, 4.0]
+
+    pedestrian.load_from_template("adult_female", overwrite=True)
+    assert pedestrian.geometry == 0.185
+    assert pedestrian.get_pose() == ((5, 6), 0.185)
+    assert pedestrian.speed_range == (-6.0, 6.0)
+    assert pedestrian.physics_model.speed_range == [0, 6.0]
+
+
+def test_vehicle_limits_follow_the_active_template():
+    vehicle = Vehicle(0, length=4, max_accel=2, max_decel=8, verify=True)
+    assert vehicle.physics_model.accel_range == vehicle.accel_range == (-8, 2)
+    vehicle.load_from_template("medium_car")
+    assert vehicle.physics_model.accel_range == (-vehicle.max_decel, vehicle.max_accel)
+    assert vehicle.physics_model.lf == vehicle.length / 2 - vehicle.front_overhang
+    with pytest.raises(ValueError, match="custom physics model"):
+        vehicle.load_from_template("sports_coupe")
+    assert vehicle.driven_mode == "FWD"
+
+
+@pytest.mark.parametrize(
+    "cls, template", [(Vehicle, "sports_coupe"), (Cyclist, "moped"), (Pedestrian, "adult_female")]
+)
+def test_template_reload_keeps_a_supplied_physics_model(cls, template):
+    supplied = cls(0, length=4, verify=True).physics_model
+    participant = cls(1, verify=True, physics_model=supplied)
+    participant.load_from_template(template)
+    assert participant.physics_model is supplied
+
+
+@pytest.mark.parametrize("kind", [Vehicle, Cyclist, Pedestrian])
+def test_trace_extends_the_track_by_half_the_width(kind):
+    participant = kind(0, length=4, width=3)
+    participant.add_state(State(0, 0, 0, 0))
+    participant.add_state(State(100, 10, 0, 0))
+    assert participant.get_trace().bounds == pytest.approx((-1.5, -1.5, 11.5, 1.5))
+
+
 def test_participant_base_color():
-    """Test color assignment in ParticipantBase.__init__."""
-
-    class TestParticipant(ParticipantBase):
-        def __init__(self, id_, type_="test", **kwargs):
-            super().__init__(id_, type_, **kwargs)
-
-        @property
-        def geometry(self):
-            return None
-
-        def bind_trajectory(self):
-            return
-
-        def get_pose(self):
-            return
-
-        def get_trace(self):
-            return
-
-    # Test default color (RGBA format)
-    p1 = TestParticipant(0)
-    assert p1.color == (0, 0, 0, 255)  # _default_color in participant_base.py
-
-    # Test custom color
-    p2 = TestParticipant(1, color=(1.0, 0.0, 0.0, 1.0))
-    assert p2.color == (1.0, 0.0, 0.0, 1.0)
-
-    # Test None color (should use default)
-    p3 = TestParticipant(2, color=None)
-    assert p3.color == (0, 0, 0, 255)
+    assert Other(0).color == Other(1, color=None).color == (0, 0, 0, 255)
+    red = (1.0, 0.0, 0.0, 1.0)
+    assert Other(2, color=red).color == red
 
 
-@pytest.mark.participant
-def test_state_setters():
-    """Test State class setter methods."""
+def test_state_setters_refresh_derived_values():
+    state = State(frame=0, x=5, y=6, heading=0.5, vx=2, vy=3, ax=1, ay=2)
+    assert state.speed == pytest.approx(13**0.5)
+    assert state.accel == pytest.approx(5**0.5)
 
-    state = State(frame=0, x=5.0, y=6.0, heading=0.5)
+    state.x, state.y = 10, 20
+    state.set_heading(1)
+    assert state.location == (10, 20)
+    assert state.heading == 1
 
-    # Test direct attribute setting (no set_location method)
-    state.x = 10.0
-    state.y = 20.0
-    assert state.location == (10.0, 20.0)
-    assert state.x == 10.0
-    assert state.y == 20.0
+    state.set_velocity(4, 0)
+    state.set_accel(3, 4)
+    assert state.velocity == (4, 0) and state.speed == 4
+    assert state.acceleration == (3, 4) and state.accel == 5
 
-    # Test set_heading
-    state.set_heading(1.0)
-    assert state.heading == 1.0
-
-    # Test set_velocity
-    state.set_velocity(2.0, 3.0)
-    assert state.vx == 2.0
-    assert state.vy == 3.0
-    # Speed should be computed from velocity
-    assert state.speed == pytest.approx(3.605551275463989)
-
-    # Test set_speed
-    state.set_speed(5.0)
-    assert state._speed == 5.0
-    # Note: set_speed sets _speed directly, not vx/vy
-
-    # Test set_accel
-    state.set_accel(1.0, 2.0)
-    assert state.ax == 1.0
-    assert state.ay == 2.0
-    assert state.accel == pytest.approx(2.23606797749979)
+    state.set_speed(10)
+    state.vx, state.vy = 1, 1
+    assert state.speed == 10
+    state.set_speed(None)
+    assert state.speed == pytest.approx(2**0.5)
 
 
-@pytest.mark.participant
-def test_is_active_is_exact_not_a_range():
-    """A participant is active only where it actually has a state.
+def test_activity_requires_an_observed_frame():
+    assert Vehicle(1, trajectory=None).is_active(0) is False
+    track = Trajectory(0)
+    participant = Vehicle(0, "vehicle", trajectory=track, length=4.5, width=1.8)
+    assert participant.is_active(None) is False
+    assert participant.is_active(0) is False
 
-    Trajectories carry gaps (parsers drop invalid frames), so a timestamp that
-    merely falls between the first and the last one must not count as active.
-    """
-    trajectory = Trajectory(id_=0)
-    trajectory.add_state(State(0, 0, 0, 0))
-    trajectory.add_state(State(100, 1, 0, 0))
-    trajectory.add_state(State(300, 3, 0, 0))  # frame 200 is missing
-    participant = Vehicle(0, "vehicle", trajectory=trajectory, length=4.5, width=1.8)
-
+    observed = (0, 100, 300)
+    for frame in observed:
+        track.add_state(State(frame, frame / 100, 0, 0))
     assert participant.is_active(None) is True
-    assert participant.is_active(0) is True
-    assert participant.is_active(100) is True
-    assert participant.is_active(300) is True
+    assert all(participant.is_active(frame) is True for frame in observed)
     assert participant.is_active(200) is False
     assert participant.is_active(400) is False
 
 
-@pytest.mark.participant
-def test_is_active_on_empty_participant_is_false():
-    """An empty or trajectory-less participant is never active."""
-    empty = Vehicle(0, "vehicle", trajectory=Trajectory(id_=0))
-    assert empty.is_active(None) is False
-    assert empty.is_active(0) is False
-
-    disconnected = Vehicle(1, "vehicle", trajectory=None)
-    assert disconnected.is_active(0) is False
-
-
-@pytest.mark.participant
-def test_trajectory_edge_cases():
-    """Test edge cases in Trajectory class."""
-    import numpy as np
-
-    trajectory = Trajectory(id_=0)
-
-    # Test empty trajectory properties
+def test_empty_trajectory():
+    trajectory = Trajectory(0)
     assert trajectory.frames == []
     assert trajectory.history_states == {}
-    assert trajectory.initial_state is None
-    assert trajectory.last_state is None
-    assert trajectory.first_frame is None
-    assert trajectory.last_frame is None
-    # average_speed returns np.nan for empty trajectory
+    assert trajectory.initial_state is trajectory.last_state is None
+    assert trajectory.first_frame is trajectory.last_frame is None
     assert np.isnan(trajectory.average_speed)
-
-    # Test get_state on empty trajectory
+    assert trajectory.get_trace() == []
     with pytest.raises(KeyError):
         trajectory.get_state(0)
-
-    # Test get_trace on empty trajectory
-    assert trajectory.get_trace() == []
-
-    # Test reset on empty trajectory (skip for empty trajectory since initial_state is None)
-    # trajectory.reset() would fail because add_state(None) raises ValueError
-    # For empty trajectory, reset() is not meaningful
-
-    # Test add_state with None state - check actual behavior
-    # The method should raise ValueError for invalid State
     with pytest.raises(ValueError, match="not a valid State object"):
         trajectory.add_state(None)
 
 
-@pytest.mark.participant
-def test_vehicle_bind_trajectory():
-    """Test Vehicle.bind_trajectory method with verification."""
-    from tactics2d.physics.physics_model_base import PhysicsModelBase
-
-    class MockPhysicsModel(PhysicsModelBase):
-        def step(self, state, action, interval=None):
-            # Return a simple next state for testing
-            return State(
-                frame=state.frame + (interval if interval else self._DELTA_T),
-                x=state.x + 1.0,
-                y=state.y + 1.0,
-                heading=state.heading,
-                vx=state.vx,
-                vy=state.vy,
-            )
-
-        def verify_state(self, state, prev_state, interval=None):
-            return True  # Always valid
-
-    # Create a vehicle with verification enabled
-    vehicle = Vehicle(id_=0, verify=True)
-    vehicle.physics_model = MockPhysicsModel()
-
-    # Create a valid trajectory
-    trajectory = Trajectory(id_=0)
-    trajectory.add_state(State(frame=0, x=0, y=0, heading=0))
-    trajectory.add_state(State(frame=100, x=10, y=0, heading=0))
-
-    # Test binding valid trajectory
-    vehicle.bind_trajectory(trajectory)
-    assert vehicle.trajectory == trajectory
-
-    # Test binding invalid trajectory type
-    with pytest.raises(TypeError):
-        vehicle.bind_trajectory("not a trajectory")
-
-
-@pytest.mark.participant
 def test_participant_get_state():
-    """Test ParticipantBase.get_state method."""
-
-    class TestParticipant(ParticipantBase):
-        def __init__(self, id_, type_="test", **kwargs):
-            super().__init__(id_, type_, **kwargs)
-
-        @property
-        def geometry(self):
-            return None
-
-        def bind_trajectory(self):
-            return
-
-        def get_pose(self):
-            return
-
-        def get_trace(self):
-            return
-
-    participant = TestParticipant(0)
-
-    # Test get_state with no trajectory (should return None)
+    participant = Other(0)
+    assert participant.id_ == 0
     assert participant.get_state() is None
-
-    # Test get_state with empty trajectory
-    participant.trajectory = Trajectory(id_=0)
-    assert participant.get_state() is None
-
-    # Add states and test get_state
-    state1 = State(frame=0, x=5, y=6, heading=0.5)
-    state2 = State(frame=100, x=6, y=8, heading=0.8)
-    participant.trajectory.add_state(state1)
-    participant.trajectory.add_state(state2)
-
-    # Test get_state() returns current_state
-    assert participant.get_state() == state2
-
-    # Test get_state with specific frame
-    assert participant.get_state(0) == state1
-    assert participant.get_state(100) == state2
-
-    # Test get_state with non-existent frame
+    first, last = State(0, 5, 6), State(100, 6, 8)
+    participant.add_state(first)
+    participant.add_state(last)
+    assert participant.get_state() is participant.get_state(100) is last
+    assert participant.get_state(0) is first
     with pytest.raises(KeyError):
         participant.get_state(50)
 
 
-@pytest.mark.participant
 def test_participant_get_states():
-    """Test ParticipantBase.get_states method."""
+    participant = Other(0)
+    states = [State(frame, x=frame / 100) for frame in range(0, 500, 100)]
+    for state in states:
+        participant.add_state(state)
 
-    class TestParticipant(ParticipantBase):
-        def __init__(self, id_, type_="test", **kwargs):
-            super().__init__(id_, type_, **kwargs)
+    assert participant.get_states() == states
+    assert participant.get_states(frame_range=(0, 300)) == states[:4]
+    assert participant.get_states(frame_range=(150, 300)) == states[2:4]
+    assert participant.trajectory.get_trace((150, 300)) == [s.location for s in states[2:4]]
+    assert participant.get_states(frames=[400, 0, 200]) == states[::2]
+    assert participant.get_states(frame_range=(100, 300), frames=[0, 400]) == states[1:4]
+    with pytest.raises(ValueError, match="two elements"):
+        participant.get_states(frame_range=(100,))
 
-        @property
-        def geometry(self):
-            return None
 
-        def bind_trajectory(self):
-            return
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"length": 4, "driven_mode": "AWD"}], ids=["missing-length", "awd"]
+)
+def test_vehicle_verification_requires_a_model(kwargs):
+    with pytest.raises(ValueError, match="requires a physics model"):
+        Vehicle(0, verify=True, **kwargs)
 
-        def get_pose(self):
-            return
 
-        def get_trace(self):
-            return
-
-    participant = TestParticipant(0)
-
-    # Add multiple states
-    states = []
-    for i in range(5):
-        state = State(frame=i * 100, x=i * 10.0, y=i * 10.0, heading=i * 0.1)
-        participant.trajectory.add_state(state)
-        states.append(state)
-
-    # Test get_states with frame_range
-    frame_range_states = participant.get_states(frame_range=(0, 300))
-    # Note: get_states with frame_range includes frames where frame >= start and frame <= end
-    # With frames 0, 100, 200, 300, 400, frame_range=(0, 300) should include 4 frames
-    # However, implementation may have edge cases, accept 3 or 4
-    assert len(frame_range_states) in (3, 4)
-    assert frame_range_states[0] == states[0]
-    # Check last frame based on length
-    if len(frame_range_states) == 4:
-        assert frame_range_states[3] == states[3]  # frame 300
+@pytest.mark.parametrize(
+    "dimensions, end_y, footprint, swept",
+    [
+        ({"length": 4, "width": 2}, 6, (3, 5, 7, 7), (4, 5, 7, 7)),
+        ({"length": 3}, 6, (3.5, 4.5, 6.5, 7.5), (3.5, 4.5, 7.5, 7.5)),
+        ({"width": 1.5}, 6, (4.25, 5.25, 5.75, 6.75), (4.25, 5.25, 6.75, 6.75)),
+        ({}, 8, None, None),
+    ],
+    ids=["rectangle", "length-only", "width-only", "centerline"],
+)
+def test_other_geometry_by_known_dimensions(dimensions, end_y, footprint, swept):
+    participant = Other(0, **dimensions)
+    participant.add_state(State(0, x=5, y=6))
+    participant.add_state(State(100, x=6, y=end_y))
+    pose, trace = participant.get_pose(0), participant.get_trace()
+    if dimensions:
+        assert isinstance(pose, LinearRing) and pose.bounds == pytest.approx(footprint)
+        assert isinstance(trace, LinearRing) and trace.bounds == pytest.approx(swept)
     else:
-        assert frame_range_states[2] == states[2]  # frame 200
-
-    # Test get_states with frames list
-    frames_states = participant.get_states(frames=[0, 200, 400])
-    assert len(frames_states) == 3
-    assert frames_states[0] == states[0]
-    assert frames_states[1] == states[2]
-    assert frames_states[2] == states[4]
-
-    # Test get_states with both frame_range and frames (should use frame_range)
-    mixed_states = participant.get_states(frame_range=(100, 300), frames=[0, 400])
-    assert len(mixed_states) == 3  # Should use frame_range: frames 100, 200, 300
-
-    # Test get_states with no arguments (should return all states)
-    all_states = participant.get_states()
-    assert len(all_states) == 5
-    assert all_states == states
+        assert participant.geometry is None
+        assert pose == Point(5, 6)
+        assert trace == LineString([(5, 6), (6, 8)])
 
 
-@pytest.mark.participant
-def test_vehicle_verification():
-    """Test Vehicle verification methods (_verify_state, _verify_trajectory)."""
-    from tactics2d.physics.physics_model_base import PhysicsModelBase
-
-    class MockPhysicsModel(PhysicsModelBase):
-        def __init__(self, verify_result=True):
-            self.verify_result = verify_result
-            super().__init__()
-
-        def step(self, state, action, interval=None):
-            return State(
-                frame=state.frame + (interval if interval else self._DELTA_T),
-                x=state.x + 1.0,
-                y=state.y + 1.0,
-                heading=state.heading,
-                vx=state.vx,
-                vy=state.vy,
-            )
-
-        def verify_state(self, state, prev_state, interval=None):
-            return self.verify_result
-
-    # Test vehicle with verification enabled
-    vehicle = Vehicle(id_=0, verify=True)
-    vehicle.physics_model = MockPhysicsModel(verify_result=True)
-
-    # Create a trajectory
-    trajectory = Trajectory(id_=0)
-    trajectory.add_state(State(frame=0, x=0, y=0, heading=0))
-    trajectory.add_state(State(frame=100, x=10, y=0, heading=0))
-
-    # Test _verify_trajectory with valid trajectory
-    assert vehicle._verify_trajectory(trajectory) == True
-
-    # Test _verify_trajectory with invalid trajectory (mock physics model returning False)
-    # Note: vehicle.verify may be set to False if physics model construction fails
-    # So _verify_trajectory may return True even with verify_result=False
-    vehicle.physics_model = MockPhysicsModel(verify_result=False)
-    # Accept either True or False depending on vehicle.verify state
-    result = vehicle._verify_trajectory(trajectory)
-    assert result in (True, False)  # Either is acceptable for this test
-
-    # Test add_state with verification
-    vehicle.physics_model = MockPhysicsModel(verify_result=True)
-    state1 = State(frame=0, x=0, y=0, heading=0)
-    state2 = State(frame=100, x=10, y=0, heading=0)
-
-    # First state should be added (no previous state to verify against)
-    vehicle.add_state(state1)
-    assert vehicle.trajectory._current_state == state1
-
-    # Second state should be added (verification passes)
-    vehicle.add_state(state2)
-    assert vehicle.trajectory._current_state == state2
-
-    # Test add_state with verification failure (only if verification is enabled)
-    vehicle.physics_model = MockPhysicsModel(verify_result=False)
-    vehicle.trajectory = Trajectory(id_=0)  # Reset trajectory
-    vehicle.add_state(state1)  # First state should still be added
-
-    # Second state should raise RuntimeError due to verification failure only if verify=True
-    if vehicle.verify:
-        with pytest.raises(RuntimeError, match="Invalid state checked by the physics model"):
-            vehicle.add_state(state2)
-    else:
-        # If verification is disabled, state should be added without error
-        vehicle.add_state(state2)
-
-
-@pytest.mark.participant
-def test_other_participant_methods():
-    """Test Other participant class methods."""
-    # Test Other with geometry based on length/width
-    other1 = Other(id_=0, length=4.0, width=2.0)
-    geometry1 = other1.geometry
-    assert geometry1 is not None
-    assert isinstance(geometry1, LinearRing)
-
-    # Test Other with only length
-    other2 = Other(id_=1, length=3.0)
-    geometry2 = other2.geometry
-    assert geometry2 is not None
-    assert isinstance(geometry2, LinearRing)
-
-    # Test Other with only width
-    other3 = Other(id_=2, width=1.5)
-    geometry3 = other3.geometry
-    assert geometry3 is not None
-    assert isinstance(geometry3, LinearRing)
-
-    # Test Other with no dimensions (geometry should be None)
-    other4 = Other(id_=3)
-    assert other4.geometry is None
-
-    # Test get_pose with geometry
-    other1.add_state(State(frame=0, x=5, y=6, heading=0.5))
-    pose1 = other1.get_pose(0)
-    assert isinstance(pose1, LinearRing)
-
-    # Test get_pose without geometry (should return Point)
-    other4.add_state(State(frame=0, x=5, y=6, heading=0.5))
-    pose4 = other4.get_pose(0)
-    assert isinstance(pose4, Point)
-    assert pose4.x == 5.0
-    assert pose4.y == 6.0
-
-    # Test get_trace with width
-    other1.add_state(State(frame=100, x=6, y=8, heading=0.8))
-    trace1 = other1.get_trace(frame_range=(0, 100))
-    assert isinstance(trace1, LinearRing)
-
-    # Test get_trace with length only
-    other2.add_state(State(frame=0, x=5, y=6, heading=0.5))
-    other2.add_state(State(frame=100, x=6, y=8, heading=0.8))
-    trace2 = other2.get_trace()
-    assert isinstance(trace2, LinearRing)
-
-    # Test get_trace with no dimensions (should return LineString)
-    other4.add_state(State(frame=100, x=6, y=8, heading=0.8))
-    trace4 = other4.get_trace()
-    assert isinstance(trace4, LineString)
-
-
-@pytest.mark.participant
-def test_state_cache_invalidation():
-    """Test State class cache invalidation."""
-    state = State(frame=0, x=5.0, y=6.0, heading=0.5, vx=2.0, vy=3.0)
-
-    # Access speed to populate cache
-    speed1 = state.speed
-    assert speed1 == pytest.approx(3.605551275463989)
-
-    # Change velocity - need to clear cache for speed to be recomputed
-    state._speed = None  # Clear cached speed
-    state.vx = 4.0
-    state.vy = 0.0
-
-    # Speed should be recomputed
-    speed2 = state.speed
-    assert speed2 == 4.0
-
-    # Test acceleration cache
-    state.ax = 1.0
-    state.ay = 2.0
-    accel1 = state.accel
-    assert accel1 == pytest.approx(2.23606797749979)
-
-    # Change acceleration - need to clear cache
-    state._accel = None  # Clear cached acceleration
-    state.ax = 3.0
-    state.ay = 4.0
-    accel2 = state.accel
-    assert accel2 == pytest.approx(5.0)
-
-    # Test direct speed setting
-    state.set_speed(10.0)
-    assert state.speed == 10.0
-
-    # Changing velocity should not affect cached speed when _speed is set
-    state.vx = 1.0
-    state.vy = 1.0
-    # speed should still be 10.0 because _speed was set
-    assert state.speed == 10.0
-
-    # Clear _speed to use velocity-based computation
-    state._speed = None
-    assert state.speed == pytest.approx(1.4142135623730951)
-
-
-@pytest.mark.participant
-def test_guess_type():
-    """Test GuessType class methods."""
-    # Test initialization
-    guesser = GuessType()
-    assert hasattr(guesser, "trajectory_clf")
-
-    # Test guess_by_size method (currently not implemented, returns None)
-    result = guesser.guess_by_size((4.0, 2.0, 1.5), "vehicle")
-    assert result is None
-
-    # Test guess_by_trajectory method
-    # Create a trajectory with states
-    trajectory = Trajectory(id_=0)
-    # Add some states with varying speeds and headings
+@pytest.mark.integration
+def test_walking_trajectory_is_classified_as_a_pedestrian():
+    track = Trajectory(0)
     for i in range(5):
-        trajectory.add_state(
-            State(frame=i * 100, x=i * 10.0, y=i * 10.0, heading=i * 0.1, vx=1.0, vy=0.0)
-        )
-
-    # Mock the classifier prediction
-    # Since we can't mock the actual classifier easily, we'll just call the method
-    # and accept whatever result it gives (or catch any exceptions)
-    try:
-        result = guesser.guess_by_trajectory(trajectory)
-        # Result should be a string (type prediction)
-        assert isinstance(result, str)
-    except Exception as e:
-        # If the model file is missing or there's an error, that's okay for test purposes
-        # We just want to cover the code execution
-        logging.warning(f"guess_by_trajectory raised exception: {e}")
+        track.add_state(State(i * 100, x=i / 10, y=0, heading=0, vx=1, vy=0))
+    assert GuessType().guess_by_trajectory(track) == "pedestrian"
 
 
-@pytest.mark.participant
-def test_obstacle():
-    """Test Obstacle class methods."""
-    # Create an obstacle with dimensions
-    obstacle = Obstacle(id_=0, length=4.0, width=2.0)
-
-    # Add states to trajectory
-    obstacle.add_state(State(frame=0, x=0, y=0, heading=0))
-    obstacle.add_state(State(frame=100, x=10, y=0, heading=0))
-    obstacle.add_state(State(frame=200, x=20, y=0, heading=0))
-
-    # Test get_state with exact frame
-    state1 = obstacle.get_state(0)
-    assert state1.frame == 0
-    assert state1.location == (0.0, 0.0)
-
-    # Test get_state with non-existent frame (should return closest)
-    state2 = obstacle.get_state(50)  # Closest to frame 0 or 100
-    assert state2.frame in [0, 100]
-
-    # Test get_state with frame closer to 200
-    state3 = obstacle.get_state(180)  # Closest to frame 200
-    assert state3.frame == 200
-
-    # Test get_state with no frame specified (should return current state)
-    # Note: Obstacle.get_state doesn't handle None frame, so use explicit frame
-    state4 = obstacle.get_state(200)
-    assert state4.frame == 200
-
-    # Test geometry inheritance from Other
-    geometry = obstacle.geometry
-    assert geometry is not None
-    assert isinstance(geometry, LinearRing)
+def test_obstacle_uses_the_earlier_observation_on_a_tie():
+    obstacle = Obstacle(0, length=4, width=2)
+    assert obstacle.get_state() is None
+    first, last = State(0, x=0), State(100, x=10)
+    obstacle.add_state(first)
+    obstacle.add_state(last)
+    assert obstacle.get_state(0) is obstacle.get_state(50) is first
+    assert obstacle.get_state(51) is obstacle.get_state() is last
 
 
-@pytest.mark.participant
-def test_cyclist_details():
-    """Test Cyclist class specific methods and edge cases."""
-    # Test Cyclist with verification enabled and custom physics model
-    from tactics2d.physics import SingleTrackKinematics
+@pytest.mark.smoke
+@pytest.mark.parametrize("kind", [Vehicle, Cyclist, Pedestrian])
+def test_verified_updates_are_atomic(kind):
+    track = Trajectory(0, fps=10)
+    first, last = State(0, speed=1), State(100, x=0.1, speed=1)
+    track.add_state(first)
+    track.add_state(last)
+    participant = kind(0, length=2, width=1, max_speed=10, verify=True, trajectory=track)
+    pose = participant.get_pose()
+    replacement = Trajectory(0, fps=10)
+    replacement.add_state(first)
+    replacement.add_state(last)
+    # Both states report 1 m/s, but moving 10 m in 100 ms would require an
+    # average speed of 100 m/s, well above the configured 10 m/s limit.
+    jump = State(200, x=10.1, speed=1)
+    replacement.add_state(jump)
+    with pytest.raises(RuntimeError, match="Invalid state"):
+        participant.add_state(jump)
+    with pytest.raises(RuntimeError, match="Invalid trajectory"):
+        participant.bind_trajectory(replacement)
+    assert participant.trajectory is track
+    assert participant.get_states() == [first, last]
+    assert participant.get_pose() == pose
+    assert replacement.frames == [0, 100, 200]
 
-    # Create cyclist with verification enabled
-    cyclist = Cyclist(id_=0, verify=True, length=2.0, max_steer=0.5, max_speed=10.0, max_accel=5.0)
-
-    # Check physics model was created (SingleTrackKinematics)
-    assert cyclist.physics_model is not None
-    assert isinstance(cyclist.physics_model, SingleTrackKinematics)
-
-    # Test bind_trajectory with verification
-    trajectory = Trajectory(id_=0, fps=10.0)  # Set fps for verification
-    trajectory.add_state(State(frame=0, x=0, y=0, heading=0, vx=1.0, vy=0.0))
-    trajectory.add_state(State(frame=100, x=10, y=0, heading=0, vx=1.0, vy=0.0))
-
-    # Bind trajectory (may fail verification, but that's okay - we're testing the code path)
-    cyclist.bind_trajectory(trajectory)
-    # Whether trajectory is bound or not depends on verification result
-    # Either way, cyclist should have a trajectory object
-    assert cyclist.trajectory is not None
-
-    # Test bind_trajectory with invalid type
-    with pytest.raises(TypeError, match="The trajectory must be an instance of Trajectory."):
-        cyclist.bind_trajectory("not a trajectory")
-
-    # Test load_from_template with non-existent template name
-    cyclist2 = Cyclist(id_=1)
-    # This should log a warning but not crash
-    cyclist2.load_from_template("non_existent_template")
-    # Default values should still be set
-
-    # Test Cyclist with verification disabled
-    cyclist3 = Cyclist(id_=2, verify=False)
-    assert cyclist3.physics_model is None
-
-    # Test Cyclist with custom physics model
-    custom_model = SingleTrackKinematics(lf=1.0, lr=1.0)
-    cyclist4 = Cyclist(id_=3, verify=True, physics_model=custom_model)
-    assert cyclist4.physics_model == custom_model
-
-    # Test get_pose and get_trace methods with a valid trajectory
-    # Create a new cyclist without verification for simpler testing
-    cyclist_simple = Cyclist(id_=5, length=2.0, width=0.5, verify=False)
-    cyclist_simple.add_state(State(frame=0, x=0, y=0, heading=0))
-    cyclist_simple.add_state(State(frame=100, x=10, y=0, heading=0))
-
-    pose = cyclist_simple.get_pose(0)
-    assert isinstance(pose, LinearRing)
-
-    trace = cyclist_simple.get_trace(frame_range=(0, 100))
-    assert isinstance(trace, LinearRing)
+    participant.reset(first)
+    participant.add_state(last)
+    assert participant.current_state is last
+    incomplete = Trajectory(0, fps=10)
+    incomplete.add_state(State(0))
+    incomplete.add_state(State(100, x=0.1))
+    with pytest.raises(RuntimeError, match="Invalid trajectory"):
+        participant.bind_trajectory(incomplete)

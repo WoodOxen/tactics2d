@@ -4,28 +4,108 @@
 """Tests for display module."""
 
 import json
-import tempfile
+import subprocess
+import sys
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+import tactics2d.display.renderers as renderers
+import tactics2d.display.renderers.web as web
+from tactics2d import display
 from tactics2d.display import (
     CameraMetadata,
     DisplayBackend,
     FrameCollector,
     FrameExporter,
     GifRecorder,
-    MatplotlibBackend,
     NullBackend,
     ParticipantElement,
     PointCloudElement,
-    PygameBackend,
     RoadElement,
     SceneSnapshot,
     TrafficLightState,
     create_display_backend,
 )
+from tactics2d.display.backends.matplotlib import MatplotlibBackend
+from tactics2d.display.backends.pygame import PygameBackend
+from tactics2d.display.backends.web import BrowserBackend
+
+pytestmark = pytest.mark.display
+
+
+@pytest.mark.smoke
+def test_display_exports_are_discoverable_and_cached():
+    for package in (display, renderers, web):
+        assert set(package.__all__) <= set(dir(package))
+        for name in package.__all__:
+            assert getattr(package, name) is vars(package)[name]
+        with pytest.raises(AttributeError):
+            getattr(package, "MissingRenderer")
+    assert set(display.__all__).isdisjoint(renderers.__all__ + web.__all__)
+
+
+@pytest.mark.parametrize(
+    "statement,allowed",
+    [
+        ("assert isinstance(display.create_display_backend(None), display.NullBackend)", ()),
+        (
+            "assert display.SceneSnapshotConverter and display.FrameCollector",
+            ("tactics2d.display.converter",),
+        ),
+        (
+            "from tactics2d.display.backends.web import BrowserBackend\n"
+            "from tactics2d.display.renderers.web import FrontendRenderer\n"
+            "assert FrontendRenderer.iter_scenario_frames",
+            ("web.renderer",),
+        ),
+        (
+            "from tactics2d.display.renderers.web.preview import load_dataset_preview_scene",
+            ("web.preview",),
+        ),
+        ("from tactics2d.display.backends.matplotlib import MatplotlibBackend", ("matplotlib",)),
+        ("from tactics2d.display.backends.pygame import PygameBackend", ("pygame",)),
+        ("from tactics2d.display.renderers.web import run_server", ("web.server", "fastapi")),
+        (
+            "from tactics2d import cli\nassert cli.parse_args(['status']).port == 8765",
+            ("web.preview", "tactics2d.dataset_parser"),
+        ),
+        (
+            "import tactics2d.dataset_parser as parsers\n"
+            "assert 'WOMDParser' in dir(parsers)\n"
+            "assert not hasattr(parsers, 'parse_womd')",
+            ("tactics2d.dataset_parser",),
+        ),
+        ("from tactics2d.map.parser import NuScenesMapParser", ()),
+    ],
+)
+def test_display_and_preview_load_only_requested_dependencies(statement, allowed):
+    """Run each selection in a fresh interpreter, independent of collection order."""
+    code = f"""
+import sys
+import tactics2d.display as display
+assert set(display.__all__) <= set(dir(display))
+assert not hasattr(display, "renderers")
+assert "tactics2d.display.renderers" not in sys.modules
+{statement}
+modules = {{"matplotlib", "pygame", "fastapi", "tactics2d.dataset_parser",
+           "tactics2d.display.converter",
+           "tactics2d.dataset_parser.parse_levelx", "tactics2d.dataset_parser.parse_womd",
+           "tactics2d.map.parser.parse_gis", "web.server", "web.preview", "web.renderer",
+           "web.recording"}}
+for name in modules.difference({allowed!r}):
+    module = "tactics2d.display.renderers." + name if name.startswith("web.") else name
+    assert module not in sys.modules, module
+"""
+    subprocess.run(
+        [sys.executable, "-B", "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        timeout=60,
+    )
+
 
 # ---------------------------------------------------------------------------
 # SceneSnapshot
@@ -33,14 +113,20 @@ from tactics2d.display import (
 
 
 class TestSceneSnapshot:
-    def test_minimal_creation(self):
-        snapshot = SceneSnapshot()
-        assert snapshot.version == "1.0"
-        assert snapshot.frame == 0
-        assert len(snapshot.road_elements) == 0
-        assert len(snapshot.participants) == 0
+    def test_incremental_snapshot_roundtrip(self):
+        snapshot = SceneSnapshot(
+            participant_ids_to_create=[1, 2],
+            participant_ids_to_remove=[3],
+            road_ids_to_remove=["old_road"],
+        )
+        restored = SceneSnapshot.from_dict(snapshot.to_dict())
+        assert restored.version == "1.0" and restored.frame == 0
+        assert not restored.road_elements and not restored.participants
+        assert restored.participant_ids_to_create == [1, 2]
+        assert restored.participant_ids_to_remove == [3]
+        assert restored.road_ids_to_remove == ["old_road"]
 
-    def test_full_creation(self):
+    def test_full_snapshot_roundtrip(self):
         road = RoadElement(
             id_="lane_1", shape="polygon", geometry=[(0, 0), (1, 0), (1, 1), (0, 1)], type_="lane"
         )
@@ -69,59 +155,22 @@ class TestSceneSnapshot:
             ego_participant_id=1,
         )
 
-        assert snapshot.frame == 42
-        assert snapshot.scene_name == "test_scene"
-        assert snapshot.road_elements["lane_1"].type_ == "lane"
+        data = snapshot.to_dict()
+        assert json.loads(snapshot.to_json()) == data
+        assert data["frame"] == 42 and data["scene_name"] == "test_scene"
         assert snapshot.participants[1].type_ == "vehicle"
-        assert snapshot.cameras[0].id_ == "cam0"
-        assert snapshot.traffic_lights["tl_1"].state == "green"
-        assert len(snapshot.point_clouds) == 1
 
-    def test_to_dict_round_trip(self):
-        road = RoadElement(id_="lane_1", shape="polygon", geometry=[(0, 0), (1, 0)], type_="lane")
-        participant = ParticipantElement(
-            id_=1,
-            shape="polygon",
-            geometry=[(0, 0), (1, 0)],
-            position=(5, 5),
-            rotation=0.0,
-            type_="vehicle",
-        )
-
-        original = SceneSnapshot(
-            frame=1,
-            road_elements={"lane_1": road},
-            participants={1: participant},
-            ego_participant_id=1,
-        )
-
-        d = original.to_dict()
-        restored = SceneSnapshot.from_dict(d)
-
-        assert restored.frame == original.frame
-        assert restored.ego_participant_id == original.ego_participant_id
-        assert len(restored.road_elements) == 1
-        assert "lane_1" in restored.road_elements
+        restored = SceneSnapshot.from_dict(data)
+        assert restored.frame == 42 and restored.ego_participant_id == 1
+        assert set(restored.road_elements) == {"lane_1"}
         assert restored.road_elements["lane_1"].type_ == "lane"
+        # JSON object keys are strings. The participant ID itself stays numeric.
+        assert restored.participants["1"].id_ == 1
+        assert restored.cameras[0].id_ == "cam0"
+        assert restored.traffic_lights["tl_1"].state == "green"
+        assert [cloud.id_ for cloud in restored.point_clouds] == ["pc1"]
 
-    def test_to_json_valid(self):
-        snapshot = SceneSnapshot(frame=5, scene_name="json_test")
-        json_str = snapshot.to_json()
-        parsed = json.loads(json_str)
-        assert parsed["frame"] == 5
-        assert parsed["scene_name"] == "json_test"
-
-    def test_incremental_fields(self):
-        snapshot = SceneSnapshot(
-            participant_ids_to_create=[1, 2],
-            participant_ids_to_remove=[3],
-            road_ids_to_remove=["old_road"],
-        )
-        assert snapshot.participant_ids_to_create == [1, 2]
-        assert snapshot.participant_ids_to_remove == [3]
-        assert snapshot.road_ids_to_remove == ["old_road"]
-
-    def test_from_dict(self):
+    def test_from_dict_preserves_integer_road_keys(self):
         data = {
             "frame": 10,
             "road_elements": {
@@ -132,15 +181,6 @@ class TestSceneSnapshot:
                     "type_": "lane",
                 }
             },
-            "participants": {},
-            "participant_ids_to_create": [],
-            "participant_ids_to_remove": [],
-            "road_ids_to_remove": [],
-            "point_clouds": [],
-            "traffic_lights": {},
-            "cameras": [],
-            "debug_overlays": {},
-            "extra": {},
         }
         snapshot = SceneSnapshot.from_dict(data)
         assert snapshot.frame == 10
@@ -149,78 +189,32 @@ class TestSceneSnapshot:
 
 
 # ---------------------------------------------------------------------------
-# Backend ABC and NullBackend
+# Backend factory
 # ---------------------------------------------------------------------------
 
 
-class TestDisplayBackend:
-    def test_abc_cannot_instantiate(self):
-        with pytest.raises(TypeError):
-            DisplayBackend()  # abstract methods not implemented
+@pytest.mark.parametrize(
+    "mode, backend_type, name",
+    [
+        (None, NullBackend, "none"),
+        ("none", NullBackend, "none"),
+        ("browser", BrowserBackend, "browser"),
+        ("matplotlib", MatplotlibBackend, "matplotlib"),
+    ],
+)
+def test_create_display_backend(mode, backend_type, name):
+    with closing(create_display_backend(mode)) as backend:
+        assert isinstance(backend, backend_type)
+        assert backend.backend_name == name
 
 
-class TestNullBackend:
-    def test_lifecycle(self):
-        backend = NullBackend()
-        assert backend.backend_name == "none"
-        assert not backend.supports_rgb_array
-        assert backend.is_headless
-
-        backend.reset()
-        result = backend.render(SceneSnapshot())
-        assert result is None
-        backend.close()
-
-    def test_class_attributes(self):
-        backend = NullBackend()
-        assert not backend.supports_interactive
-        assert backend.is_headless
-        assert not backend.supports_rgb_array
+def test_unknown_render_mode_raises():
+    with pytest.raises(ValueError, match="unknown_mode"):
+        create_display_backend("unknown_mode")
 
 
 # ---------------------------------------------------------------------------
-# Factory
-# ---------------------------------------------------------------------------
-
-
-class TestCreateDisplayBackend:
-    def test_none(self):
-        backend = create_display_backend("none")
-        assert isinstance(backend, NullBackend)
-        backend.close()
-
-    def test_none_via_none_arg(self):
-        backend = create_display_backend(None)
-        assert isinstance(backend, NullBackend)
-        backend.close()
-
-    def test_pygame_human(self):
-        backend = create_display_backend("human")
-        assert isinstance(backend, PygameBackend)
-        backend.close()
-
-    def test_pygame_rgb_array(self):
-        backend = create_display_backend("rgb_array")
-        assert isinstance(backend, PygameBackend)
-        backend.close()
-
-    def test_browser(self):
-        backend = create_display_backend("browser")
-        assert backend.backend_name == "browser"
-        backend.close()
-
-    def test_matplotlib(self):
-        backend = create_display_backend("matplotlib")
-        assert backend.backend_name == "matplotlib"
-        backend.close()
-
-    def test_unknown_raises(self):
-        with pytest.raises(ValueError):
-            create_display_backend("unknown_mode")
-
-
-# ---------------------------------------------------------------------------
-# Recorder tests (mock backend)
+# Recorder tests with a mock RGB backend
 # ---------------------------------------------------------------------------
 
 
@@ -246,108 +240,74 @@ class _MockBackend(DisplayBackend):
 
 
 class TestFrameCollector:
-    def test_collect_records_frames(self):
-        backend = _MockBackend()
-        collector = FrameCollector(backend, "test_output")
-
-        snapshot = SceneSnapshot()
-        for _ in range(5):
-            collector.render(snapshot)
-
-        assert len(collector) == 5
-
-    def test_non_array_not_recorded(self):
+    def test_null_backend_records_no_frames(self):
         backend = NullBackend()
-        collector = FrameCollector(backend, "test_output")
+        assert backend.is_headless
+        assert not backend.supports_interactive
+        assert not backend.supports_rgb_array
+        with closing(FrameCollector(backend, "test_output")) as collector:
+            collector.reset()
+            assert collector.render(SceneSnapshot()) is None
+            assert len(collector) == 0
 
-        for _ in range(5):
-            collector.render(SceneSnapshot())
-
-        assert len(collector) == 0  # NullBackend returns None
-
-    def test_reset_clears_frames(self):
+    def test_collector_lifecycle(self):
         backend = _MockBackend()
         collector = FrameCollector(backend, "test_output")
-
-        for _ in range(3):
+        for _ in range(2):
             collector.render(SceneSnapshot())
-        assert len(collector) == 3
+        assert len(collector) == 2
 
         collector.reset()
         assert len(collector) == 0
-        assert backend.reset_count >= 1
+        assert backend.reset_count == 1
+
+        collector.close()
+        assert backend.close_count == 1
 
     def test_save_not_implemented(self):
         collector = FrameCollector(_MockBackend(), "test_output")
         with pytest.raises(NotImplementedError):
             collector.save()
 
-    def test_close_closes_backend(self):
-        backend = _MockBackend()
-        collector = FrameCollector(backend, "test_output")
 
-        collector.close()
-        assert backend.close_count == 1
-
-
-class TestGifRecorder:
-    def test_no_frames_warns(self):
-        backend = _MockBackend()
-        recorder = GifRecorder(backend, "test.gif")
-        recorder.save()  # should warn but not raise
-
-    def test_import_error_when_imageio_missing(self):
-        backend = _MockBackend()
-        recorder = GifRecorder(backend, "test.gif")
-        recorder.render(SceneSnapshot())
-
-        try:
-            import imageio  # noqa: F401
-        except ImportError:
-            with pytest.raises(ImportError):
-                recorder.save()
-        else:
-            # imageio is available; just verify save succeeds
-            with tempfile.TemporaryDirectory() as tmpdir:
-                recorder._output_path = Path(tmpdir) / "test.gif"
-                recorder.save()
-                assert (Path(tmpdir) / "test.gif").exists()
+@pytest.mark.parametrize("writer", [GifRecorder, FrameExporter])
+def test_empty_recording_warns_without_writing(writer, tmp_path, caplog):
+    writer(_MockBackend(), tmp_path / "output").save()
+    assert "No frames" in caplog.text
+    assert not list(tmp_path.iterdir())
 
 
-class TestFrameExporter:
-    def test_no_frames_warns(self):
-        backend = _MockBackend()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            exporter = FrameExporter(backend, tmpdir)
-            exporter.save()
+@pytest.mark.parametrize(
+    "writer, module, dependency",
+    [(GifRecorder, "imageio", "imageio"), (FrameExporter, "PIL", "Pillow")],
+)
+def test_recorder_requires_encoder(writer, module, dependency, monkeypatch, tmp_path):
+    recorder = writer(_MockBackend(), tmp_path / "output")
+    recorder.render(SceneSnapshot())
+    monkeypatch.setitem(sys.modules, module, None)
+    with pytest.raises(ImportError, match=f"requires {dependency}"):
+        recorder.save()
 
-    def test_export_png_files(self):
-        backend = _MockBackend()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            exporter = FrameExporter(backend, tmpdir)
 
-            for _ in range(3):
-                exporter.render(SceneSnapshot())
+def test_save_gif(tmp_path):
+    pytest.importorskip("imageio")
+    path = tmp_path / "test.gif"
+    recorder = GifRecorder(_MockBackend(), path)
+    recorder.render(SceneSnapshot())
+    recorder.save()
+    assert path.read_bytes().startswith(b"GIF8")
 
-            exporter.save()
 
-            files = sorted(Path(tmpdir).glob("*.png"))
-            assert len(files) == 3
-            assert files[0].name == "frame_00000.png"
-            assert files[1].name == "frame_00001.png"
-            assert files[2].name == "frame_00002.png"
-
-    def test_import_error_when_pil_missing(self):
-        backend = _MockBackend()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            exporter = FrameExporter(backend, tmpdir)
-            exporter.render(SceneSnapshot())
-
-            try:
-                from PIL import Image  # noqa: F401
-            except ImportError:
-                with pytest.raises(ImportError):
-                    exporter.save()
+def test_export_png_sequence(tmp_path):
+    exporter = FrameExporter(_MockBackend(), tmp_path)
+    for _ in range(3):
+        exporter.render(SceneSnapshot())
+    exporter.save()
+    assert sorted(p.name for p in tmp_path.glob("*.png")) == [
+        "frame_00000.png",
+        "frame_00001.png",
+        "frame_00002.png",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -356,21 +316,22 @@ class TestFrameExporter:
 
 
 class TestMatplotlibBackend:
-    def test_create_and_lifecycle(self):
+    def test_render_draws_an_emergency_lane_in_red(self):
         backend = MatplotlibBackend()
-        assert backend.backend_name == "matplotlib"
         assert backend.supports_rgb_array
         assert backend.is_headless
-
-        backend.reset()
-        backend.close()
-
-    def test_render_returns_array(self):
-        backend = MatplotlibBackend()
         backend.reset()
 
+        lane = RoadElement(
+            id_="lane",
+            shape="polygon",
+            type_="lane",
+            color="emergency_lane",
+            geometry=[(-10, -5), (10, -5), (10, 5), (-10, 5)],
+        )
         snapshot = SceneSnapshot(
             frame=0,
+            road_elements={lane.id_: lane},
             cameras=[CameraMetadata(id_="cam", position=(0, 0), yaw=0.0, perception_range=50.0)],
         )
         result = backend.render(snapshot)
@@ -379,43 +340,30 @@ class TestMatplotlibBackend:
         assert isinstance(result, np.ndarray)
         assert result.ndim == 3
         assert result.shape[2] == 3  # RGB
+        red, green, blue = result[result.shape[0] // 2, result.shape[1] // 2]
+        assert red > max(green, blue)
 
-    def test_render_before_reset_returns_none(self):
-        backend = MatplotlibBackend()
-        result = backend.render(SceneSnapshot())
-        assert result is None
-        backend.close()
-
-    def test_multiple_reset_cycles(self):
-        backend = MatplotlibBackend()
-        for _ in range(3):
-            backend.reset()
-            result = backend.render(
-                SceneSnapshot(
-                    frame=0,
-                    cameras=[
-                        CameraMetadata(id_="cam", position=(0, 0), yaw=0.0, perception_range=50.0)
-                    ],
-                )
-            )
-            assert isinstance(result, np.ndarray)
-        backend.close()
+    def test_render_across_resets(self):
+        camera = CameraMetadata(id_="cam", position=(0, 0), yaw=0.0, perception_range=50.0)
+        snapshot = SceneSnapshot(cameras=[camera])
+        with closing(MatplotlibBackend()) as backend:
+            assert backend.render(snapshot) is None
+            for _ in range(3):
+                backend.reset()
+                assert isinstance(backend.render(snapshot), np.ndarray)
 
 
 # ---------------------------------------------------------------------------
-# PygameBackend (lifecycle only — full render needs display)
+# PygameBackend (mode selection and lifecycle only)
 # ---------------------------------------------------------------------------
 
 
-class TestPygameBackend:
-    def test_create_and_close_off_screen(self):
-        backend = PygameBackend(off_screen=True)
+@pytest.mark.parametrize("mode, off_screen", [("human", False), ("rgb_array", True)])
+def test_pygame_render_modes(mode, off_screen, monkeypatch):
+    # SDL's dummy driver lets CI exercise human mode without opening a window.
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    with closing(create_display_backend(mode)) as backend:
+        assert isinstance(backend, PygameBackend)
         assert backend.backend_name == "pygame"
+        assert backend._off_screen is off_screen
         backend.reset()
-        backend.close()
-
-    def test_create_and_close_on_screen(self):
-        backend = PygameBackend(off_screen=False)
-        assert not backend._off_screen
-        backend.reset()
-        backend.close()

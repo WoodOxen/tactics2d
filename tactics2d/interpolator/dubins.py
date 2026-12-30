@@ -75,9 +75,9 @@ class DubinsPath:
 
             end_point = point + np.array([np.cos(heading), np.sin(heading)]) * radius * length
             total_length = np.linalg.norm(end_point - point)
-            step_num = max(1, int(np.ceil(total_length / step_size)))
-            x = np.linspace(point[0], end_point[0], step_num)
-            y = np.linspace(point[1], end_point[1], step_num)
+            num_points = max(1, int(np.ceil(total_length / step_size)))
+            x = np.linspace(point[0], end_point[0], num_points)
+            y = np.linspace(point[1], end_point[1], num_points)
             straight_line = np.vstack((x, y)).T
             yaw = np.ones_like(x) * heading
 
