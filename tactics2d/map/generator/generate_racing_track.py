@@ -9,6 +9,7 @@ import time
 from typing import Dict, List, Tuple
 
 import numpy as np
+from shapely import remove_repeated_points
 from shapely.geometry import LineString, Point
 
 from tactics2d.geometry import circle
@@ -152,10 +153,9 @@ class RacingTrackGenerator:
             )
             points.extend(new_points)
 
-        # create the new map by the centerline
-        centerline = LineString([start_point] + points + [start_point])
-
-        return centerline
+        # The start can coincide with the first Bezier sample. Keep the loop
+        # closed without a zero-length segment at the projection point.
+        return remove_repeated_points(LineString([start_point] + points + [start_point]))
 
     def _build_tiles(self, n_tile: int, centerline: LineString) -> Dict[str, Lane]:
         center_points = [centerline.interpolate(self._tile_length * i) for i in range(n_tile)]

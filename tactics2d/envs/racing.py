@@ -9,7 +9,8 @@ from typing import Union
 
 import numpy as np
 from gymnasium import spaces
-from shapely.geometry import Polygon
+from shapely import STRtree, make_valid
+from shapely.geometry import GeometryCollection, Polygon
 
 from tactics2d.display import create_display_backend
 from tactics2d.display.renderers import RenderManager
@@ -229,54 +230,27 @@ class RacingEnv(_EgoEnv):
         def num_visited_tile(self):
             return sum(self.tile_visited.values())
 
-        def _locate_agent(self) -> float:
-            if len(self.tile_visited) == 0 or self.tile_visiting is None:
-                raise ValueError("The map is not initialized.")
-
-            agent_pose = Polygon(self.agent.get_pose())
-            tile_last_visited = self.tile_visiting
-            tile_to_check_id = tile_last_visited
-            tiles_visiting = []
-
-            # file all the tiles that the agent is touching
-            tile_to_check = self.map_.lanes[tile_to_check_id]
-            tile_shape = tile_to_check.geometry
-            if tile_shape.intersects(agent_pose) or tile_shape.contains(agent_pose):
-                tiles_visiting.append(tile_to_check_id)
-            tile_to_check_id = list(tile_to_check.successors)[0]
-            while tile_to_check_id != tile_last_visited:
-                tile_to_check = self.map_.lanes[tile_to_check_id]
-                tile_shape = tile_to_check.geometry
-                if tile_shape.intersects(agent_pose) or tile_shape.contains(agent_pose):
-                    tiles_visiting.append(tile_to_check_id)
-                tile_to_check_id = list(tile_to_check.successors)[0]
-
-                # assume that tiles the agent touches are connected
-                if (
-                    len(tiles_visiting) != 0
-                    and tile_to_check_id not in self.map_.lanes[tiles_visiting[-1]].successors
-                ):
-                    break
-
-            if tiles_visiting:
-                # Starting at the successor would credit a full lap while still on this tile.
-                tile_to_check_id = tile_last_visited
-                while tile_to_check_id not in tiles_visiting:
-                    tile_to_check = self.map_.lanes[tile_to_check_id]
-                    self.tile_visited[tile_to_check_id] = True
-                    tile_to_check_id = list(tile_to_check.successors)[0]
-                for tile_id in tiles_visiting:
-                    self.tile_visited[tile_id] = True
-
-                self.tile_visiting = tiles_visiting[-1]
+        def _locate_agent(self) -> None:
+            # Approximate the swept footprint between observations. Following
+            # successors around a closed track would count a lap in reverse.
+            pose = Polygon(self.agent.get_pose())
+            swept = GeometryCollection([self._previous_pose, pose]).convex_hull
+            for index in self._tile_index.query(swept, predicate="intersects"):
+                self.tile_visited[self._tile_ids[index]] = True
+            self.tile_visiting = self._tile_ids[self._tile_index.nearest(pose.centroid)]
+            self._previous_pose = pose
 
         def _reset_map(self):
             self.map_.reset()
             self.map_generator.generate(self.map_)
 
             start_tile = self.map_.lanes["0000"]
-            for tile_id in self.map_.lanes:
-                self.tile_visited[tile_id] = False
+            # A lane outline alone misses vehicles entirely inside the tile.
+            self._tile_ids = list(self.map_.lanes)
+            self._tile_index = STRtree(
+                make_valid([Polygon(lane.geometry) for lane in self.map_.lanes.values()])
+            )
+            self.tile_visited = dict.fromkeys(self._tile_ids, False)
             self.tile_visiting = start_tile.id_
             self.tile_visited[start_tile.id_] = True
             self.n_tile = len(self.map_.lanes)
@@ -290,6 +264,7 @@ class RacingEnv(_EgoEnv):
             state = State(0, heading=heading, x=start_loc[0], y=start_loc[1], vx=0, vy=0, accel=0)
 
             self.agent.reset(state)
+            self._previous_pose = Polygon(self.agent.get_pose())
             logging.info(
                 "The racing car starts at (%.3f, %.3f), heading to %.3f rad."
                 % (start_loc[0], start_loc[1], heading)
@@ -339,6 +314,7 @@ class RacingEnv(_EgoEnv):
                 camera, window_size=self._state_size, off_screen=self.off_screen, main_sensor=True
             )
             self.render_manager.bind(0, 0)
+            self.render_manager.update(self.participants, [0], self.agent.current_state.frame)
 
             # reset the status check list
             self.status_checklist["time_exceed"].reset()

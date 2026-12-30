@@ -9,12 +9,14 @@ from math import ulp
 
 import numpy as np
 
+from .graph_utils import _validate_sampling_bounds
 from .search_result import SearchCallback, SearchEvent, SearchResult, SearchTree
 
 
 class _Tree:
     def __init__(self, root, with_cost):
         self.nodes = []
+        self.children = [] if with_cost else None
         self.xy = np.empty((2, 64))
         self.append((float(root[0]), float(root[1])), None, 0.0 if with_cost else None)
 
@@ -28,6 +30,25 @@ class _Tree:
         self.xy[:, index] = point
         node = (*point, parent)
         self.nodes.append(node if cost is None else (*node, cost))
+        if self.children is not None:
+            self.children.append(set())
+            if parent is not None:
+                self.children[parent].add(index)
+
+    def reparent(self, index, parent, cost):
+        """Keep every descendant's cost equal to the length of its path from the root."""
+        x, y, previous, _ = self.nodes[index]
+        self.children[previous].remove(index)
+        self.children[parent].add(index)
+        self.nodes[index] = (x, y, parent, cost)
+        pending = [index]
+        while pending:
+            parent = pending.pop()
+            px, py, _, base = self.nodes[parent]
+            for child in self.children[parent]:
+                x, y = self.nodes[child][:2]
+                self.nodes[child] = (x, y, parent, base + np.hypot(x - px, y - py))
+                pending.append(child)
 
     def distances_squared(self, x, y):
         xs, ys = self.xy[:, : len(self.nodes)]
@@ -77,14 +98,15 @@ def _choose_parent(nodes, point, nearest, neighbors, collide_fn, obstacles):
     return parent, best
 
 
-def _rewire(nodes, neighbors, collide_fn, obstacles):
+def _rewire(tree, neighbors, collide_fn, obstacles):
+    nodes = tree.nodes
     x, y, _, cost = nodes[-1]
     for index in neighbors:
         nx, ny, _, old_cost = nodes[index]
         if not collide_fn((nx, ny), (x, y), obstacles):
             candidate = cost + np.hypot(x - nx, y - ny)
             if candidate < old_cost:
-                nodes[index] = (nx, ny, len(nodes) - 1, candidate)
+                tree.reparent(index, len(nodes) - 1, candidate)
 
 
 def _snapshot(trees, active=None, sample=None, connection=None):
@@ -124,7 +146,7 @@ def plan_trees(
     bidirectional=False,
 ) -> SearchResult:
     """Expand one tree, a costed tree, or alternating trees."""
-    xmin, xmax, ymin, ymax = np.asarray(boundary)
+    xmin, xmax, ymin, ymax = _validate_sampling_bounds(start, target, boundary)
     goal = np.asarray(target)[:2]
     first = _Tree(np.asarray(start), radius is not None)
     trees = [first, _Tree(goal, False)] if bidirectional else [first]
@@ -154,7 +176,7 @@ def plan_trees(
         if callback is not None:
             callback(SearchEvent("expanding", iteration, _snapshot(trees, active, sample)))
         if radius is not None:
-            _rewire(tree.nodes, neighbors, collide_fn, obstacles)
+            _rewire(tree, neighbors, collide_fn, obstacles)
 
         if bidirectional:
             other = trees[1 - active]

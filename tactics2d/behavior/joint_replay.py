@@ -12,7 +12,7 @@ from tactics2d.participant.element import Cyclist, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import Trajectory
 
 from .results import ClosedLoopMetrics
-from .rollout_metrics import progress_window
+from .rollout_metrics import pose_available, progress_window
 from .trajectory_processing import trajectory_from_poses
 
 
@@ -81,11 +81,15 @@ class JointReplayState:
     def nearby(self, ego_id, current: int, radius: float) -> Iterator:
         """Yield visible supported participants within ``radius`` meters of the ego."""
         ego = self.poses[ego_id][current]
-        if ego[0] == -1:
+        if not pose_available(ego):
             return
         for agent_id, poses in self.poses.items():
             pose = poses[current]
-            if pose[0] == -1 or self.types[agent_id] not in (Vehicle, Pedestrian, Cyclist):
+            if not pose_available(pose) or self.types[agent_id] not in (
+                Vehicle,
+                Pedestrian,
+                Cyclist,
+            ):
                 continue
             if agent_id == ego_id or np.hypot(pose[0] - ego[0], pose[1] - ego[1]) <= radius:
                 yield agent_id
@@ -94,7 +98,7 @@ class JointReplayState:
         """Estimate speed in m/s using the model's preferred lookback order and step in s."""
         poses = self.poses[agent_id]
         for back in offsets:
-            if index >= back and poses[index - back, 0] != -1:
+            if index >= back and pose_available(poses[index - back]):
                 dx, dy = poses[index, :2] - poses[index - back, :2]
                 return float(np.hypot(dx, dy)) / (back * dt)
         return 0.0
@@ -144,7 +148,7 @@ class JointReplayState:
                 poses[:, :2],
                 poses[:, 3],
                 frames,
-                availabilities=poses[:, 0] != -1,
+                availabilities=pose_available(poses),
                 step_ms=self.step_ms,
             )
         executed = np.zeros(stop, dtype=bool)

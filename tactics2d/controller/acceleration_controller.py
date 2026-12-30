@@ -87,6 +87,14 @@ class AccelerationController(ControllerBase):
         speed = ego_state.speed
         return (self.target_speed - speed) / self.kp
 
+    @staticmethod
+    def _longitudinal_accel(state: State) -> float:
+        # A measured acceleration can be entirely lateral during a steady turn.
+        # Only the component along the vehicle heading enters longitudinal control.
+        if state.ax is not None and state.ay is not None:
+            return state.ax * np.cos(state.heading) + state.ay * np.sin(state.heading)
+        return state.accel if state.accel is not None else 0.0
+
     def _adaptive_cruise_control(self, ego_state: State, leading_state: State) -> float:
         """Compute acceleration command using adaptive cruise control.
 
@@ -107,10 +115,12 @@ class AccelerationController(ControllerBase):
         relative_target_speed = (distance_target - distance_front) / self.kp
         relative_accel = (relative_target_speed - relative_speed) / self.kp
 
-        return leading_state.accel - relative_accel
+        return self._longitudinal_accel(leading_state) - relative_accel
 
     def step(self, ego_state: State, *, leading_state: State | None = None) -> VehicleControl:
         """Compute the acceleration and steering command for the ego vehicle.
+
+        Assume zero longitudinal acceleration when no measurement is available.
 
         Args:
             ego_state (State): The current state of the vehicle.
@@ -132,7 +142,7 @@ class AccelerationController(ControllerBase):
 
         # Jerk (m/s³) times delta_t (s) limits the change in acceleration per step.
         # The separate interval parameter sets the desired following gap.
-        accel_last = ego_state.accel
+        accel_last = self._longitudinal_accel(ego_state)
         max_change = self.accel_change_rate * self.delta_t
         accel = np.clip(accel, accel_last - max_change, accel_last + max_change)
         return VehicleControl(0.0, np.clip(accel, self.min_accel, self.max_accel))

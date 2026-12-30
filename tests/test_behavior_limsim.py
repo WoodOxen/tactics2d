@@ -11,7 +11,7 @@ from shapely.geometry import LineString, Point
 
 from tactics2d.behavior import LimSimBehaviorModel, LimSimConfig
 from tactics2d.behavior.limsim.action import LimSimAction
-from tactics2d.behavior.limsim.decision_state import AgentDecisionState
+from tactics2d.behavior.limsim.decision_state import AgentDecisionState, states_to_trajectory
 from tactics2d.behavior.limsim.frenet_planner import FrenetTrajectoryPlanner
 from tactics2d.behavior.limsim.lane_follower import LaneFollower, is_action_valid
 from tactics2d.behavior.limsim.reward import LimSimReward
@@ -239,6 +239,16 @@ def test_replay_does_not_extrapolate_beyond_submitted_samples():
         1, {1000: original}, True, 10, [1000], [1100, 1200, 1300], [(1100, 1, 0)]
     )
     assert replay.frames == [1000, 1100]
+
+
+def test_limsim_predictions_follow_the_replay_clock():
+    """Keep predictions on the integer-millisecond replay grid."""
+    states = [AgentDecisionState(1, x, 0, 0, 2) for x in (0.25, 0.5, 0.75)]
+    track = states_to_trajectory(1, states, start_frame=3000, dt=1 / 30)
+    # The replay commits one integer-millisecond interval on each step.
+    assert track.frames == [3033, 3066, 3099]
+    assert track.fps == pytest.approx(1000 / 33)
+    assert track.stable_freq
 
 
 @pytest.mark.integration

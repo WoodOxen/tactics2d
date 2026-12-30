@@ -139,6 +139,28 @@ def test_bits_paired_weights_keep_the_planner_encoder():
 
 
 @pytest.mark.integration
+def test_bits_velocity_uses_time_between_available_predictions():
+    """Skipping one sample should not double the predicted speed."""
+    config = BitsConfig(future_steps=4, dt=0.12)
+
+    def intermittent(batch):
+        return {
+            "positions": torch.tensor([[[1.2, 0], [2.4, 0], [3.6, 0], [4.8, 0]]]),
+            "yaws": torch.zeros((1, 4, 1)),
+            "availabilities": torch.tensor([[False, True, False, True]]),
+        }
+
+    model = BitsBehaviorModel(config, policy=TorchBitsPolicy(intermittent), include_raster=False)
+    vehicle = _straight_vehicle(0, [1000], 3, 5, speed=10)
+    track = model.predict({0: vehicle}, None, frame=1000, agent_ids=[0])[0]
+    assert track.frames == [1240, 1480]
+    for frame in track.frames:
+        assert track.get_state(frame).velocity == pytest.approx((10.0, 0.0))
+    assert track.fps == pytest.approx(1000 / 120)
+    assert not track.stable_freq
+
+
+@pytest.mark.integration
 def test_bits_tracks_reordered_agents_across_batches():
     """Each requested vehicle follows its own motion in world coordinates."""
     config = BitsConfig(future_steps=4)

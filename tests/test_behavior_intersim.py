@@ -90,7 +90,8 @@ def test_intersim_rollout_runs(womd_behavior_scene):
 def test_warmup_collision_classifies_only_the_first_contact(order, expected):
     """InterSim's collision labels depend on participant order and exclude later contacts."""
     yaw = {1: -2.8, 2: 0.0, 3: 0.0}
-    participants = {i: _moving_participant(i, 2.0, 1.0, yaw[i], 0.0, 2) for i in order}
+    # A contact at x = -1 m is a real observation in the local map frame.
+    participants = {i: _moving_participant(i, -1.0, 1.0, yaw[i], 0.0, 2) for i in order}
 
     result = InterSimBehaviorModel().rollout(participants, None, ego_id=2)
 

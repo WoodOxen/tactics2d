@@ -95,15 +95,18 @@ class SingleTrackKinematics(SingleTrackModelBase[SingleTrackStep]):
 
         self._configure_single_track(steer_range, speed_range, accel_range, interval, delta_t)
 
+    def _steering_geometry(self, delta):
+        # The reference point is the vehicle center, lr metres ahead of the
+        # rear axle. Only v*cos(beta) is parallel to the vehicle's heading.
+        tan_delta = math.tan(delta)
+        beta = math.atan(self.lr / self.wheel_base * tan_delta)
+        curvature = tan_delta * math.cos(beta) / self.wheel_base
+        return beta, curvature
+
     def _step(self, state: State, control: VehicleControl, interval: int) -> State:
         delta, accel = control
-        tan_delta = math.tan(delta)
-        beta = math.atan(self.lr / self.wheel_base * tan_delta)  # slip angle
+        beta, k_phi = self._steering_geometry(delta)
         dts = self._integration_steps(interval)
-
-        # Loop-invariant terms: delta and beta are constant across sub-steps.
-        cos_beta = math.cos(beta)
-        k_phi = tan_delta * cos_beta / self.wheel_base
 
         # Grip limit (mu * g) in m/s^2, if a friction coefficient was supplied.
         mu_g = None if self.mu is None else self.mu * self._G
@@ -192,20 +195,33 @@ class SingleTrackKinematics(SingleTrackModelBase[SingleTrackStep]):
         control, interval = self._step_inputs(control, interval)
         return SingleTrackStep(self._step(state, control, interval), control)
 
-    def verify_state(self, state: State, last_state: State, interval: int = None) -> bool:
-        """This function provides a very rough check for the state transition.
+    def _heading_change_bounds(self, last_state, state, dt):
+        # A constant longitudinal acceleration gives a signed distance of
+        # (v0 + v1) * dt / 2. In reverse the same steering turns the other way.
+        v0, v1 = last_state.speed, state.speed
+        lower = upper = (v0 + v1) / 2
 
-        The reachability check in `SingleTrackModelBase` caps the heading change
-        at extreme steering angles when the grip limit (`mu`) is set.
+        # Speed is clipped at the END of each integration substep. If the car
+        # has reached a limit, its final speed no longer tells us when it did so.
+        h = min(dt, self.delta_t / 1000)
+        slowest = min(v0, v1)
+        if self.speed_range is not None and v1 == self.speed_range[0]:
+            slowest = v1 + min(0, self.accel_range[0]) * h
+            lower = (v1 + slowest) / 2
+        if self.speed_range is not None and v1 == self.speed_range[1]:
+            upper = v1 + max(0, self.accel_range[1]) * h / 2
 
-        Args:
-            state (State): The current state of the traffic participant.
-            last_state (State): The last state of the traffic participant.
-            interval (int, optional): The time interval between the last state and the new state. The unit is millisecond.
+        curvatures = [self._steering_geometry(delta)[1] for delta in self.steer_range]
+        rates = [v * k for v in (lower, upper) for k in curvatures]
+        if self.mu is not None and max(v0, v1) > 0:
+            # At positive speed the grip limit is mu*g/v. Braking increases
+            # this limit. A step crossing zero can also contain reverse motion,
+            # for which the forward grip cap does not apply.
+            if slowest <= 0:
+                rates.extend(v * k for v in (slowest, max(v0, v1)) for k in curvatures)
+            else:
+                limit = self.mu * self._G / slowest
+                rates = [max(-limit, min(rate, limit)) for rate in rates]
+            rates.append(0.0)
 
-        Returns:
-            True if the new state is valid, False otherwise.
-        """
-        return self._verify_kinematic_state(
-            state, last_state, interval, grip=(self.mu * self._G if self.mu is not None else None)
-        )
+        return min(rates) * dt, max(rates) * dt

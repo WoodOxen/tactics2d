@@ -388,7 +388,8 @@ def test_map_diagnostics_and_signal_isolation(tmp_path, eight_second_recording):
     manifest = b.export(tmp_path, duration_s=4, fps=10)
     with manifest.open() as stream:
         rows = list(csv.DictReader(stream))
-    assert any("Invalid outline" in text for text in json.loads(rows[0]["warnings"]))
+    diagnostics = json.loads(rows[0]["warnings"])
+    assert diagnostics and diagnostics == Scenario.load(tmp_path / rows[0]["file"]).validate()
     scene = Scenario.load(tmp_path / rows[1]["file"])
     assert scene.external_links[1]["successors"] == {"missing"}
     assert not scene.map_.lanes[1].geometry.is_valid
@@ -496,6 +497,16 @@ def test_direct_selection_keeps_required_participants():
     assert list(selected) == [0, 1]
     assert selected is not participants
     assert all(selected[key] is participants[key] for key in selected)
+
+
+def test_direct_selection_validates_time_and_ids_even_when_selection_is_forced():
+    participants = {1: actor(1)}
+    policy = ParticipantFilter()
+    for rate in (0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="fps"):
+            policy.select(participants, region=None, required={1}, fps=rate)
+    with pytest.raises(ValueError, match="ID"):
+        policy.select(participants, region=None, required={True}, fps=10)
 
 
 def test_filter_ids_are_typed():

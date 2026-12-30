@@ -4,6 +4,7 @@
 """Tests for display module."""
 
 import json
+import logging
 import subprocess
 import sys
 from contextlib import closing
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from shapely.geometry import LineString, Point
 
 import tactics2d.display.renderers as renderers
 import tactics2d.display.renderers.web as web
@@ -32,6 +34,10 @@ from tactics2d.display import (
 from tactics2d.display.backends.matplotlib import MatplotlibBackend
 from tactics2d.display.backends.pygame import PygameBackend
 from tactics2d.display.backends.web import BrowserBackend
+from tactics2d.display.sensor import BEVCamera
+from tactics2d.map.element import Lane, Map
+from tactics2d.participant.element import Pedestrian, Vehicle
+from tactics2d.participant.trajectory import State
 
 pytestmark = pytest.mark.display
 
@@ -113,6 +119,51 @@ for name in modules.difference({allowed!r}):
 
 
 class TestSceneSnapshot:
+    def test_converter_uses_requested_pose_and_preserves_mixed_ids(self):
+        map_ = Map()
+        lane = Lane(7, LineString([(0, 2), (25, 2)]), LineString([(0, -2), (25, -2)]))
+        map_.add_lane(lane)
+        agents = {1: Vehicle(1, length=4, width=2), "1": Pedestrian("1")}
+        for agent in agents.values():
+            agent.add_state(State(100, x=10, y=1, heading=np.pi / 2, speed=2))
+            agent.add_state(State(200, x=15, y=5, speed=3))
+        converter = display.SceneSnapshotConverter()
+        snapshot = converter.convert_from_simulator(agents, [1, "1"], map_, 100)
+        snapshot.ego_participant_id = 1
+        restored = SceneSnapshot.from_dict(snapshot.to_dict())
+        assert restored.frame == restored.timestamp_ms == 100
+        assert set(restored.participants) == set(restored.participant_ids_to_create) == {1, "1"}
+        car = restored.participants[restored.ego_participant_id]
+        assert car.position == (10, 1)
+        assert car.velocity == pytest.approx((0, 2))
+        assert car.rotation == pytest.approx(np.pi / 2)
+        assert car.geometry == list(agents[1].geometry.coords)
+        assert restored.road_elements[7].geometry == list(lane.geometry.coords)
+        assert restored.participants["1"].radius == agents["1"].width / 2
+        later = converter.convert_from_simulator(agents, ["1"], map_, 200)
+        assert later.participant_ids_to_remove == [1]
+        assert later.participants["1"].position == (15, 5)
+
+    def test_camera_preserves_range_and_tracks_visible_bodies(self):
+        camera = BEVCamera(1, Map(), (10, 15, 20, 25))
+        ped = Pedestrian(2)
+        ped.add_state(State(100, x=3, y=2))
+        converter = display.SceneSnapshotConverter()
+
+        def capture(ids):
+            return converter.convert_from_camera(camera, {2: ped}, ids, 100, Point(3, 2), 0)
+
+        first = capture([2])
+        assert first.cameras[0].perception_range == camera.perception_range
+        assert first.participant_ids_to_create == [2]
+        assert not capture([2]).participant_ids_to_create
+        assert capture([]).participant_ids_to_remove == [2]
+        with closing(MatplotlibBackend()) as backend:
+            backend.reset(first)
+            assert backend._renderer.participants[2].radius == pytest.approx(ped.width / 2)
+        web_body = BrowserBackend()._snapshot_to_sensors(first)[0]["participant_data"]
+        assert web_body["participants"][0]["radius"] == pytest.approx(ped.width / 2)
+
     def test_incremental_snapshot_roundtrip(self):
         snapshot = SceneSnapshot(
             participant_ids_to_create=[1, 2],
@@ -164,8 +215,7 @@ class TestSceneSnapshot:
         assert restored.frame == 42 and restored.ego_participant_id == 1
         assert set(restored.road_elements) == {"lane_1"}
         assert restored.road_elements["lane_1"].type_ == "lane"
-        # JSON object keys are strings. The participant ID itself stays numeric.
-        assert restored.participants["1"].id_ == 1
+        assert restored.participants[restored.ego_participant_id].id_ == 1
         assert restored.cameras[0].id_ == "cam0"
         assert restored.traffic_lights["tl_1"].state == "green"
         assert [cloud.id_ for cloud in restored.point_clouds] == ["pc1"]
@@ -273,7 +323,10 @@ class TestFrameCollector:
 @pytest.mark.parametrize("writer", [GifRecorder, FrameExporter])
 def test_empty_recording_warns_without_writing(writer, tmp_path, caplog):
     writer(_MockBackend(), tmp_path / "output").save()
-    assert "No frames" in caplog.text
+    assert any(
+        record.name == "tactics2d.display.recorder" and record.levelno == logging.WARNING
+        for record in caplog.records
+    )
     assert not list(tmp_path.iterdir())
 
 
@@ -354,8 +407,22 @@ class TestMatplotlibBackend:
 
 
 # ---------------------------------------------------------------------------
-# PygameBackend (mode selection and lifecycle only)
+# PygameBackend
 # ---------------------------------------------------------------------------
+
+
+def test_pygame_renders_the_snapshot_without_an_id_zero(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    car = Vehicle("ego", length=4, width=2, color="red")
+    car.add_state(State(100, x=40, y=30))
+    snapshot = display.SceneSnapshotConverter().convert_from_simulator(
+        {"ego": car}, ["ego"], Map(), 100, Point(40, 30)
+    )
+    with closing(PygameBackend(off_screen=True)) as backend:
+        backend.reset(snapshot)
+        image = backend.render(snapshot)
+        red, green, blue = image[100, 100]
+        assert red > max(green, blue)
 
 
 @pytest.mark.parametrize("mode, off_screen", [("human", False), ("rgb_array", True)])

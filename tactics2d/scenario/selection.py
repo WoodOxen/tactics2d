@@ -130,6 +130,10 @@ class ParticipantFilter:
             ValueError: If a rule is invalid, a required participant is missing or
                 excluded, or the count limit cannot accommodate all required IDs.
         """
+        if isinstance(fps, bool) or not isfinite(fps) or fps <= 0:
+            raise ValueError("Expected a finite positive fps")
+        for pid in required:
+            check_id(pid)
         if not all(isfinite(x) and x >= 0 for x in (self.buffer_m, self.min_duration_s)):
             raise ValueError("Negative or non-finite participant buffer or duration")
         if self.selection_mode not in {"any_frame", "all_frames", "at_frame"}:

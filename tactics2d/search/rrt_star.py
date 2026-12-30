@@ -48,9 +48,13 @@ class RRTStar(RRT):
 
         Returns:
             A search result with an XY path and its length in metres on success.
-            The search tree stores (x, y, parent_index, cost) nodes.
+            The search tree stores (x, y, parent_index, cost) nodes, where cost
+            is the path length in metres from the root after rewiring.
             A search that exhausts its budget returns an empty path.
             Its last explored branch is available separately in ``partial_path``.
+
+        Raises:
+            ValueError: If the bounds are invalid or either endpoint lies outside them.
         """
         return plan_trees(
             start,

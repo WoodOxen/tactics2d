@@ -38,6 +38,10 @@ class ScenarioBuilder:
     When rebuilding from `scene.participants`, pass `(scene.frames[0], scene.frames[-1])`
     to preserve grid bounds even with missing observations. Passing `scene.time_range`
     would include the exclusive stop as an extra source timestamp.
+
+    The generic export stores millisecond frames. For nuScenes, use
+    `NuScenesRecording.to_scenario()` to preserve the original microsecond
+    timestamps and annotation tokens in `metadata["source"]`.
     """
 
     def __init__(

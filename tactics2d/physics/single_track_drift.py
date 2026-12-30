@@ -173,6 +173,30 @@ class SingleTrackDrift(SingleTrackModelBase[DriftStep]):
 
         self._configure_single_track(steer_range, speed_range, accel_range, interval, delta_t)
 
+    def _tire_acceleration_limit(self):
+        # Above the low-speed regime the command sets wheel torque. It is the
+        # projection of the two tire forces onto the velocity that changes v.
+        # Bound it using the peak force coefficients and F_zf + F_zr = m*g.
+        return self._G * math.hypot(self.tire.p_dx1, self.tire.p_dy1)
+
+    def _acceleration_bounds(self):
+        a = self._tire_acceleration_limit()
+        return min(self.accel_range[0], -a), max(self.accel_range[1], a)
+
+    def _heading_change_bounds(self, last_state, state, dt):
+        # During a skid the yaw rate can peak between two observations.
+        # The front and rear axle loads are m*g*lr/L and m*g*lf/L. Their
+        # moments bound the angular acceleration even when the wheels slip.
+        moment = (
+            2 * self.mass * self._tire_acceleration_limit() * self.lf * self.lr / self.wheel_base
+        )
+        deviation = 0.5 * (moment / self.I_z) * dt**2
+        if last_state.yaw_rate is None:
+            rates = [last_state.speed * math.tan(d) / self.wheel_base for d in self.steer_range]
+            return min(rates) * dt - deviation, max(rates) * dt + deviation
+        change = last_state.yaw_rate * dt
+        return change - deviation, change + deviation
+
     def _pure_slip_longitudinal_tire_forces(self, kappa: float, gamma: float, F_z: float) -> float:
         S_hx = self.tire.p_hx1
         S_vx = self.tire.p_vx1 * F_z

@@ -88,12 +88,8 @@ class StaticCollision(EventBase):
                     return True
             return False
 
-        collide = False
-        for static_object in self.static_objects:
-            if agent_pose.intersects(static_object.geometry):
-                collide = True
-                break
-        return collide
+        # Empty and unindexed scenes use the same filtered geometries as the tree.
+        return any(agent_pose.intersects(geometry) for geometry in self._static_geometries)
 
     def reset(self, static_objects=None):
         """Replace the static objects and rebuild the index from their geometries."""

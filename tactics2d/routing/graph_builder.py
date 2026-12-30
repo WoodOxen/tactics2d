@@ -11,6 +11,7 @@ from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
 
 from tactics2d.map.element import Map
+from tactics2d.map.element.lane import _lane_id_key, _lane_level, link_lanes
 from tactics2d.map.query import SemanticMapQuery
 
 from .cost_builder import RoutingCostFunction, build_cost_function
@@ -25,7 +26,11 @@ def geometric_successor_links(
     *,
     lane_ids: Optional[Iterable[Union[str, int]]] = None,
 ) -> List[Tuple[Union[str, int], Union[str, int]]]:
-    """Infer links among selected lanes without overriding explicit network topology."""
+    """Infer same-level forward links within a gap in metres and a heading tolerance in degrees.
+
+    Explicit networks and lateral neighbors are excluded. As a batch size
+    safeguard, no links are inferred for more than 2000 eligible lanes.
+    """
 
     valid = []
     if lane_ids is None:
@@ -39,6 +44,10 @@ def geometric_successor_links(
             continue
         points = np.asarray(centerline.coords, dtype=float)
         tangents = points[1:] - points[:-1]
+        # A repeated endpoint has no heading. atan2(0, 0) would point east.
+        tangents = tangents[np.any(tangents != 0, axis=1)]
+        if not len(tangents):
+            continue
         valid.append(
             (
                 lane_id,
@@ -67,20 +76,28 @@ def geometric_successor_links(
     aligned = np.abs(np.arctan2(np.sin(diff), np.cos(diff))) <= np.radians(max_heading_diff_deg)
     close = np.linalg.norm(ends[source] - starts[target], axis=1) <= max_gap
     keep = (source != target) & aligned & close
-    return [
-        (ids[i], ids[j])
-        for i, j in zip(source[keep], target[keep])
-        if ids[j] not in map_.lanes[ids[i]].successors
-    ]
+    links = []
+    for i, j in zip(source[keep], target[keep]):
+        lane, other = map_.lanes[ids[i]], map_.lanes[ids[j]]
+        if ids[j] in lane.successors or _lane_level(lane) != _lane_level(other):
+            continue
+        # A short parallel lane may satisfy both geometric thresholds. Calling
+        # it a successor would let routing bypass the lane-change markings.
+        if ids[j] in lane.left_neighbors or ids[j] in lane.right_neighbors:
+            continue
+        if ids[i] in other.left_neighbors or ids[i] in other.right_neighbors:
+            continue
+        links.append((ids[i], ids[j]))
+    return links
 
 
 def augment_lane_successors(
     map_: Map, max_gap: float = 2.5, max_heading_diff_deg: float = 45.0
 ) -> Map:
-    """Add geometrically inferred successor links to a map in place."""
+    """Add reciprocal successor and predecessor links to a map in place."""
 
     for source_id, target_id in geometric_successor_links(map_, max_gap, max_heading_diff_deg):
-        map_.lanes[source_id].successors.add(target_id)
+        link_lanes(map_.lanes[source_id], map_.lanes[target_id])
     return map_
 
 
@@ -135,7 +152,7 @@ class GraphBuilder:
 
     def build(self, map_: Map) -> RoutingGraph:
         query = SemanticMapQuery(map_)
-        lane_ids = sorted(query.passable_lane_ids(self.participant))
+        lane_ids = sorted(query.passable_lane_ids(self.participant), key=_lane_id_key)
         lane_id_to_index = {lane_id: idx for idx, lane_id in enumerate(lane_ids)}
         index_to_lane_id = {idx: lane_id for lane_id, idx in lane_id_to_index.items()}
         adjacency: Dict[int, List[Tuple[int, float, str]]] = {
@@ -154,10 +171,7 @@ class GraphBuilder:
             for src_id, dst_id in geometric_successor_links(
                 map_, self.max_gap, self.max_heading_diff_deg, lane_ids=lane_ids
             ):
-                # A lateral neighbor must still pass the lane-change check.
-                source = map_.lanes[src_id]
-                if dst_id not in source.left_neighbors and dst_id not in source.right_neighbors:
-                    add_edge(src_id, dst_id, "successor")
+                add_edge(src_id, dst_id, "successor")
 
         for lane_id in lane_ids:
             for successor_id in query.get_passable_successors(lane_id, self.participant):

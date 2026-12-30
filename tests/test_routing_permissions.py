@@ -11,7 +11,7 @@ from shapely.geometry import LineString
 from tactics2d.map.element import Lane, Map, RoadLine
 from tactics2d.map.query import SemanticMapQuery
 from tactics2d.routing import Router
-from tactics2d.routing.graph_builder import GraphBuilder
+from tactics2d.routing.graph_builder import GraphBuilder, augment_lane_successors
 
 pytestmark = pytest.mark.search
 
@@ -90,6 +90,8 @@ def test_gap_closing_cannot_bypass_a_solid_boundary(segmented):
         a.line_ids = {"left": ["missing", "solid"]}
     assert not query.get_lane_change_permission("a", "left")
     assert not GraphBuilder(participant="car", close_gaps=True).build(map_).edge_relations
+    augment_lane_successors(map_)
+    assert not a.successors and not b.successors
 
 
 @pytest.mark.parametrize("algorithm", ["dijkstra", "a_star"])

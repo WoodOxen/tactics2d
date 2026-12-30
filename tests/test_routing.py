@@ -144,18 +144,49 @@ def test_plan_many_rebuilds_after_topology_and_cost_changes():
         pytest.param("apollo_inspired", ["A", "B", "E"], 40.0, id="apollo-inspired"),
     ],
 )
-def test_router_builtin_cost_modes(mode, lane_ids, total_cost):
+@pytest.mark.parametrize("algorithm", ["dijkstra", "a_star"])
+def test_router_builtin_cost_modes(mode, lane_ids, total_cost, algorithm):
     map_ = _build_test_map()
     # A, B and E take 1, 3 and 2 s. Averaging adjacent times costs 4.5 s instead of 5 s.
     for lane in map_.lanes.values():
         lane.speed_limit = 5.0 if lane.id_ == "E" else 10.0
-    router = Router(cost_mode=mode, lane_change_penalty=4.0)
+    router = Router(algorithm=algorithm, cost_mode=mode, lane_change_penalty=4.0)
 
     route = router.plan(map_, start=(0.5, 1.0), goal=(1.0, 49.0))
 
     assert (route.start_lane_id, route.goal_lane_id) == ("A", "E")
     assert route.lane_ids == lane_ids
     assert route.total_cost == pytest.approx(total_cost)
+
+
+@pytest.mark.parametrize("algorithm", ["dijkstra", "a_star"])
+def test_time_routing_uses_seconds_for_a_faster_detour(algorithm):
+    road = Map()
+    for key, coords, speed_mps in (
+        ("start", [(0, 0), (10, 0)], 10),
+        ("slow", [(10, 0), (90, 0)], 5),
+        ("fast", [(10, 0), (50, 96), (90, 0)], 26),
+        ("goal", [(90, 0), (100, 0)], 10),
+    ):
+        road.add_lane(
+            Lane(key, centerline=LineString(coords), speed_limit=speed_mps, speed_limit_unit="m/s")
+        )
+    road.lanes["start"].successors.update(["slow", "fast"])
+    for key in ("slow", "fast"):
+        road.lanes[key].successors.add("goal")
+    route = Router(algorithm=algorithm, cost_mode="time").plan(road, (5, 0), (95, 0))
+    assert route.lane_ids == ["start", "fast", "goal"]
+    # Each leg of the detour is 104 m. The slower 80 m link alone would take 16 s.
+    assert route.total_cost == pytest.approx(208 / 26 + 10 / 10)
+
+
+def test_routing_keeps_integer_and_string_ids_distinct():
+    road = Map()
+    road.add_lane(_build_lane(1, 0, 1, 0, 10))
+    road.add_lane(_build_lane("1", 0, 1, 10, 20))
+    road.lanes[1].successors.add("1")
+    route = Router().plan(road, (0.5, 5), (0.5, 15))
+    assert route.lane_ids == [1, "1"]
 
 
 def test_router_callback_overrides_distance():
@@ -199,9 +230,26 @@ def test_gap_closing_is_local_until_map_update():
 
     augment_lane_successors(map_)
     assert map_.lanes["A"].successors == {"B"}
+    assert map_.lanes["B"].predecessors == {"A"}
     assert plain.plan(map_, start, goal).lane_ids == ["A", "B"]
     augment_lane_successors(map_)
     assert map_.lanes["A"].successors == {"B"}
+
+
+@pytest.mark.parametrize("tag", ["layer", "level"])
+def test_gap_closing_respects_grade_separation(tag):
+    road = _build_broken_chain_map()
+    road.lanes["B"].custom_tags[tag] = "1"
+    assert not Router(close_gaps=True).plan(road, (0.5, 1), (0.5, 35)).lane_ids
+    road.lanes["A"].custom_tags[tag] = 1
+    assert geometric_successor_links(road) == [("A", "B")]
+
+
+def test_gap_direction_ignores_repeated_vertices_and_skips_stationary_lines():
+    road = _build_broken_chain_map()
+    road.lanes["A"].set_centerline(LineString([(0.5, 0), (0.5, 10), (0.5, 10)]))
+    road.add_lane(Lane("stationary", centerline=LineString([(0.5, 11), (0.5, 11)])))
+    assert geometric_successor_links(road) == [("A", "B")]
 
 
 def test_find_lane_at_pose_respects_driving_direction():
@@ -296,6 +344,14 @@ def test_routing_graph_uses_last_cost_for_duplicate_edges(neighbor_cost):
     assert graph.edge_relations[a, c] == "neighbor"
     assert graph.csr_graph[a, c] == neighbor_cost
     assert (c in graph.csr_graph[a].indices) == bool(neighbor_cost)
+
+
+def test_duplicate_edge_route_segments_describe_the_selected_edge():
+    road = _build_test_map()
+    road.lanes["A"].successors.add("C")
+    route = Router(lane_change_penalty=4.0).plan(road, (0.5, 1), (1.5, 4))
+    assert route.segments[-1].relation_type == "neighbor"
+    assert route.total_cost == sum(segment.cost for segment in route.segments) == 9.0
 
 
 def test_missing_endpoint_does_not_discard_other_geometric_links():

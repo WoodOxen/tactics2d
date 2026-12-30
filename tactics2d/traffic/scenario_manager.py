@@ -5,6 +5,7 @@
 
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from typing import Tuple
 
 from .status import ScenarioStatus, TrafficStatus
@@ -24,7 +25,7 @@ class ScenarioManager(ABC):
         scenario_status (ScenarioStatus): The high-level status of the scenario. Defaults to ScenarioStatus.NORMAL.
         traffic_status (TrafficStatus): The low-level status of the traffic. Defaults to TrafficStatus.NORMAL.
         map_ (Map): The map of the scenario. Defaults to None.
-        participants (List[Participant]): The list of traffic participants. Defaults to None.
+        participants: Traffic participants as a sequence or a mapping by ID. Defaults to None.
         render_manager (RenderManager): The render manager of the scenario. Defaults to None.
         agent (Agent): The agent vehicle in the scenario. Defaults to None.
     """
@@ -89,9 +90,10 @@ class ScenarioManager(ABC):
         Returns:
             The list of active participant IDs.
         """
-        return [
-            participant.id_ for participant in self.participants if participant.is_active(frame)
-        ]
+        participants = self.participants
+        if isinstance(participants, Mapping):
+            participants = participants.values()
+        return [actor.id_ for actor in participants if actor.is_active(frame)]
 
     def get_observation(self):
         """This function gets the observation of the current state."""

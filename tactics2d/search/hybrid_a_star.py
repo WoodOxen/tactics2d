@@ -13,6 +13,7 @@ from typing import Any, Callable
 import numpy as np
 from numpy.typing import ArrayLike
 
+from .graph_utils import _validate_sampling_bounds
 from .search_result import SearchCallback, SearchEvent, SearchResult
 
 
@@ -36,7 +37,7 @@ class HybridAStar:
         collide_fn: Callable[[ArrayLike, ArrayLike, Any], bool],
         step_size: float = 1.0,
         max_iter: int = 50000,
-        steering_angles: list[float] = [-0.5, 0, 0.5],  # steering angles in radians
+        steering_angles: list[float] | tuple[float, ...] = (-0.5, 0, 0.5),
         velocity: float = 1.0,
         wheelbase: float = 2.5,
         *,
@@ -50,7 +51,8 @@ class HybridAStar:
             target: Target state [x, y, heading] in meters and radians
             boundary: Search area [xmin, xmax, ymin, ymax]
             obstacles: Collection of obstacles for collision checking
-            collide_fn: Function collide_fn(pos1, pos2, obstacles) -> bool where pos1, pos2 are [x, y] positions
+            collide_fn: Collision test on each motion primitive's chord, with endpoints
+                given as [x, y]. Use short steps to resolve obstacles near a bend.
             step_size: Distance for each motion primitive (meters)
             max_iter: Maximum number of iterations
             steering_angles: List of steering angles to consider (radians)
@@ -60,13 +62,21 @@ class HybridAStar:
 
         Returns:
             SearchResult: Poses (x, y, heading) and distance travelled in metres.
+
+        Raises:
+            ValueError: If either pose lies outside the boundary, or the step
+                size or wheelbase is not positive and finite.
         """
+        x_min, x_max, y_min, y_max = _validate_sampling_bounds(start, target, boundary)
+        if not math.isfinite(step_size) or step_size <= 0:
+            raise ValueError("step_size must be positive and finite.")
+        if not math.isfinite(wheelbase) or wheelbase <= 0:
+            raise ValueError("wheelbase must be positive and finite.")
 
         # State node structure: (x, y, heading, parent_idx, g_cost, h_cost)
         start_node = (start[0], start[1], start[2], -1, 0.0, HybridAStar._heuristic(start, target))
 
         # Grid discretization for state space
-        x_min, x_max, y_min, y_max = boundary
         xy_res = step_size * 0.5  # Position resolution
         heading_res = math.pi / 8  # Heading resolution
 
@@ -116,7 +126,7 @@ class HybridAStar:
             if (
                 abs(x - target[0]) < xy_res
                 and abs(y - target[1]) < xy_res
-                and abs(heading - target[2]) < heading_res
+                and abs(math.remainder(heading - target[2], 2 * math.pi)) < heading_res
             ):
                 # Reconstruct path
                 path = []
@@ -137,10 +147,12 @@ class HybridAStar:
                 curvature = math.tan(steer) / wheelbase  # κ = tan(δ) / L
                 delta_heading = curvature * step_size  # Δθ = κ * Δs
                 new_heading = heading + delta_heading
-                # Use average heading for position update (more accurate than using new_heading)
-                avg_heading = heading + delta_heading / 2
-                new_x = x + math.cos(avg_heading) * step_size
-                new_y = y + math.sin(avg_heading) * step_size
+                # The rear axle travels an arc of length step_size. Its chord
+                # lies along the mean heading and has length 2 R sin(Δθ/2).
+                half_turn = delta_heading / 2
+                chord = step_size * math.sin(half_turn) / half_turn if half_turn else step_size
+                new_x = x + math.cos(heading + half_turn) * chord
+                new_y = y + math.sin(heading + half_turn) * chord
 
                 # Check bounds
                 if not (x_min <= new_x <= x_max and y_min <= new_y <= y_max):
@@ -184,9 +196,9 @@ class HybridAStar:
         dy = state[1] - target[1]
         dist = math.sqrt(dx * dx + dy * dy)
 
-        # Add penalty for heading difference
-        heading_diff = abs(state[2] - target[2])
-        heading_diff = min(heading_diff, 2 * math.pi - heading_diff)
+        # Preserve continuous headings in the path. Only their shortest angular
+        # separation matters for the goal test and the heuristic.
+        heading_diff = abs(math.remainder(state[2] - target[2], 2 * math.pi))
         heading_penalty = heading_diff * 0.1
 
         return dist + heading_penalty

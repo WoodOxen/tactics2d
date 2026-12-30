@@ -10,13 +10,52 @@ import sys
 from dataclasses import replace
 from threading import Barrier
 
+import numpy as np
 import pytest
 
 from tactics2d.behavior import BehaviorModelBase, BehaviorRolloutResult
+from tactics2d.behavior.intersim.relation_geometry import Edge, detect_relation_edges
+from tactics2d.behavior.joint_replay import JointReplayState
 from tactics2d.behavior.lane_access import routing_participant
 from tactics2d.behavior.results import TrajectoryRolloutResult
+from tactics2d.behavior.rollout_metrics import collision_kind, progress_window
 from tactics2d.participant.element import Pedestrian, Vehicle
-from tactics2d.participant.trajectory import Trajectory
+from tactics2d.participant.trajectory import State, Trajectory
+
+
+def test_joint_replay_crosses_negative_coords_without_disappearing():
+    car = Vehicle(0)
+    for frame, x in [(0, -2), (100, -1), (200, 0)]:
+        car.add_state(State(frame, x=x, y=-1, heading=-1))
+    replay = JointReplayState({0: car}, base_frame_ms=0, step_ms=100, steps=4)
+    assert list(replay.nearby(0, 1, 10)) == [0]
+    assert list(replay.nearby(0, 3, 10)) == []
+    assert replay.speed_at(0, 2, [1], 0.1) == pytest.approx(10)
+    assert progress_window(replay.poses, 0, 3, 4, start=0) == (2, 2)
+    result = replay.result_fields([0], 3, None, [0])
+    assert result["trajectories"][0].frames == [0, 100, 200]
+    assert result["trajectories"][0].get_state(100).location == (-1, -1)
+
+
+@pytest.mark.parametrize("heading,kind", [(0, 2), (np.pi / 2, 1), (-np.pi / 2, 1), (np.pi, 0)])
+def test_collision_classification_tracks_relative_headings(heading, kind):
+    poses = {
+        "ego": np.array([[-1, -1, 0, 2 * np.pi], [-1, -1, -1, -1]]),
+        "other": np.array([[-1, -1, 0, heading], [-1, -1, 0, heading]]),
+    }
+    dims = dict.fromkeys(poses, (4, 2))
+    assert collision_kind(poses, dims, "ego", 0) == kind
+    assert collision_kind(poses, dims, "other", 0) == kind
+    assert collision_kind(poses, dims, "ego", 1) is None
+
+
+def test_intersim_relation_uses_world_coordinates_across_a_gap():
+    poses = {
+        "leader": np.array([[-1, -1, -1, -1], [0, 0, 0, 0]]),
+        "follower": np.array([[-1, -1, -1, -1], [-1, 0, 0, 0]]),
+    }
+    edges = detect_relation_edges(poses, dict.fromkeys(poses, (4, 2)), dict.fromkeys(poses, True))
+    assert edges == [Edge("leader", "follower", 0)]
 
 
 @pytest.mark.parametrize(

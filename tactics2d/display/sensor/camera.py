@@ -100,6 +100,10 @@ class BEVCamera(SensorBase):
     @staticmethod
     def _map_element_id(kind: str, source_id: Any, suffix: Optional[int] = None) -> str:
         """Build a renderer-local ID without constraining source map IDs."""
+        # Source maps can contain both 7 and "7". Put the type in the kind
+        # field so that even a string ID containing colons remains unambiguous.
+        if isinstance(source_id, Integral):
+            kind += "-int"
         parts = ("map", kind, str(source_id))
         if suffix is not None:
             parts += (str(suffix),)

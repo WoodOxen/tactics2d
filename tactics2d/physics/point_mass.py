@@ -8,8 +8,6 @@ import logging
 import math
 from typing import Optional, Tuple, Union
 
-import numpy as np
-
 from tactics2d.participant.trajectory import State
 
 from .physics_model_base import PhysicsModelBase
@@ -48,7 +46,7 @@ class PointMass(PhysicsModelBase[State]):
             delta_t (int, optional): The discrete time step for the simulation. The unit is millisecond.
             backend (str, optional): The backend for the simulation. The available choices are `newton` and `euler`.
         """
-        if isinstance(speed_range, float):
+        if isinstance(speed_range, (int, float)):
             self.speed_range = None if speed_range < 0 else [0, speed_range]
         elif hasattr(speed_range, "__len__") and len(speed_range) == 2:
             self.speed_range = [max(0, speed_range[0]), max(0, speed_range[1])]
@@ -57,7 +55,7 @@ class PointMass(PhysicsModelBase[State]):
         else:
             self.speed_range = None
 
-        if isinstance(accel_range, float):
+        if isinstance(accel_range, (int, float)):
             self.accel_range = None if accel_range < 0 else [0, accel_range]
         elif hasattr(accel_range, "__len__") and len(accel_range) == 2:
             self.accel_range = [max(0, accel_range[0]), max(0, accel_range[1])]
@@ -81,142 +79,92 @@ class PointMass(PhysicsModelBase[State]):
         else:
             self.backend = backend
 
+    def _acceleration_duration(self, vx, vy, ax, ay, dt):
+        """Time in seconds until the velocity first leaves the allowed speed range."""
+        a = ax * ax + ay * ay
+        if self.speed_range is None or a == 0:
+            return dt
+
+        # In velocity space, v(t) = v0 + a*t traces a straight line. The two
+        # speed limits are concentric circles. At a crossing of radius r,
+        # |a|² t² + 2 (v0 · a) t + |v0|² - r² = 0.
+        lower, upper = self.speed_range
+        b = vx * ax + vy * ay
+        speed_sq = vx * vx + vy * vy
+
+        # A braking trajectory can enter and leave the inner circle within one
+        # step. Take the earlier root, even if the final speed looks admissible.
+        if lower > 0 and b < 0:
+            c = speed_sq - lower**2
+            discriminant = b * b - a * c
+            if discriminant > 0:
+                t = c / (-b + math.sqrt(discriminant))
+                return min(dt, max(0.0, t))
+
+        # Exit from the outer circle occurs at the later root.
+        if math.hypot(vx + ax * dt, vy + ay * dt) > upper:
+            c = speed_sq - upper**2
+            root = math.sqrt(max(0.0, b * b - a * c))
+            t = -c / (b + root) if b > 0 else (root - b) / a
+            return min(dt, max(0.0, t))
+        return dt
+
     def _step_newton(self, state: State, accel: Tuple[float, float], interval: int) -> State:
         ax, ay = accel
         vx, vy = state.velocity
-        dt = float(interval) / 1000
-
-        next_vx = vx + ax * dt
-        next_vy = vy + ay * dt
-        next_speed = math.hypot(next_vx, next_vy)
-
-        # When the speed has not exceeded the constraint, the next state can be calculated directly.
-        if self.speed_range is None or self.speed_range[0] <= next_speed <= self.speed_range[1]:
-            next_state = State(
-                frame=state.frame + interval,
-                x=state.x + vx * dt + 0.5 * ax * dt**2,
-                y=state.y + vy * dt + 0.5 * ay * dt**2,
-                heading=math.atan2(next_vy, next_vx),
-                vx=next_vx,
-                vy=next_vy,
-            )
-        # When the speed has exceeded the constraint, the next state needs to be calculated in two steps.
-        # 1. from current velocity to the constraint velocity
-        # 2. the velocity is constant, but the heading is changing
-        elif next_speed < self.speed_range[0]:
-            a_ = ax**2 + ay**2
-            b_ = 2 * (ax * vx + ay * vy)
-            c_ = vx**2 + vy**2 - self.speed_range[0] ** 2
-
-            # Handle cases where a_ is very small (acceleration near zero)
-            if abs(a_) < 1e-12:
-                # When acceleration is zero, use linear motion
-                if abs(b_) < 1e-12:
-                    # Both a_ and b_ are zero, velocity already at minimum speed
-                    t1 = 0.0
-                else:
-                    # Solve linear equation: b_ * t + c_ = 0
-                    t1 = -c_ / b_ if abs(b_) > 1e-12 else 0.0
-            else:
-                # Solve quadratic equation: a_ * t^2 + b_ * t + c_ = 0
-                discriminant = b_**2 - 4 * a_ * c_
-                # Ensure discriminant is non-negative (handle numerical errors)
-                discriminant = max(0.0, discriminant)
-                t1 = (-b_ - math.sqrt(discriminant)) / (2 * a_)
-
-            # Ensure t1 is within [0, dt]
-            t1 = max(0.0, min(t1, dt))
-            t2 = dt - t1
-            vx_min = vx + ax * t1
-            vy_min = vy + ay * t1
-
-            next_state = State(
-                frame=state.frame + interval,
-                x=state.x + vx * t1 + 0.5 * ax * t1**2 + vx_min * t2,
-                y=state.y + vy * t1 + 0.5 * ay * t1**2 + vy_min * t2,
-                heading=math.atan2(vy_min, vx_min),
-                vx=vx_min,
-                vy=vy_min,
-            )
-        else:
-            a_ = ax**2 + ay**2
-            b_ = 2 * (ax * vx + ay * vy)
-            c_ = vx**2 + vy**2 - self.speed_range[1] ** 2
-
-            # Handle cases where a_ is very small (acceleration near zero)
-            if abs(a_) < 1e-12:
-                # When acceleration is zero, use linear motion
-                if abs(b_) < 1e-12:
-                    # Both a_ and b_ are zero, velocity already at maximum speed
-                    t1 = 0.0
-                else:
-                    # Solve linear equation: b_ * t + c_ = 0
-                    t1 = -c_ / b_ if abs(b_) > 1e-12 else 0.0
-            else:
-                # Solve quadratic equation: a_ * t^2 + b_ * t + c_ = 0
-                discriminant = b_**2 - 4 * a_ * c_
-                # Ensure discriminant is non-negative (handle numerical errors)
-                discriminant = max(0.0, discriminant)
-                t1 = (-b_ + math.sqrt(discriminant)) / (2 * a_)
-
-            # Ensure t1 is within [0, dt]
-            t1 = max(0.0, min(t1, dt))
-            t2 = dt - t1
-            vx_max = vx + ax * t1
-            vy_max = vy + ay * t1
-
-            next_state = State(
-                frame=state.frame + interval,
-                x=state.x + vx * t1 + 0.5 * ax * t1**2 + vx_max * t2,
-                y=state.y + vy * t1 + 0.5 * ay * t1**2 + vy_max * t2,
-                heading=math.atan2(vy_max, vx_max),
-                vx=vx_max,
-                vy=vy_max,
-            )
-        return next_state
-
-    def _step_euler(self, state: State, accel: Tuple[float, float], interval: int = None) -> State:
-        ax, ay = accel
-        vx, vy = state.velocity
-        x, y = state.location
-        heading = state.heading
-        dts = [float(self.delta_t) / 1000] * (interval // self.delta_t)
-        remainder = interval % self.delta_t
-        if remainder > 0:
-            dts.append(float(remainder) / 1000)
-
-        speed_range = self.speed_range
-        for dt in dts:
-            next_vx = vx + ax * dt
-            next_vy = vy + ay * dt
-            speed = math.hypot(next_vx, next_vy)
-            if speed_range is not None:
-                speed_clipped = max(speed_range[0], min(speed, speed_range[1]))
-            else:
-                speed_clipped = speed
-            # Use tolerance for floating point comparison
-            if abs(speed - speed_clipped) > 1e-12:
-                next_vx = speed_clipped * math.cos(heading)
-                next_vy = speed_clipped * math.sin(heading)
-
-            # Exact displacement for the constant-acceleration ODE over dt: the trapezoidal
-            # (midpoint) update equals a 4th-order Runge-Kutta step for this linear system
-            # and integrates the ballistic term exactly (x += vx*dt + 0.5*ax*dt**2).
-            x += 0.5 * (vx + next_vx) * dt
-            y += 0.5 * (vy + next_vy) * dt
-            vx, vy = next_vx, next_vy
-            heading = math.atan2(vy, vx)
-
-        next_state = State(
-            frame=state.frame + interval, x=x, y=y, heading=heading, vx=vx, vy=vy, ax=ax, ay=ay
+        dt = interval / 1000
+        t = self._acceleration_duration(vx, vy, ax, ay, dt)
+        next_vx, next_vy = vx + ax * t, vy + ay * t
+        # Accelerate for t seconds, then coast at the velocity reached at the limit.
+        return State(
+            frame=state.frame + interval,
+            x=state.x + vx * t + 0.5 * ax * t**2 + next_vx * (dt - t),
+            y=state.y + vy * t + 0.5 * ay * t**2 + next_vy * (dt - t),
+            heading=math.atan2(next_vy, next_vx),
+            vx=next_vx,
+            vy=next_vy,
+            ax=ax if t == dt else 0.0,
+            ay=ay if t == dt else 0.0,
         )
 
-        return next_state
+    def _step_euler(self, state: State, accel: Tuple[float, float], interval: int) -> State:
+        ax, ay = accel
+        vx, vy = state.velocity
+        # Sum the short displacements locally before adding the map origin.
+        x, y = 0.0, 0.0
+        for start_ms in range(0, interval, self.delta_t):
+            dt = min(self.delta_t, interval - start_ms) / 1000
+            t = self._acceleration_duration(vx, vy, ax, ay, dt)
+            next_vx, next_vy = vx + ax * t, vy + ay * t
+            # The trapezoid integrates a linearly changing velocity exactly.
+            x += 0.5 * (vx + next_vx) * t
+            y += 0.5 * (vy + next_vy) * t
+            vx, vy = next_vx, next_vy
+            if t < dt:
+                remaining = (interval - start_ms) / 1000 - t
+                x += vx * remaining
+                y += vy * remaining
+                ax = ay = 0.0
+                break
+
+        return State(
+            frame=state.frame + interval,
+            x=state.x + x,
+            y=state.y + y,
+            heading=math.atan2(vy, vx),
+            vx=vx,
+            vy=vy,
+            ax=ax,
+            ay=ay,
+        )
 
     def step(
         self, state: State, accel: Tuple[float, float], interval: Optional[int] = None
     ) -> State:
         """This function updates the state of the traffic participant based on the point mass model.
+
+        The acceleration limits apply to the vector length in the map plane.
+        A zero command means coasting and has no direction to rescale.
 
         Args:
             state (State): The current state of the traffic participant.
@@ -228,10 +176,12 @@ class PointMass(PhysicsModelBase[State]):
         """
         interval = interval if interval is not None else self.interval
 
-        accel_value = np.linalg.norm(accel)
-        accel_value = (
-            np.clip(accel_value, *self.accel_range) if self.accel_range is not None else accel_value
-        )
+        if self.accel_range is not None:
+            ax, ay = accel
+            magnitude = math.hypot(ax, ay)
+            if magnitude > 0:
+                limited = max(self.accel_range[0], min(magnitude, self.accel_range[1]))
+                accel = (ax * limited / magnitude, ay * limited / magnitude)
 
         if self.backend == "newton":
             next_state = self._step_newton(state, accel, interval)
@@ -254,17 +204,31 @@ class PointMass(PhysicsModelBase[State]):
             True if the new state is valid, False otherwise.
         """
         interval = state.frame - last_state.frame if interval is None else interval
-        # At zero elapsed time, displacement tells us nothing about acceleration.
-        if interval == 0 or self.accel_range is None:
+        if interval < 0:
+            return False
+        dt = interval / 1000
+        if self.speed_range is not None:
+            low, high = self.speed_range
+            if state.speed is not None and not low - 1e-9 <= state.speed <= high + 1e-9:
+                return False
+            if math.dist(state.location, last_state.location) > high * dt + 1e-8:
+                return False
+        if self.accel_range is None:
             return True
         velocity = last_state.velocity
         if velocity is None:
             return False
 
         vx, vy = velocity
-        # Solve displacement = v0 * dt + 0.5 * a * dt**2 for each axis, with dt in seconds.
-        dt = interval / 1000
-        scale = 2 / dt**2
-        ax = (state.x - last_state.x - vx * dt) * scale
-        ay = (state.y - last_state.y - vy * dt) * scale
-        return bool(self.accel_range[0] <= np.linalg.norm([ax, ay]) <= self.accel_range[1])
+        # Compare with free motion in metres. Dividing a UTM position error by
+        # dt² would amplify roundoff at millisecond intervals. Speed saturation
+        # can shorten the time during which the commanded acceleration acts.
+        dx = state.x - last_state.x - vx * dt
+        dy = state.y - last_state.y - vy * dt
+        a_min, a_max = self.accel_range
+        displacement = math.hypot(dx, dy)
+        if not displacement <= 0.5 * a_max * dt**2 + 1e-8:
+            return False
+        if self.speed_range is None and 1e-8 < displacement < 0.5 * a_min * dt**2 - 1e-8:
+            return False
+        return state.velocity is None or math.dist(state.velocity, velocity) <= a_max * dt + 1e-9

@@ -127,6 +127,28 @@ def test_reference_path_lookahead(lane_id, successors, lookahead, expected):
     assert path.path.distance(Point(0.0, 50.0)) == pytest.approx(0.0)
 
 
+@pytest.mark.parametrize("origin", [(0, 0), (500_000, 4_000_000)])
+def test_reference_path_preserves_turn_after_translation(origin):
+    road = Map()
+    x, y = origin
+    road.add_lane(_lane_x("east", y, x, x + 10))
+    road.add_lane(_lane("north", x + 12, y, y + 10))
+    road.lanes["east"].successors.add("north")
+    path = SemanticMapQuery(road).get_reference_path("east").path
+    assert path.length == pytest.approx(22.0)
+    assert path.interpolate(12).coords[0] == pytest.approx((x + 12, y), rel=0, abs=1e-8)
+
+
+def test_reference_path_keeps_numeric_and_string_ids_distinct():
+    road = Map()
+    road.add_lane(_lane("entry", 0, 0, 10))
+    for key in ("2", 10, 2):
+        road.add_lane(_lane(key, 0, 10, 20))
+        road.lanes["entry"].successors.add(key)
+    path = SemanticMapQuery(road).get_reference_path("entry")
+    assert path.lane_ids == ("entry", 2)
+
+
 def test_reference_path_skips_forbidden_successors():
     map_ = _corridor_map()
     map_.lanes["B"].subtype = "bicycle_lane"

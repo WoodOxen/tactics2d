@@ -55,6 +55,9 @@ class RRTConnect(RRT):
             A search result with an XY path and its length in metres on success.
             The start and goal trees store (x, y, parent_index) nodes.
             A search that exhausts its budget returns an empty path.
+
+        Raises:
+            ValueError: If the bounds are invalid or either endpoint lies outside them.
         """
         return plan_trees(
             start,

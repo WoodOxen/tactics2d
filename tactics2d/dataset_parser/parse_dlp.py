@@ -15,6 +15,7 @@ from tactics2d.participant.element import Cyclist, Obstacle, Other, Pedestrian, 
 from tactics2d.participant.trajectory import State, Trajectory
 from tactics2d.participant.trajectory.state import state_from_observation
 
+from .identifiers import _get_file_id
 from .participant_spec import ParticipantSpec
 from .trajectory_parse_result import TrajectoryParseResult
 
@@ -146,12 +147,13 @@ class DLPParser:
 
         Raises:
             KeyError: A selected participant or obstacle has an unknown type.
-            ValueError: An obstacle token duplicates another participant's token.
+            ValueError: The recording number is ambiguous or missing, or an obstacle
+                token duplicates another participant's token.
         """
         if time_range is None:
             time_range = (-np.inf, np.inf)
 
-        file_id = [int(part) for part in str(file).split("_") if part.isdigit()][0]
+        file_id = _get_file_id(file)
 
         def path(name):
             return Path(folder) / f"DJI_{file_id:04d}_{name}.json"

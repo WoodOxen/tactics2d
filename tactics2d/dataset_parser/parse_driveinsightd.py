@@ -6,6 +6,7 @@
 
 import logging
 import xml.etree.ElementTree as ET
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Optional, Tuple, Union
 
@@ -108,6 +109,7 @@ class DriveInsightDParser:
         The parser reads length, width and height in meters from each vehicle's
         or pedestrian's `Dimensions` element. It uses the category defaults for
         missing lengths and widths and treats unknown vehicle categories as cars.
+        `WorldPosition` records poses only, so velocity and acceleration remain unset.
 
         Args:
             file: Scenario identifier used to locate `{file}_scenario.xosc`.
@@ -119,6 +121,7 @@ class DriveInsightDParser:
 
         Raises:
             FileNotFoundError: The scenario file is missing.
+            ValueError: A vertex time is not a finite number of seconds.
         """
         t_min, t_max = time_range if time_range is not None else (-np.inf, np.inf)
 
@@ -150,7 +153,12 @@ class DriveInsightDParser:
                 continue
 
             for vertex in _find_all(mg, "Vertex"):
-                t_ms = int(float(vertex.get("time", 0.0)) * 1000)
+                # Binary floats can collapse 1.001 s onto the preceding 1000 ms pose.
+                seconds = vertex.get("time", "0")
+                try:
+                    t_ms = int(Decimal(seconds) * 1000)
+                except (InvalidOperation, ValueError, OverflowError) as error:
+                    raise ValueError(f"Invalid vertex time {seconds!r} for {name!r}") from error
 
                 if t_ms < t_min or t_ms > t_max:
                     continue
@@ -166,10 +174,6 @@ class DriveInsightDParser:
                     x=float(pos.get("x", 0.0)),
                     y=float(pos.get("y", 0.0)),
                     heading=float(pos.get("h", 0.0)),
-                    vx=0.0,
-                    vy=0.0,
-                    ax=0.0,
-                    ay=0.0,
                 )
                 participants[name].trajectory.add_state(state)
 

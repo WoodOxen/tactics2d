@@ -9,6 +9,18 @@ from tactics2d.display.sensor.camera import BEVCamera
 from tactics2d.map.element import Area, Junction, Lane, Map, RoadLine
 
 
+def test_numeric_and_text_map_ids_remain_distinct():
+    map_ = Map()
+    for i, key in enumerate([1, "1", "int:1"]):
+        map_.add_roadline(RoadLine(key, LineString([(0, i), (2, i)]), type_="line_thin"))
+    camera = BEVCamera(0, map_)
+    data, roads, _ = camera.update(0, {}, [])
+    assert len(roads) == len(data["map_data"]["road_elements"]) == 3
+    update, same_roads, _ = camera.update(1, {}, [], prev_road_id_set=roads)
+    assert same_roads == roads
+    assert update["map_data"]["road_elements"] == []
+
+
 def test_bev_camera_accepts_string_map_element_ids():
     """Keep documented string IDs stable across incremental camera updates."""
     map_ = Map(name="string_ids")

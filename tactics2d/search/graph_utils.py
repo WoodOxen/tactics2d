@@ -7,6 +7,22 @@ import numpy as np
 from scipy.sparse import csr_matrix
 
 
+def _validate_sampling_bounds(start, target, boundary):
+    """Check both endpoints against the closed sampling rectangle in metres."""
+    xmin, xmax, ymin, ymax = np.asarray(boundary)
+    if not (xmin < xmax and ymin < ymax):
+        raise ValueError(
+            f"Invalid boundary: {boundary}. Must satisfy x_min < x_max and y_min < y_max"
+        )
+    for name, point in (("start", start), ("target", target)):
+        for value, axis, low, high in zip(np.asarray(point), "xy", (xmin, ymin), (xmax, ymax)):
+            if not low - 1e-9 <= value <= high + 1e-9:
+                raise ValueError(
+                    f"{name} {axis}-coordinate {value} is outside boundary {axis}-range [{low}, {high}]"
+                )
+    return xmin, xmax, ymin, ymax
+
+
 def grid_to_csr(
     weight_grid: np.ndarray,
     obstacle_value: float = None,
@@ -89,6 +105,8 @@ def grid_to_csr(
 class SearchGrid:
     """Map XY points in metres to a row-major graph with a clipped upper boundary."""
 
+    _CELL_TOLERANCE = 1e-9
+
     def __init__(self, boundary, resolution, graph):
         xmin, xmax, ymin, ymax = boundary
         if resolution <= 0:
@@ -97,8 +115,9 @@ class SearchGrid:
             raise ValueError(
                 f"Invalid boundary: {boundary}. Must satisfy x_min < x_max and y_min < y_max"
             )
-        self.width = int((xmax - xmin) / resolution)
-        self.height = int((ymax - ymin) / resolution)
+        # A whole cell count can round just below its integer, e.g. 0.3 / 0.1.
+        self.width = int((xmax - xmin) / resolution + self._CELL_TOLERANCE)
+        self.height = int((ymax - ymin) / resolution + self._CELL_TOLERANCE)
         size = self.width * self.height
         if not size or graph.shape != (size, size):
             raise ValueError(
@@ -110,7 +129,7 @@ class SearchGrid:
     def position(self, point, name):
         """Return fractional grid coordinates for the A* heuristic."""
         xmin, xmax, ymin, ymax = self.boundary
-        eps = self.resolution * 1e-9
+        eps = self.resolution * self._CELL_TOLERANCE
         if not (xmin - eps <= point[0] < xmax + eps and ymin - eps <= point[1] < ymax + eps):
             raise ValueError(f"{name} coordinate {point} is outside boundary {self.boundary}")
         return [(point[0] - xmin) / self.resolution, (point[1] - ymin) / self.resolution]

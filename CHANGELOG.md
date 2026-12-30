@@ -35,6 +35,17 @@
 
 ### Fixed
 
+- Cruise control preserves braking across steps and projects measured acceleration onto the heading. IDM increases the desired gap when closing on a slower vehicle. Both point-mass integrators apply vector limits, and single-track speed checks work with partial limits.
+- Dubins and Reeds-Shepp samples reach the final pose with matching headings and bounded spacing. Corrected the bearing of Dubins left-right-left turns and preserved short OpenDRIVE arcs.
+- Map joins and circle centers retain local precision at large coordinates. Lane topology respects levels and crossing rules. A* estimates use the same units as route costs, and route segments report the selected edge cost.
+- Search preserves fractional grid extents, wrapped headings, one-sided PRM neighbors and RRT* descendant costs. Hybrid A* follows circular turns. D* reports an exhausted budget when a cheaper route is still possible. Sampling trees reject out-of-bounds endpoints.
+- Snapshot conversion uses the requested frame and applies each vehicle transform once. JSON round trips preserve distinct integer and text IDs.
+- Parsers preserve recording and vehicle IDs, millisecond timestamps and measured units. WOMD interpolates by elapsed time. LevelX checks the declared recording rate.
+- Vehicle outlines follow the requested frame and in-place pose corrections. Snapshots preserve local outlines, sensor ranges and mixed IDs. LiDAR detects circular pedestrian footprints and skips vehicles without measured geometry.
+- Racing counts tiles crossed between observations. Rollouts distinguish absent poses from valid negative coordinates, use elapsed time for velocity and align prediction frames with replay.
+- Pure pursuit looks ahead from the vehicle's projection on the full path, continues across the finish line and returns zero steering at a coincident endpoint.
+- Single-track checks account for steering geometry, reverse motion, grip and tire slip. The dynamic model stabilizes low-speed turns and corrects yaw damping in reverse. The physics diagnostic example plots applied controls and rejected transitions.
+- Lanelet2 repair refreshes the map index without filtering duplicate-ID warnings by their text.
 - `first_self_intersection_fraction()` now checks the final segment and reports the crossing position along the path, including when a segment crosses multiple earlier segments.
 - Scenario export and reload preserve sparse timing, fractional sampling periods, typed IDs, participant dimensions, map bounds and signal intervals. Resampling keeps derived speeds distinct from measurements.
 - Local map extraction preserves valid turn restrictions, access rules, stop positions and signal references, and drops links or SUMO turns whose required lanes or boundaries were clipped away.

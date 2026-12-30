@@ -39,12 +39,6 @@ class AlgorithmAdapter:
 
     @staticmethod
     def _collect_edge_relations(graph: RoutingGraph, path: List[int]) -> Dict[Tuple[int, int], str]:
-        edge_relations: Dict[Tuple[int, int], str] = {}
-        for prev_idx, curr_idx in zip(path[:-1], path[1:]):
-            relation = "successor"
-            for neighbor_idx, _weight, edge_relation in graph.adjacency.get(prev_idx, []):
-                if neighbor_idx == curr_idx:
-                    relation = edge_relation
-                    break
-            edge_relations[(prev_idx, curr_idx)] = relation
-        return edge_relations
+        # The relation table and the search matrix both keep the last edge
+        # for each pair, even when the pair has several possible relations.
+        return {edge: graph.edge_relations[edge] for edge in zip(path, path[1:])}

@@ -30,6 +30,16 @@ from tactics2d.scenario import ParticipantFilter, Scenario, ScenarioBuilder
 pytestmark = pytest.mark.dataset_parser
 
 
+@pytest.mark.parametrize("file", ["tracks.csv", "v2_07_tracks.csv", True])
+def test_recording_id_must_be_unambiguous(tmp_path, file):
+    with pytest.raises(ValueError, match="recording"):
+        LevelXParser("highD").get_location(file, tmp_path)
+    with pytest.raises(ValueError, match="recording"):
+        InteractionParser().get_time_range(file, tmp_path)
+    with pytest.raises(ValueError, match="recording"):
+        DLPParser().parse_trajectory(file, tmp_path)
+
+
 @pytest.mark.smoke
 def test_dlp_tokens_grid_and_static_obstacles(tmp_path):
     frames, instances = {}, {}
@@ -260,6 +270,9 @@ def test_levelx_windows_keep_only_observed_participants(tmp_path):
     assert time_range == (80, 80)
     assert parser.parse_trajectory(0, tmp_path, (41, 79)) == ({}, (inf, -inf))
     assert parser.parse_trajectory(0, tmp_path, ids=[]) == ({}, (inf, -inf))
+    for invalid in (True, 2.5):
+        with pytest.raises(ValueError, match="ID"):
+            parser.parse_trajectory(0, tmp_path, ids=[invalid])
     with pytest.raises(KeyError, match="unlisted"):
         parser.parse_trajectory(0, tmp_path)
 
@@ -306,6 +319,7 @@ def test_levelx_utm_origin_without_track_files(tmp_path):
     parser = LevelXParser("inD")
     meta = parser.parse_recording("01_tracks.csv", tmp_path)
     assert meta["location"] == parser.get_location(1, tmp_path) == 2
+    assert parser.get_location("batch_4/01_tracks.csv", tmp_path) == 2
     assert meta["fps"] == 25
     config = meta["map_config"]
     assert config["osm_file"] == "inD_2.osm"
@@ -320,6 +334,48 @@ def test_levelx_utm_origin_without_track_files(tmp_path):
     (tmp_path / "01_recordingMeta.csv").write_text("locationId,frameRate,xUtmOrigin\n2,25,295620\n")
     with pytest.raises(ValueError, match="UTM origin"):
         parser.parse_recording(1, tmp_path)
+
+
+def test_levelx_rejects_conflicting_frame_rate_without_a_prior_metadata_call(tmp_path):
+    (tmp_path / "01_recordingMeta.csv").write_text("locationId,frameRate\n2,30\n")
+    (tmp_path / "01_tracksMeta.csv").write_text(
+        "trackId,initialFrame,finalFrame,class,length,width\n1,3,3,car,4.5,2\n"
+    )
+    (tmp_path / "01_tracks.csv").write_text(
+        "trackId,frame,xCenter,yCenter,heading,xVelocity,yVelocity,xAcceleration,yAcceleration\n"
+        "1,3,0,0,90,3,4,0,0\n"
+    )
+    parser = LevelXParser("inD")
+    for read in (parser.get_time_range, parser.parse_trajectory, parser.parse_recording):
+        with pytest.raises(ValueError, match="30"):
+            read(1, tmp_path)
+
+
+def test_highd_box_center_is_independent_of_travel_direction(tmp_path):
+    (tmp_path / "02_recordingMeta.csv").write_text(
+        "locationId,frameRate,upperLaneMarkings,lowerLaneMarkings\n2,25,5;12,18;25\n"
+    )
+    (tmp_path / "02_tracksMeta.csv").write_text(
+        "id,initialFrame,finalFrame,class,width,height\n"
+        "1,1,1,Car,4.5,2\n2,1,1,Car,4.5,2\n3,1,1,Car,4.5,2\n"
+    )
+    (tmp_path / "02_tracks.csv").write_text(
+        "id,frame,x,y,width,height,xVelocity,yVelocity,xAcceleration,yAcceleration\n"
+        "1,1,1,2.6,4.5,2,3,4,0,0\n"
+        "2,1,1,2.6,4.5,2,-3,-4,0,0\n"
+        "3,1,1,4,4.5,2,0,0,0,0\n"
+    )
+    participants = LevelXParser("highD").parse_trajectory(2, tmp_path).participants
+    forward, reverse, stopped = (participants[i].get_state(40) for i in (1, 2, 3))
+
+    # Along (3/5, 4/5), the box's half-edge vectors are (1.35, 1.8) and (-0.8, 0.6).
+    # All centers lie on the upper marking at y=5, which maps to y=0 at location 2.
+    # Rounding the tilt to five decimal places can shift the center by up to 0.00002 m.
+    assert forward.location == pytest.approx((1.55, 0), abs=2e-5)
+    assert reverse.location == pytest.approx((1.55, 0), abs=2e-5)
+    assert -pi / 2 < forward.heading < 0
+    assert reverse.heading == pytest.approx(forward.heading + pi)
+    assert stopped.location == pytest.approx((3.25, 0))
 
 
 def test_highd_position_and_velocity_use_the_same_scale(tmp_path):
@@ -363,13 +419,13 @@ def test_highd_position_and_velocity_use_the_same_scale(tmp_path):
 def test_citysim_filters_before_measuring_first_box(tmp_path):
     path = tmp_path / "vehicles.csv"
     path.write_text(
-        "carId,frameNum,carCenterXft,carCenterYft,course,speed,"
+        "carId,frameNum,carCenterXft,carCenterYft,heading,course,speed,"
         "boundingBox1Xft,boundingBox1Yft,boundingBox2Xft,boundingBox2Yft,"
         "boundingBox3Xft,boundingBox3Yft,boundingBox4Xft,boundingBox4Yft\n"
-        "7,0,0,0,0,0,0,0,20,0,20,8,0,8\n"
-        "7,1,10,5,90,20,0,0,12,0,12,6,0,6\n"
-        "8,1,10,5,90,20,0,0,12,0,12,6,0,6\n"
-        "7,2,11,5,90,20,0,0,20,0,20,8,0,8\n"
+        "7,0,0,0,270,0,0,0,0,20,0,20,8,0,8\n"
+        "7,1,10,5,180,90,20,0,0,12,0,12,6,0,6\n"
+        "8,1,10,5,180,90,20,0,0,12,0,12,6,0,6\n"
+        "7,2,10,6,180,90,20,0,0,20,0,20,8,0,8\n"
     )
     parser = CitySimParser()
     result = parser.parse_trajectory(path.name, tmp_path, time_range=(33, 66), ids=["7"])
@@ -382,7 +438,12 @@ def test_citysim_filters_before_measuring_first_box(tmp_path):
     state = actor.trajectory.initial_state
     assert state.location == pytest.approx((3.048, 1.524))
     assert state.heading == pytest.approx(pi / 2)
-    assert state.speed == pytest.approx(8.9408)  # 20 mph in m/s
+    # 20 miles per hour, expressed using the international mile in meters.
+    assert state.speed == pytest.approx(20 * 1609.344 / 3600)
+    assert state.velocity == pytest.approx((0, 8.9408))
+    for invalid in (True, 7.9):
+        with pytest.raises(ValueError, match="ID"):
+            parser.parse_trajectory(path.name, tmp_path, ids=[invalid])
     assert parser.get_time_range(path.name, tmp_path) == (0, 66)
     assert parser.parse_trajectory(path.name, tmp_path, (34, 65)) == ({}, (inf, -inf))
 
@@ -450,6 +511,28 @@ def test_driveinsightd_time_range_counts_only_world_positions(tmp_path):
     assert parser.parse_trajectory(1, tmp_path, (0, 100)) == ({}, (inf, -inf))
 
 
+def test_driveinsightd_adjacent_milliseconds_keep_distinct_poses(tmp_path):
+    (tmp_path / "1_scenario.xosc").write_text(
+        '<OpenSCENARIO><ScenarioObject name="ego"><Vehicle/></ScenarioObject>'
+        '<ManeuverGroup><EntityRef entityRef="ego"/>'
+        '<Vertex time="1.000"><WorldPosition x="1" y="2"/></Vertex>'
+        '<Vertex time="1.001"><WorldPosition x="1.01" y="2"/></Vertex>'
+        "</ManeuverGroup></OpenSCENARIO>"
+    )
+    parser = DriveInsightDParser()
+    result = parser.parse_trajectory("1", tmp_path)
+    assert result.time_range == (1000, 1001)
+    assert result.participants["ego"].get_state(1000).location == (1, 2)
+    window = parser.parse_trajectory("1", tmp_path, time_range=(1001, 1001))
+    state = window.participants["ego"].get_state(1001)
+    assert state.location == (1.01, 2)
+    assert state.velocity is None and state.acceleration is None
+    path = tmp_path / "1_scenario.xosc"
+    path.write_text(path.read_text().replace("1.001", "invalid"))
+    with pytest.raises(ValueError, match="ego"):
+        parser.parse_trajectory("1", tmp_path)
+
+
 def test_interaction_pedestrian_ids_follow_source_order(tmp_path):
     parser = InteractionParser()
     path = tmp_path / "pedestrian_tracks_000.csv"
@@ -483,7 +566,7 @@ def test_interaction_merges_ranges_and_replaces_duplicates(tmp_path, caplog):
     assert participants[7].length == 4 and participants[7].trajectory.frames == [100]
     assert participants[7].get_state(100).location == (5, 3)
     assert participants[7].get_state(100).heading == 0.3
-    assert "overwritten" in caplog.text
+    assert any(record.levelno == logging.WARNING for record in caplog.records)
     assert [participants[i].source_id for i in (8, 9)] == ["P8", "P4"]
     assert all(i == actor.id_ == actor.trajectory.id_ for i, actor in participants.items())
     assert parser.get_time_range(0, tmp_path) == (0, 200)

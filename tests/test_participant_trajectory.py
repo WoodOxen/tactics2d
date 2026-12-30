@@ -11,6 +11,28 @@ from tactics2d.participant.trajectory import State, Trajectory
 pytestmark = pytest.mark.participant
 
 
+def test_vehicle_pose_tracks_edits_to_the_current_state():
+    vehicle = Vehicle(0, length=4, width=2)
+    state = State(0, x=1)
+    vehicle.add_state(state)
+    assert vehicle.get_pose(0).centroid.x == pytest.approx(1)
+    state.x = 2
+    assert vehicle.get_pose(0).centroid.x == pytest.approx(2)
+    vehicle.get_pose()
+    vehicle.trajectory.add_state(State(100, x=3))
+    assert vehicle.get_pose().centroid.x == pytest.approx(3)
+
+
+def test_braking_sign_survives_reading_the_vector():
+    state = State(0, heading=0, accel=-2)
+    assert state.acceleration == pytest.approx((-2, 0))
+    assert state.accel == -2
+    state.set_accel(-3, 4)
+    assert state.accel == 5
+    state.ay = None
+    assert state.accel is None
+
+
 def test_state_initialization_and_mutation():
     state = State("5", "1", 2, 0, "3", 4, "7", 5, "12", 8, "0.1", "0.2")
     assert state.frame == 5 and type(state.frame) is int
