@@ -3,6 +3,7 @@
 
 """Lane-following trajectory rollout for LimSim-style actions."""
 
+from functools import lru_cache
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -10,6 +11,7 @@ from shapely.geometry import LineString, Point
 
 from tactics2d.geometry import polyline, spatial
 from tactics2d.map.element import Map
+from tactics2d.map.element.lane import _lane_id_key
 from tactics2d.map.query import SemanticMapQuery
 
 from .action import LimSimAction
@@ -37,11 +39,33 @@ def route_for_agent(agent: AgentDecisionState, map_: Map, config: LimSimConfig) 
         candidates = query.get_passable_successors(route[-1], user)
         if not candidates:
             break
-        next_lane = min(candidates, key=lambda lane: (lane not in preferred, lane))
+        next_lane = min(candidates, key=lambda lane: (lane not in preferred, _lane_id_key(lane)))
         if next_lane in route:
             break
         route.append(next_lane)
     return tuple(route)
+
+
+def _route_path(map_: Map, lane_ids: tuple) -> LineString | None:
+    """Read the current centerlines on every rollout, including after a lane replacement."""
+    lines = tuple(map_.lanes[key].centerline() for key in lane_ids if key in map_.lanes)
+    if len(lines) == 1:
+        return lines[0]
+    return _join_centerlines(lines)
+
+
+@lru_cache
+def _join_centerlines(lines: tuple[LineString | None, ...]) -> LineString | None:
+    """Share smooth joints between planners using immutable Shapely geometry as the key."""
+    points = polyline.concatenate([np.asarray(line.coords) for line in lines if line is not None])
+    return LineString(points) if points is not None and len(points) >= 2 else None
+
+
+@lru_cache
+def _sample_lane_width(centerline: LineString, left: LineString, right: LineString) -> float:
+    """Measure width in metres by distance to both sides at five centerline stations."""
+    points = (centerline.interpolate(s) for s in np.linspace(0.0, centerline.length, num=5))
+    return float(np.mean([point.distance(left) + point.distance(right) for point in points]))
 
 
 def lane_change_target(agent: AgentDecisionState, action: LimSimAction, map_: Optional[Map]):
@@ -58,7 +82,9 @@ def lane_change_target(agent: AgentDecisionState, action: LimSimAction, map_: Op
     candidates = SemanticMapQuery(map_).get_passable_neighbors(
         agent.lane_id, direction, agent.routing_participant, s=s
     )
-    return map_.find_nearest_lane(agent.location, candidate_lane_ids=sorted(candidates))
+    return map_.find_nearest_lane(
+        agent.location, candidate_lane_ids=sorted(candidates, key=_lane_id_key)
+    )
 
 
 def route_end(agent: AgentDecisionState, map_: Map, lane_ids, path, start_s: float) -> float:
@@ -80,9 +106,6 @@ class LaneFollower:
 
     def __init__(self, config: LimSimConfig):
         self.config = config
-        self._route_path_cache = {}
-        self._centerline_cache = {}
-        self._lane_width_cache = {}
 
     def rollout(
         self,
@@ -199,17 +222,6 @@ class LaneFollower:
                 )
             yield current
 
-    def _centerline(self, map_: Map, lane_id) -> Optional[LineString]:
-        key = (id(map_), lane_id)
-        if key not in self._centerline_cache:
-            lane = map_.lanes.get(lane_id)
-            centerline = None if lane is None else lane.centerline()
-            coords = None if centerline is None else np.asarray(centerline.coords, dtype=float)
-            self._centerline_cache[key] = (
-                LineString(coords) if coords is not None and len(coords) >= 2 else None
-            )
-        return self._centerline_cache[key]
-
     def _lane_transition(
         self, agent: AgentDecisionState, action: LimSimAction, map_: Optional[Map], target=None
     ) -> Optional[AgentDecisionState]:
@@ -234,7 +246,7 @@ class LaneFollower:
         if next_lane_id is None:
             return None
 
-        line = self._centerline(map_, next_lane_id)
+        line = map_.lanes[next_lane_id].centerline()
         if line is None:
             return agent.with_updates(lane_id=next_lane_id)
 
@@ -255,30 +267,10 @@ class LaneFollower:
         )
 
     def _lane_width(self, lane) -> float:
-        key = id(lane)
-        if key in self._lane_width_cache:
-            return self._lane_width_cache[key]
-        if lane.left_side is None or lane.right_side is None:
-            width = self.config.default_lane_width
-            self._lane_width_cache[key] = width
-            return width
-        left = LineString(lane.left_side)
-        right = LineString(lane.right_side)
         centerline = lane.centerline()
-        centerline = np.asarray(centerline.coords, dtype=float) if centerline is not None else None
-        if centerline is None or len(centerline) < 2:
-            width = self.config.default_lane_width
-            self._lane_width_cache[key] = width
-            return width
-        line = LineString(centerline)
-        samples = np.linspace(0.0, line.length, num=5)
-        widths = []
-        for progress in samples:
-            point = line.interpolate(progress)
-            widths.append(point.distance(left) + point.distance(right))
-        width = float(np.mean(widths)) if widths else self.config.default_lane_width
-        self._lane_width_cache[key] = width
-        return width
+        if centerline is None or lane.left_side is None or lane.right_side is None:
+            return self.config.default_lane_width
+        return _sample_lane_width(centerline, lane.left_side, lane.right_side)
 
     def _next_lateral_offset(self, agent: AgentDecisionState, action: LimSimAction) -> float:
         if action == LimSimAction.LCL:
@@ -296,7 +288,7 @@ class LaneFollower:
             lane = map_.lanes.get(lane_id)
             if lane is None:
                 continue
-            centerline = self._centerline(map_, lane_id)
+            centerline = lane.centerline()
             if centerline is None:
                 continue
             distance = centerline.distance(point)
@@ -306,7 +298,7 @@ class LaneFollower:
 
     def _select_route(
         self, agent: AgentDecisionState, map_: Optional[Map]
-    ) -> Tuple[Optional[LineString], Tuple[str, ...], float, float]:
+    ) -> Tuple[Optional[LineString], Tuple[str | int, ...], float, float]:
         if map_ is None or agent.lane_id is None or agent.lane_id not in map_.lanes:
             return None, agent.route_lane_ids, agent.route_progress, 0.0
         if abs(agent.lateral_offset) > self.config.max_lateral_offset_for_lane_rollout:
@@ -322,19 +314,7 @@ class LaneFollower:
             route_lanes = tuple(agent.route_lane_ids[idx : idx + self.config.max_routes_per_agent])
         else:
             route_lanes = route_for_agent(agent, map_, self.config)
-        cache_key = (id(map_), route_lanes)
-        if cache_key not in self._route_path_cache:
-            centerlines = []
-            for lane_id in route_lanes:
-                centerline = self._centerline(map_, lane_id)
-                centerlines.append(
-                    None if centerline is None else np.asarray(centerline.coords, dtype=float)
-                )
-            path_array = polyline.concatenate(centerlines)
-            self._route_path_cache[cache_key] = (
-                LineString(path_array) if path_array is not None and len(path_array) >= 2 else None
-            )
-        route_path = self._route_path_cache[cache_key]
+        route_path = _route_path(map_, route_lanes)
         if route_path is None:
             return None, route_lanes, 0.0, 0.0
         start = float(route_path.project(Point(agent.x, agent.y)))

@@ -24,9 +24,9 @@ class AgentDecisionState:
     y: float
     heading: float
     speed: float
-    lane_id: Optional[str] = None
+    lane_id: str | int | None = None
     lateral_offset: float = 0.0
-    route_lane_ids: Tuple[str, ...] = ()
+    route_lane_ids: Tuple[str | int, ...] = ()
     route_progress: float = 0.0
     length: float = 4.8
     width: float = 1.9

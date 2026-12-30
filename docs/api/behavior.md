@@ -14,6 +14,10 @@ The models use the vehicle’s `bus` or `emergency` access class when specified 
 A vehicle stays in place if every lane at its starting position is closed to it. It stops before an exit if no successor is permitted.
 LimSim also checks the target lane and the marking at the crossing before a lane change.
 
+Set `LimSimConfig(use_frenet_refinement=True)` to check stop signs and red lights
+along the planned route even when there are no other vehicles. LimSim reads the
+signal state at the planning timestamp. Frenet refinement is off by default.
+
 ## Predict or roll out a scenario
 
 <!-- --8<-- [start:scenario] -->
