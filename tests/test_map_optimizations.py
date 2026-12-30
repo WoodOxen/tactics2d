@@ -4,7 +4,6 @@
 """Tests for map performance optimizations."""
 
 import pickle
-import xml.etree.ElementTree as ET
 from contextlib import nullcontext
 
 import numpy as np
@@ -16,9 +15,10 @@ from tactics2d.map.parser import XODRParser
 
 
 @pytest.mark.map_parser
-def test_xodr_single_width_record_uses_section_distance():
-    road = ET.fromstring(
-        """<road id="1">
+def test_xodr_single_width_record_uses_section_distance(tmp_path):
+    source = tmp_path / "width.xodr"
+    source.write_text(
+        """<OpenDRIVE><road id="1">
             <planView><geometry s="0" x="0" y="0" hdg="0" length="2"><line/></geometry></planView>
             <lanes>
                 <laneOffset s="0" a="0.75" b="0" c="0" d="0"/>
@@ -29,9 +29,9 @@ def test_xodr_single_width_record_uses_section_distance():
                     <width sOffset="0" a="3.25" b="0.5" c="0.25" d="-0.125"/>
                 </lane></right></laneSection>
             </lanes>
-        </road>"""
+        </road></OpenDRIVE>"""
     )
-    (first, second), _, _ = XODRParser().load_road(road)
+    first, second = XODRParser().parse(str(source)).lanes.values()
     np.testing.assert_allclose(np.asarray(first.right_side.coords)[:, 1], -2.5)
     assert second.right_side.coords[0] == pytest.approx((1, -2.5))
     assert second.right_side.coords[-1] == pytest.approx((2, -3.125))
@@ -50,18 +50,19 @@ def test_xodr_single_width_record_uses_section_distance():
     ],
     ids=["short-chord-and-reversal", "normalized-right-angle"],
 )
-def test_xodr_boundary_filters_interior_points_and_keeps_endpoints(segments, offset, expected):
+def test_xodr_boundary_point_filter(tmp_path, segments, offset, expected):
     plan = "".join(
         f'<geometry s="{s}" x="{s}" y="0" hdg="{heading}" length="{length}"><line/></geometry>'
         for s, length, heading in segments
     )
-    road = ET.fromstring(
-        f"""<road id="1">
+    source = tmp_path / "boundary.xodr"
+    source.write_text(
+        f"""<OpenDRIVE><road id="1">
             <planView>{plan}</planView>
             <lanes>{offset}<laneSection s="0"><center><lane id="0"/></center></laneSection></lanes>
-        </road>"""
+        </road></OpenDRIVE>"""
     )
-    _, (marking,), _ = XODRParser().load_road(road)
+    (marking,) = XODRParser().parse(str(source)).roadlines.values()
     np.testing.assert_allclose(marking.geometry.coords, expected, atol=1e-12)
 
 
@@ -103,7 +104,7 @@ def test_boundary_includes_elements_added_directly_by_generators():
 
 @pytest.mark.map_element
 @pytest.mark.parametrize("load", [nullcontext, Map.batch_load], ids=["incremental", "batch"])
-def test_replacement_shrinks_bounds_and_updates_an_existing_index(load):
+def test_replacement_refreshes_bounds_and_index(load):
     map_ = Map()
     map_.add_node(Node("fixed", -3, 2))
     map_.add_node(Node("moving", 50, 60))
@@ -125,17 +126,53 @@ def test_replacement_shrinks_bounds_and_updates_an_existing_index(load):
 
 
 @pytest.mark.map_element
-def test_batch_keeps_successful_additions_on_id_conflict_until_reset():
+@pytest.mark.parametrize(
+    "add, make_element",
+    [
+        (Map.add_node, lambda: Node(1, 0, 0)),
+        (Map.add_roadline, lambda: RoadLine(1, LineString([(0, 0), (1, 1)]))),
+        (Map.add_junction, lambda: Junction(1)),
+        (Map.add_lane, lambda: Lane(1)),
+        (Map.add_area, lambda: Area(1, Polygon([(0, 0), (1, 0), (0, 1)]))),
+        (Map.add_regulatory, lambda: Regulatory(1, subtype="stop_sign")),
+    ],
+    ids=["node", "roadline", "junction", "lane", "area", "regulatory"],
+)
+def test_duplicate_ids_by_element_type(add, make_element):
+    map_ = Map()
+    add(map_, make_element())
+    replacement = make_element()
+    with pytest.warns(UserWarning, match=r"\b1\b") as warnings:
+        add(map_, replacement)
+    assert len(warnings) == 1
+    assert map_.get_by_id(1) is replacement
+
+    occupied = Map()
+    if isinstance(replacement, Node):
+        occupied.add_junction(Junction(1))
+    else:
+        occupied.add_node(Node(1, 0, 0))
+    original = occupied.get_by_id(1)
+    with pytest.raises(KeyError, match=r"\b1\b"):
+        add(occupied, replacement)
+    assert occupied.get_by_id(1) is original
+
+
+@pytest.mark.map_element
+def test_batch_keeps_additions_before_conflict():
     map_ = Map()
     node = Node(1, 7, 8)
     with pytest.raises(KeyError, match="other road element"), map_.batch_load():
         map_.add_node(node)
         map_.add_roadline(RoadLine(1, LineString([(0, 0), (1, 1)])))
-    with pytest.raises(KeyError, match="other road element"):
-        map_.add_regulatory(Regulatory(1, subtype="stop_sign"))
     assert map_.get_by_id(1) is node
     assert map_.query_bbox((6, 8, 7, 9)) == [1]
 
+
+@pytest.mark.map_element
+def test_batch_reset_clears_pending_elements():
+    map_ = Map()
+    map_.add_node(Node(1, 7, 8))
     with map_.batch_load():
         map_.add_node(Node(2, 10, 20))
         map_.add_junction(Junction(3))
@@ -179,7 +216,7 @@ def test_lane_matching_includes_centerlines_without_an_outline():
 
 
 @pytest.mark.map_element
-def test_shared_geometry_ids_survive_pickle_and_further_batch_updates():
+def test_shared_geometry_after_pickle_and_update():
     map_ = Map()
     line = LineString([(0, 0), (10, 0)])
     map_.add_roadline(RoadLine("a", line))
@@ -196,6 +233,7 @@ def test_shared_geometry_ids_survive_pickle_and_further_batch_updates():
         restored.add_node(Node("new", 5, 10))
     assert restored.boundary == (0, 10, 0, 10)
     assert restored.query_point((5, 10)) == ["new"]
+    assert sorted(restored.query_point((5, 0))) == ["a", "b"]
 
 
 @pytest.mark.map_element

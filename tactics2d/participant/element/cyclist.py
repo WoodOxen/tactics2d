@@ -7,10 +7,9 @@
 import logging
 from typing import Any, Tuple
 
-import numpy as np
-from shapely.affinity import affine_transform
 from shapely.geometry import LinearRing, LineString
 
+from tactics2d.geometry.spatial import _box_outline, _place_outline
 from tactics2d.participant.trajectory import Trajectory
 from tactics2d.physics import SingleTrackKinematics
 
@@ -77,35 +76,9 @@ class Cyclist(ParticipantBase):
         """
         super().__init__(id_, type_, trajectory, **kwargs)
 
-        self.load_from_template(type_ if type_ in CYCLIST_TEMPLATE else "cyclist")
-
-        self.steer_range = (-self.max_steer, self.max_steer)
-        self.speed_range = (0, self.max_speed)
-        self.accel_range = (-self.max_decel, self.max_accel)
-
-        if not self.verify:
-            self.physics_model = None
-        elif "physics_model" not in kwargs or kwargs["physics_model"] is None:
-            self.physics_model = SingleTrackKinematics(
-                lf=self.length / 2,
-                lr=self.length / 2,
-                steer_range=self.steer_range,
-                speed_range=self.speed_range,
-                accel_range=self.accel_range,
-            )
-        else:
-            self.physics_model = kwargs["physics_model"]
-
-        self._refresh_geometry()
-
-    def _refresh_geometry(self):
-        self._bbox = LinearRing(
-            [
-                [0.5 * self.length, -0.5 * self.width],
-                [0.5 * self.length, 0.5 * self.width],
-                [-0.5 * self.length, 0.5 * self.width],
-                [-0.5 * self.length, -0.5 * self.width],
-            ]
+    def _configure_motion(self):
+        self.load_from_template(
+            self.type_ if self.type_ in CYCLIST_TEMPLATE else "cyclist", overwrite=False
         )
 
     @property
@@ -113,7 +86,7 @@ class Cyclist(ParticipantBase):
         return self._bbox
 
     def load_from_template(self, type_name: str, overwrite: bool = True, template: dict = None):
-        """This function automatically complete the missing attributes of the instance based on the template.
+        """Apply a template and refresh the footprint and motion limits.
 
         Args:
             type_name (str): The name of the template parameter set to load.
@@ -131,30 +104,20 @@ class Cyclist(ParticipantBase):
             logging.warning(
                 f"{type_name} is not in the cyclist template. Cannot auto-complete the empty attributes"
             )
+            return
 
-    def bind_trajectory(self, trajectory: Trajectory):
-        """This function binds a trajectory to the cyclist.
-
-        Args:
-            trajectory (Trajectory): The trajectory to bind.
-
-        Raises:
-            TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
-        """
-        if not isinstance(trajectory, Trajectory):
-            raise TypeError("The trajectory must be an instance of Trajectory.")
-
-        if self.verify:
-            if not self._verify_trajectory(trajectory):
-                self.trajectory = Trajectory(self.id_)
-                logging.warning(
-                    f"The trajectory is invalid. Cyclist {self.id_} is not bound to the trajectory."
-                )
-            else:
-                self.trajectory = trajectory
-        else:
-            self.trajectory = trajectory
-            logging.debug(f"Cyclist {self.id_} is bound to a trajectory without verification.")
+        self.steer_range = (-self.max_steer, self.max_steer)
+        self.speed_range = (0, self.max_speed)
+        self.accel_range = (-self.max_decel, self.max_accel)
+        self._bbox = _box_outline(self.length, self.width)
+        if self.verify and self.physics_model is self._auto_physics:
+            self.physics_model = self._auto_physics = SingleTrackKinematics(
+                lf=self.length / 2,
+                lr=self.length / 2,
+                steer_range=self.steer_range,
+                speed_range=self.speed_range,
+                accel_range=self.accel_range,
+            )
 
     def get_pose(self, frame: int = None) -> LinearRing:
         """This function gets the pose of the cyclist at the requested frame.
@@ -166,17 +129,7 @@ class Cyclist(ParticipantBase):
             pose (LinearRing): The cyclist's bounding box which is rotated and moved based on the current state.
         """
         state = self.trajectory.get_state(frame)
-        transform_matrix = [
-            np.cos(state.heading),
-            -np.sin(state.heading),
-            np.sin(state.heading),
-            np.cos(state.heading),
-            state.location[0],
-            state.location[1],
-        ]
-        pose = affine_transform(self._bbox, transform_matrix)
-
-        return pose
+        return _place_outline(self._bbox, *state.location, state.heading)
 
     def get_trace(self, frame_range: Tuple[int, int] = None) -> LinearRing:
         """This function gets the trace of the cyclist within the requested frame range.

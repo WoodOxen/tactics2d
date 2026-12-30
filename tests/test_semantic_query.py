@@ -10,6 +10,8 @@ from shapely.geometry import LineString, Point, Polygon, box
 from tactics2d.map.element import Area, Junction, Lane, Map, Regulatory, RoadLine
 from tactics2d.map.query import SemanticMapQuery, StopTarget
 
+pytestmark = pytest.mark.map_element
+
 HALF_WIDTH = 1.75
 
 
@@ -87,50 +89,45 @@ def _junction(lane_ids, junction_id="J"):
     return Junction(id_=junction_id, custom_tags={"lane_ids": lane_ids})
 
 
-@pytest.mark.map_element
-def test_get_reference_path_returns_none_for_an_unknown_lane():
-    """Only lanes present in the map can start a reference path."""
-    query = SemanticMapQuery(_corridor_map())
+@pytest.mark.parametrize(
+    "lane_id, route",
+    [
+        pytest.param("ghost", None, id="unknown-lane"),
+        pytest.param("collapsed", None, id="zero-length-start"),
+        pytest.param("A", ["collapsed"], id="zero-length-route"),
+    ],
+)
+def test_reference_path_without_usable_lanes(lane_id, route):
+    map_ = _corridor_map()
+    map_.add_lane(Lane("collapsed", custom_tags={"centerline": np.zeros((2, 2))}))
+    query = SemanticMapQuery(map_)
 
-    assert query.get_reference_path("ghost") is None
+    assert query.get_reference_path(lane_id, route_lane_ids=route) is None
 
 
-@pytest.mark.map_element
-def test_get_reference_path_concatenates_the_lookahead_route():
-    """The path follows successors and spans their joint centerline."""
-    query = SemanticMapQuery(_corridor_map())
+@pytest.mark.parametrize(
+    "lane_id, successors, lookahead, expected",
+    [
+        pytest.param("B", set(), 3, ("A", "B"), id="end-of-road"),
+        pytest.param("B", {"A"}, 3, ("A", "B"), id="cycle"),
+        pytest.param("B", {"A"}, 1, ("A",), id="lookahead-limit"),
+        pytest.param("A", {"ghost"}, 3, ("A",), id="missing-successor"),
+    ],
+)
+def test_reference_path_lookahead(lane_id, successors, lookahead, expected):
+    map_ = _corridor_map()
+    map_.lanes[lane_id].successors = successors
+    query = SemanticMapQuery(map_)
 
-    path = query.get_reference_path("A", lookahead_lanes=3)
+    path = query.get_reference_path("A", lookahead_lanes=lookahead)
 
-    assert path.lane_ids == ("A", "B")
-    assert path.path.length == pytest.approx(100.0)
+    assert path.lane_ids == expected
+    assert path.path.length == pytest.approx(50.0 * len(expected))
     assert path.lane_width == pytest.approx(2 * HALF_WIDTH)
     assert path.path.distance(Point(0.0, 50.0)) == pytest.approx(0.0)
 
 
-@pytest.mark.map_element
-def test_get_reference_path_stops_at_a_cycle_and_at_the_lookahead_limit():
-    """Cyclic successors and the lookahead count both end the walk."""
-    map_ = _corridor_map()
-    map_.lanes["B"].successors = {"A"}
-    query = SemanticMapQuery(map_)
-
-    assert query.get_reference_path("A").lane_ids == ("A", "B")
-    assert query.get_reference_path("A", lookahead_lanes=1).lane_ids == ("A",)
-
-
-@pytest.mark.map_element
-def test_get_reference_path_stops_at_successors_outside_the_map():
-    """A successor id that is not a lane ends the walk."""
-    map_ = _corridor_map()
-    map_.lanes["A"].successors = {"ghost"}
-    query = SemanticMapQuery(map_)
-
-    assert query.get_reference_path("A").lane_ids == ("A",)
-
-
-@pytest.mark.map_element
-def test_reference_path_filters_successors_before_selecting_the_next_lane():
+def test_reference_path_skips_forbidden_successors():
     map_ = _corridor_map()
     map_.lanes["B"].subtype = "bicycle_lane"
     map_.add_lane(_lane("C", 0, 50, 80, subtype="road"))
@@ -145,34 +142,48 @@ def test_reference_path_filters_successors_before_selecting_the_next_lane():
     assert map_.lanes["A"].successors == {"B", "C", "missing"}
 
 
-@pytest.mark.map_element
-def test_route_hints_stop_at_the_first_inaccessible_or_disconnected_lane():
+@pytest.fixture
+def route_query():
     map_ = _corridor_map()
     map_.add_lane(_lane("C", 0, 100, 150, subtype="bus_lane"))
     map_.add_lane(_lane("D", 0, 150, 200))
     map_.lanes["B"].successors.add("C")
     map_.lanes["C"].successors.add("D")
-    query = SemanticMapQuery(map_)
+    return SemanticMapQuery(map_)
+
+
+def test_car_route_stops_before_bus_lane(route_query):
     route = ["A", "B", "C", "D"]
 
-    assert query.get_reference_path("A", route, participant="car").lane_ids == ("A", "B")
-    assert query.get_passable_route("A", route, "bus") == route
-    assert query.get_passable_route("A", ["A", "unknown", "B"], "bus") == ["A"]
-    assert query.get_passable_route("A", ["A", "B", "D"], "bus") == ["A", "B"]
-    assert query.get_passable_route("C", ["C", "D"], "car") == []
-    assert query.get_passable_successors("C", "car") == set()
+    assert route_query.get_reference_path("A", route, participant="car").lane_ids == ("A", "B")
+    assert route_query.get_passable_route("C", ["C", "D"], "car") == []
+    assert route_query.get_passable_successors("C", "car") == set()
 
 
-@pytest.mark.map_element
-def test_pose_matching_and_lane_changes_share_accessible_candidates():
+@pytest.mark.parametrize(
+    "route, expected",
+    [
+        pytest.param(["A", "B", "C", "D"], ["A", "B", "C", "D"], id="connected"),
+        pytest.param(["A", "unknown", "B"], ["A"], id="unknown-lane"),
+        pytest.param(["A", "B", "D"], ["A", "B"], id="disconnected"),
+    ],
+)
+def test_bus_route_requires_continuity(route_query, route, expected):
+    assert route_query.get_passable_route("A", route, "bus") == expected
+
+
+@pytest.fixture
+def access_map():
     map_ = Map()
     for i, subtype in enumerate(("bus_lane", "road", "road")):
         map_.add_lane(_lane(i, 3 * i, 0, 50, subtype=subtype))
     map_.lanes[0].right_neighbors.add(1)
     map_.lanes[2].left_neighbors.update([0, 1])
-    query = SemanticMapQuery(map_)
-    candidates = query.passable_lane_ids("car")
-    pose = (0, 20, np.pi / 2)
+    return map_
+
+
+def test_lane_change_checks_access_on_both_lanes(access_map):
+    query = SemanticMapQuery(access_map)
 
     assert query.get_passable_neighbors(2, "left", "car") == {1}
     assert query.get_passable_neighbors(2, "left", "bus") == {0, 1}
@@ -183,52 +194,39 @@ def test_pose_matching_and_lane_changes_share_accessible_candidates():
     assert not change(0, "right", participant="car", target_lane_id=1)
     assert not change(2, "right", participant="car", target_lane_id=1)
 
-    assert map_.find_lane_at_pose(*pose, candidate_lane_ids=candidates) == (1, 20)
-    matched = map_.match_lane(
+
+def test_pose_matching_excludes_forbidden_lanes(access_map):
+    candidates = SemanticMapQuery(access_map).passable_lane_ids("car")
+    pose = (0, 20, np.pi / 2)
+
+    assert access_map.find_lane_at_pose(*pose, candidate_lane_ids=candidates) == (1, 20)
+    matched = access_map.match_lane(
         *pose, preferred_lane_ids=[0], off_route_penalty=10, candidate_lane_ids=candidates
     )
     assert matched == 1
-    assert map_.find_lane_at_pose(*pose, candidate_lane_ids=set()) is None
-    assert map_.match_lane(*pose, candidate_lane_ids=set()) is None
+    assert access_map.find_lane_at_pose(*pose, candidate_lane_ids=set()) is None
+    assert access_map.match_lane(*pose, candidate_lane_ids=set()) is None
 
 
-@pytest.mark.map_element
-def test_get_reference_path_uses_the_requested_route():
-    """An explicit route is filtered to the lanes the map actually has."""
-    query = SemanticMapQuery(_corridor_map())
-
-    path = query.get_reference_path("A", route_lane_ids=["A", "ghost", "B"])
-
-    assert path.lane_ids == ("A", "B")
-
-
-@pytest.mark.map_element
-def test_get_reference_path_joins_a_route_that_does_not_touch():
-    """A route whose lanes do not share an endpoint keeps both centerlines."""
+@pytest.mark.parametrize(
+    "route, expected, length",
+    [
+        pytest.param(["A", "ghost", "B"], ("A", "B"), 100.0, id="skip-unknown"),
+        pytest.param(["A", "rev"], ("A", "rev"), 150.0, id="join-separated-ends"),
+    ],
+)
+def test_reference_path_from_explicit_route(route, expected, length):
     map_ = _corridor_map()
-    map_.add_lane(_lane("R", 0.0, 50.0, 100.0))
-    reversed_lane = _lane("rev", 0.0, 100.0, 50.0)
-    map_.add_lane(reversed_lane)
+    map_.add_lane(_lane("rev", 0.0, 100.0, 50.0))
     query = SemanticMapQuery(map_)
 
-    path = query.get_reference_path("A", route_lane_ids=["A", "rev"])
+    path = query.get_reference_path("A", route_lane_ids=route)
 
-    assert path.path.length == pytest.approx(150.0)
+    assert path.lane_ids == expected
+    assert path.path.length == pytest.approx(length)
     assert path.path.distance(Point(0.0, 100.0)) == pytest.approx(0.0)
 
 
-@pytest.mark.map_element
-def test_get_reference_path_rejects_a_route_without_usable_centerlines():
-    """Lanes without a centerline leave nothing to build a path from."""
-    map_ = _corridor_map()
-    map_.add_lane(Lane(id_="collapsed", custom_tags={"centerline": np.zeros((2, 2))}))
-    query = SemanticMapQuery(map_)
-
-    assert query.get_reference_path("collapsed") is None
-    assert query.get_reference_path("A", route_lane_ids=["collapsed"]) is None
-
-
-@pytest.mark.map_element
 def test_get_lanes_in_region_filters_by_geometry():
     """Lanes with geometry inside the region are listed; others are not."""
     map_ = _corridor_map()
@@ -245,7 +243,6 @@ def test_get_lanes_in_region_filters_by_geometry():
     assert query.get_lanes_in_region(box(-3.0, -1.0, 3.0, 45.0)) == ["A"]
 
 
-@pytest.mark.map_element
 def test_get_stop_targets_falls_back_to_the_static_position():
     """Without a red state the light reports its static position and state."""
     query = SemanticMapQuery(_map_with_regulations())
@@ -257,91 +254,72 @@ def test_get_stop_targets_falls_back_to_the_static_position():
     assert targets[0].state == "green"
 
 
-@pytest.mark.map_element
-def test_get_stop_line_is_perpendicular_to_the_lane():
-    """A stop line spans the lane width across the projected point."""
-    query = SemanticMapQuery(_corridor_map())
-
-    stop_line = query.get_stop_line("A", point=(0.0, 30.0))
+@pytest.mark.parametrize(
+    "lane_id, y, width",
+    [
+        pytest.param("A", 30.0, 2 * HALF_WIDTH, id="measured-width"),
+        pytest.param("C", 20.0, 3.6, id="default-width"),
+    ],
+)
+def test_stop_line_spans_lane_width(lane_id, y, width):
+    map_ = _corridor_map()
+    map_.add_lane(Lane("C", custom_tags={"centerline": np.array([[0, 0], [0, 50]])}))
+    query = SemanticMapQuery(map_)
+    stop_line = query.get_stop_line(lane_id, point=(0.0, y))
 
     assert stop_line.source_id is None
     assert stop_line.reason is None
     assert stop_line.virtual is True
-    coordinates = np.asarray(stop_line.geometry.coords)
-    np.testing.assert_allclose(coordinates, [[HALF_WIDTH, 30.0], [-HALF_WIDTH, 30.0]], atol=1e-9)
+    ends = [[width / 2, y], [-width / 2, y]]
+    np.testing.assert_allclose(stop_line.geometry.coords, ends, atol=1e-9)
+    assert query.get_stop_line_geometry(lane_id, point=(0.0, y)).length == pytest.approx(width)
 
 
-@pytest.mark.map_element
-def test_get_stop_line_accepts_an_explicit_width_and_target():
-    """The width override and the stop target both reach the stop line."""
+@pytest.mark.parametrize(
+    "target, width, y",
+    [
+        pytest.param(None, 4.0, 30.0, id="mapped-sign"),
+        pytest.param(
+            StopTarget(lane_id="A", point=Point(0, 25), reason="virtual", source_id="manual"),
+            2.0,
+            25.0,
+            id="manual-target",
+        ),
+    ],
+)
+def test_stop_line_target_with_width_override(target, width, y):
     query = SemanticMapQuery(_map_with_regulations())
-    target = StopTarget(lane_id="A", point=Point(0.0, 25.0), reason="virtual", source_id="manual")
+    stop_line = query.get_stop_line("A", stop_target=target, width=width)
 
-    stop_line = query.get_stop_line("A", stop_target=target, width=2.0)
-
-    assert stop_line.source_id == "manual"
-    assert stop_line.reason == "virtual"
-    assert stop_line.geometry.length == pytest.approx(2.0)
-    assert stop_line.geometry.distance(Point(0.0, 25.0)) == pytest.approx(0.0)
-
-
-@pytest.mark.map_element
-def test_get_stop_line_falls_back_to_the_mapped_stop_targets():
-    """Without an explicit point the first stop target of the lane is used."""
-    query = SemanticMapQuery(_map_with_regulations())
-
-    stop_line = query.get_stop_line("A", width=4.0)
-
-    assert stop_line.geometry.length == pytest.approx(4.0)
-    assert stop_line.geometry.distance(Point(0.0, 30.0)) == pytest.approx(0.0)
+    assert stop_line.geometry.length == pytest.approx(width)
+    assert stop_line.geometry.distance(Point(0, y)) == pytest.approx(0.0)
+    if target is not None:
+        assert stop_line.source_id == "manual"
+        assert stop_line.reason == "virtual"
 
 
-@pytest.mark.map_element
-def test_get_stop_line_returns_none_without_a_lane_or_a_target():
-    """An unknown lane and a lane without regulations produce no stop line."""
-    query = SemanticMapQuery(_corridor_map())
-
-    assert query.get_stop_line("ghost") is None
-    assert query.get_stop_line("A") is None
-    assert query.get_stop_line_geometry("A") is None
-
-
-@pytest.mark.map_element
-def test_get_stop_line_rejects_a_lane_that_cannot_be_projected():
-    """A lane whose centerline has no length has no stop line."""
-    map_ = Map(name="collapsed")
-    map_.add_lane(Lane(id_="Z", custom_tags={"centerline": np.zeros((2, 2))}))
-    query = SemanticMapQuery(map_)
-
-    assert query.get_stop_line("Z", point=(0.0, 0.0)) is None
-
-
-@pytest.mark.map_element
-def test_get_stop_line_uses_the_default_width_for_a_centerline_only_lane():
-    """A lane without side boundaries falls back to the default width."""
-    map_ = Map(name="centerline_only")
-    map_.add_lane(
-        Lane(id_="C", custom_tags={"centerline": np.array([[0.0, 0.0], [0.0, 50.0]], dtype=float)})
-    )
-    query = SemanticMapQuery(map_)
-
-    geometry = query.get_stop_line_geometry("C", point=(0.0, 20.0))
-
-    assert geometry.length == pytest.approx(3.6)
-
-
-@pytest.mark.map_element
-def test_get_lane_change_permission_needs_the_requested_neighbour():
-    """A lane change is refused when the side has no neighbouring lane."""
+@pytest.mark.parametrize(
+    "lane_id, point",
+    [
+        pytest.param("ghost", None, id="unknown-lane"),
+        pytest.param("A", None, id="missing-target"),
+        pytest.param("Z", (0.0, 0.0), id="zero-length-centerline"),
+    ],
+)
+def test_stop_line_without_valid_projection(lane_id, point):
     map_ = _corridor_map()
+    map_.add_lane(Lane("Z", custom_tags={"centerline": np.zeros((2, 2))}))
     query = SemanticMapQuery(map_)
-
-    assert query.get_lane_change_permission("ghost", "left") is False
-    assert query.get_lane_change_permission("A", "left") is False
-    assert query.get_lane_change_permission("A", "right") is False
+    assert query.get_stop_line(lane_id, point=point) is None
+    assert query.get_stop_line_geometry(lane_id, point=point) is None
 
 
-@pytest.mark.map_element
+@pytest.mark.parametrize("lane_id, side", [(99, "left"), (1, "left"), (0, "left"), (2, "right")])
+def test_lane_change_requires_neighbor_on_side(access_map, lane_id, side):
+    query = SemanticMapQuery(access_map)
+    assert query.get_lane_change_permission(lane_id, side) is False
+
+
 def test_get_lane_change_permission_rejects_an_unknown_direction():
     """Only the left and right direction spellings are accepted."""
     query = SemanticMapQuery(_corridor_map())
@@ -350,27 +328,24 @@ def test_get_lane_change_permission_rejects_an_unknown_direction():
         query.get_lane_change_permission("A", "up")
 
 
-@pytest.mark.map_element
-def test_get_lane_change_permission_ignores_missing_or_silent_roadlines():
-    """A roadline outside the map or without a permission leaves the lane open."""
+def test_lane_change_without_boundary_rules():
     map_ = _corridor_map()
     map_.lanes["A"].right_neighbors = {"B"}
-    map_.lanes["A"].line_ids = {"right": ["ghost"]}
+    map_.lanes["A"].line_ids = {"right": ["r2"]}
     query = SemanticMapQuery(map_)
 
     assert query.get_lane_change_permission("A", "right") is True
 
-    map_.add_roadline(
-        RoadLine(id_="r2", geometry=LineString([(0.0, 0.0), (0.0, 50.0)]), lane_change=None)
-    )
-    map_.lanes["A"].line_ids = {"right": ["r2"]}
+    line = RoadLine("r2", LineString([(0.0, 0.0), (0.0, 50.0)]), subtype="solid")
+    map_.add_roadline(line)
+    assert query.get_lane_change_permission("A", "right") is False
 
+    # Construction resolves None to a default rule, so clear the rule on the stored line.
+    map_.roadlines["r2"].lane_change = None
     assert query.get_lane_change_permission("A", "right") is True
 
 
-@pytest.mark.map_element
-def test_get_lane_change_permission_uses_the_boundary_segment_at_s():
-    """A position inside a boundary segment selects that segment's roadline."""
+def test_lane_change_uses_local_boundary_segment():
     map_ = _corridor_map()
     map_.lanes["A"].right_neighbors = {"B"}
     map_.lanes["A"].line_ids = {"right": ["outer"]}
@@ -393,9 +368,8 @@ def test_get_lane_change_permission_uses_the_boundary_segment_at_s():
     assert query.get_lane_change_permission("A", "right", s=20.0) is True
 
 
-@pytest.mark.map_element
 def test_is_lane_in_junction_uses_tags_and_subtype():
-    """Junction lanes are recognised from tags, subtype or junction membership."""
+    """Junction lanes are recognized from tags, subtype or junction membership."""
     map_ = _corridor_map()
     map_.add_lane(_lane("T1", 0.0, 0.0, 50.0, custom_tags={"is_intersection": True}))
     map_.add_lane(_lane("T2", 0.0, 0.0, 50.0, custom_tags={"junction": True}))
@@ -413,7 +387,6 @@ def test_is_lane_in_junction_uses_tags_and_subtype():
     assert query.is_lane_in_junction("B") is False
 
 
-@pytest.mark.map_element
 def test_get_junction_by_lane_reads_tags_links_and_connections():
     """Every lane named by a junction or its connections resolves back to it."""
     map_ = _corridor_map()
@@ -436,7 +409,6 @@ def test_get_junction_by_lane_reads_tags_links_and_connections():
     assert query.get_junction_by_lane("ghost") is None
 
 
-@pytest.mark.map_element
 def test_get_junction_area_prefers_the_junction_shape():
     """A junction carrying a shape reports it as a polygon."""
     map_ = _corridor_map()
@@ -453,56 +425,36 @@ def test_get_junction_area_prefers_the_junction_shape():
     assert query.get_junction_area(junction_id="ghost") is None
 
 
-@pytest.mark.map_element
-def test_get_junction_area_falls_back_to_an_intersection_area():
-    """Without a shape, an intersection-like area is reported instead."""
+@pytest.mark.parametrize(
+    "subtype, geometry, overlaps",
+    [
+        pytest.param("intersection", box(-1, -1, 1, 51), True, id="overlapping"),
+        pytest.param("junction", box(20, 20, 30, 30), False, id="disjoint"),
+    ],
+)
+def test_junction_area_fallback_by_lane(subtype, geometry, overlaps):
     map_ = _corridor_map()
     map_.add_junction(_junction(["A"]))
-    map_.add_area(Area(id_="area1", geometry=box(-1.0, -1.0, 1.0, 51.0), subtype="intersection"))
+    map_.add_area(Area(id_="area1", geometry=geometry, subtype=subtype))
     query = SemanticMapQuery(map_)
 
-    assert query.get_junction_area(lane_id="A") is not None
-    assert query.get_junction_area() is not None
-
-
-@pytest.mark.map_element
-def test_get_junction_area_requires_the_lane_to_touch_the_area():
-    """When a lane is given, only areas overlapping its geometry qualify."""
-    map_ = _corridor_map()
-    map_.add_area(Area(id_="area1", geometry=box(20.0, 20.0, 30.0, 30.0), subtype="junction"))
-    query = SemanticMapQuery(map_)
-
-    assert query.get_junction_area(lane_id="A") is None
+    assert query.get_junction_area() == geometry
+    assert query.get_junction_area(lane_id="A") == (geometry if overlaps else None)
     assert query.get_junction_area(lane_id="ghost") is None
-    assert query.get_junction_area() is not None
 
 
-@pytest.mark.map_element
-def test_has_conflict_detects_crossing_centerlines():
-    """Lanes that cross at a wide angle conflict with each other."""
-    query = SemanticMapQuery(_cross_map())
-
-    assert query.has_conflict("E", "N") is True
-    assert query.has_conflict("E", "ghost") is False
-    assert [point.coords[0] for point in query.get_conflict_points("E", "N")] == [(50.0, 0.0)]
-    assert query.get_conflict_points("E", "ghost") == []
-
-
-@pytest.mark.map_element
-def test_has_conflict_ignores_directly_connected_lanes():
-    """Topology neighbours never conflict, however their centerlines cross."""
+def test_crossing_conflict_respects_neighbor_links():
     map_ = _cross_map()
     query = SemanticMapQuery(map_)
 
     assert query.has_conflict("E", "N") is True
+    assert [point.coords[0] for point in query.get_conflict_points("E", "N")] == [(50.0, 0.0)]
 
     map_.lanes["E"].left_neighbors = {"N"}
-
     assert query.has_conflict("E", "N") is False
-    assert query.has_conflict("E", "N") is False
+    assert query.has_conflict("N", "E") is False
 
 
-@pytest.mark.map_element
 def test_has_conflict_ignores_a_shallow_crossing_angle():
     """A crossing below the angle threshold does not count as a conflict."""
     map_ = Map(name="shallow")
@@ -521,9 +473,7 @@ def test_has_conflict_ignores_a_shallow_crossing_angle():
     assert query.has_conflict("E", "S", angle_threshold=np.deg2rad(2.0)) is True
 
 
-@pytest.mark.map_element
-def test_has_conflict_needs_overlapping_geometry_without_a_crossing():
-    """Centerlines that miss each other only conflict when the lanes overlap."""
+def test_parallel_lanes_conflict_on_overlap():
     map_ = Map(name="overlapping")
     map_.add_lane(_lane_x("E", 0.0, 0.0, 100.0))
     # A wide lane 6 m to the north whose right boundary reaches into lane E's band.
@@ -536,84 +486,63 @@ def test_has_conflict_needs_overlapping_geometry_without_a_crossing():
     assert query.has_conflict("E", "far") is False
 
 
-@pytest.mark.map_element
-def test_has_conflict_needs_a_centerline():
-    """Lanes without any centerline cannot be compared."""
-    map_ = _corridor_map()
-    map_.add_lane(Lane(id_="N1"))
-    map_.add_lane(Lane(id_="N2"))
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        pytest.param("N1", "N2", id="missing-centerlines"),
+        pytest.param("ghost", "N1", id="unknown-source"),
+        pytest.param("E", "ghost", id="unknown-target"),
+        pytest.param("P1", "P2", id="parallel-without-boundaries"),
+    ],
+)
+def test_no_conflict_without_usable_geometry(first, second):
+    map_ = _cross_map()
+    map_.add_lane(Lane("N1"))
+    map_.add_lane(Lane("N2"))
+    map_.add_lane(Lane("P1", centerline=LineString([(0, 0), (0, 50)])))
+    map_.add_lane(Lane("P2", centerline=LineString([(9, 0), (9, 50)])))
     query = SemanticMapQuery(map_)
 
-    assert query.has_conflict("N1", "N2") is False
-    assert query.has_conflict("ghost", "N1") is False
+    assert query.has_conflict(first, second) is False
+    assert query.get_conflict_points(first, second) == []
 
 
-@pytest.mark.map_element
-def test_has_conflict_needs_lane_geometry_beyond_the_centerline():
-    """Centerlines that miss each other with no lane geometry are not compared."""
-    map_ = Map(name="centerlines_only")
-    map_.add_lane(Lane(id_="P1", custom_tags={"centerline": np.array([[0.0, 0.0], [0.0, 50.0]])}))
-    map_.add_lane(Lane(id_="P2", custom_tags={"centerline": np.array([[9.0, 0.0], [9.0, 50.0]])}))
+@pytest.mark.parametrize(
+    "coords, x_ranges",
+    [
+        pytest.param([(20, 0), (80, 0)], [(20, 80)], id="overlap"),
+        pytest.param([(0, 5), (50, -5), (100, 5)], [(25, 25), (75, 75)], id="double-crossing"),
+        pytest.param(
+            [(20, 0), (80, 0), (90, 10), (85, 0)], [(20, 80), (85, 85)], id="overlap-and-point"
+        ),
+    ],
+)
+def test_conflict_points_by_intersection(coords, x_ranges):
+    map_ = Map()
+    map_.add_lane(Lane("base", centerline=LineString([(0, 0), (100, 0)])))
+    map_.add_lane(Lane("other", centerline=LineString(coords)))
     query = SemanticMapQuery(map_)
 
-    assert query.has_conflict("P1", "P2") is False
+    points = query.get_conflict_points("base", "other")
+    # Each overlap contributes one representative point anywhere along the shared segment.
+    assert len(points) == len(x_ranges)
+    for point, (left, right) in zip(sorted(points, key=lambda p: p.x), x_ranges):
+        assert point.y == pytest.approx(0.0)
+        assert left <= point.x <= right
 
 
-@pytest.mark.map_element
-def test_get_conflict_points_handles_overlapping_and_multiple_crossings():
-    """Collinear overlap and a double crossing both reduce to representative points."""
-    map_ = Map(name="overlaps")
-    map_.add_lane(
-        Lane(id_="long", custom_tags={"centerline": np.array([[0.0, 0.0], [100.0, 0.0]])})
-    )
-    map_.add_lane(
-        Lane(id_="short", custom_tags={"centerline": np.array([[20.0, 0.0], [80.0, 0.0]])})
-    )
-    map_.add_lane(
-        Lane(
-            id_="vee",
-            custom_tags={"centerline": np.array([[0.0, 5.0], [50.0, -5.0], [100.0, 5.0]])},
-        )
-    )
-    map_.add_lane(
-        Lane(
-            id_="mixed",
-            custom_tags={
-                "centerline": np.array([[20.0, 0.0], [80.0, 0.0], [90.0, 10.0], [85.0, 0.0]])
-            },
-        )
-    )
-    query = SemanticMapQuery(map_)
-
-    # The overlap is a two-point line, and its middle vertex is the second endpoint.
-    overlap = query.get_conflict_points("long", "short")
-    assert len(overlap) == 1
-    assert tuple(overlap[0].coords[0]) == pytest.approx((80.0, 0.0))
-
-    crossings = query.get_conflict_points("long", "vee")
-    assert sorted(point.x for point in crossings) == pytest.approx([25.0, 75.0])
-
-    mixed = query.get_conflict_points("long", "mixed")
-    np.testing.assert_allclose(
-        sorted(tuple(point.coords[0]) for point in mixed), [(80.0, 0.0), (85.0, 0.0)]
-    )
-
-
-@pytest.mark.map_element
-def test_get_junction_conflicts_skips_itself_and_unknown_candidates():
-    """Conflicts are reported once per other lane, never for the lane itself."""
+def test_junction_conflict_candidates():
     query = SemanticMapQuery(_cross_map())
 
     conflicts = query.get_junction_conflicts("E")
 
     assert [(conflict.lane_id, conflict.conflict_lane_id) for conflict in conflicts] == [("E", "N")]
-    assert conflicts[0].points
+    assert [point.coords[0] for point in conflicts[0].points] == [(50.0, 0.0)]
     assert query.get_junction_conflicts("E", candidate_lane_ids=["E", "ghost"]) == []
     assert query.get_conflict_lanes("E") == ["N"]
     assert query.get_conflict_lanes("E", candidate_lane_ids=[]) == []
 
 
-@pytest.mark.map_element
 def test_points_from_geometry_ignores_unsupported_geometry():
     """An area-like geometry contributes no representative point."""
     query = SemanticMapQuery(_corridor_map())

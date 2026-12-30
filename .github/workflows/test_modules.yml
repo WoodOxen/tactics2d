@@ -69,7 +69,7 @@ jobs:
             core.setOutput('suite', 'full');
 
   test-modules:
-    name: test-modules (${{ matrix.os }}, ${{ matrix.python.version }})
+    name: test-modules (${{ matrix.os }}, ${{ matrix.python-version }})
     needs: authorize-test-modules
     if: >-
       needs.authorize-test-modules.outputs.suite == 'full' ||
@@ -78,16 +78,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ['ubuntu-22.04', 'ubuntu-24.04', 'macos-latest', 'windows-latest']
-        python:
-          - {version: '3.10', macos_slot: 1}
-          - {version: '3.11', macos_slot: 2}
-          - {version: '3.12', macos_slot: 1}
-          - {version: '3.13', macos_slot: 2}
-    # Each macOS slot holds one running and one pending job. Other platforms run independently.
-    concurrency:
-      group: >-
-        test-modules-${{ github.run_id }}-${{ matrix.os }}-${{
-          matrix.os == 'macos-latest' && matrix.python.macos_slot || matrix.python.version }}
+        python-version: ['3.10', '3.11', '3.12', '3.13']
     runs-on: ${{ matrix.os }}
     env:
       MPLBACKEND: Agg
@@ -108,10 +99,10 @@ jobs:
           token: ${{ secrets.TRAJ_DATA_SCP }}
           path: tactics2d/data
 
-      - name: Set up Python ${{ matrix.python.version }}
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python.version }}
+          python-version: ${{ matrix.python-version }}
           cache: 'pip'
 
       - name: Install dependencies on all platforms
@@ -125,50 +116,28 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tactics2d/data/checkpoints
-          key: behavior-assets-${{ hashFiles('.github/workflows/test_modules.yml') }}
+          key: behavior-assets-${{ hashFiles('.github/scripts/prepare_behavior_assets.py') }}
 
-      - name: Fetch behavior-model assets
-        if: needs.authorize-test-modules.outputs.suite == 'full' && steps.behavior-assets.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          D=tactics2d/data/checkpoints
-          S="${RUNNER_TEMP}/hf-assets"
-          hf download MotacillaAlba/tactics2d-behavior --local-dir "$S"
-          mkdir -p "$D/bits" "$D/intersim" "$D/smart"
-          place() {
-            p=$(find "$S" -name "$1" -print -quit)
-            test -n "$p" || { echo "missing from HF: $1"; exit 1; }
-            mv "$p" "$D/$2/"
-          }
-          place bits_planner_nusc_resnet50.ckpt  bits
-          place bits_predictor_nusc_resnet18.ckpt bits
-          place relation_predictor_waymo.pt      intersim
-          place smart_waymo_ep0.pt               smart
-          place motion_codebook.pkl              smart
-          place map_codebook.pkl                 smart
-          ls -lR "$D"
-
-      - name: Check the behavior-model assets are in place
+      - name: Prepare behavior-model assets
         if: needs.authorize-test-modules.outputs.suite == 'full'
-        shell: bash
-        run: |
-          D=tactics2d/data/checkpoints
-          for f in bits/bits_planner_nusc_resnet50.ckpt bits/bits_predictor_nusc_resnet18.ckpt \
-                   intersim/relation_predictor_waymo.pt \
-                   smart/motion_codebook.pkl smart/map_codebook.pkl smart/smart_waymo_ep0.pt; do
-            test -f "$D/$f" || { echo "missing: $f"; exit 1; }
-          done
+        run: >-
+          python .github/scripts/prepare_behavior_assets.py
+          ${{ steps.behavior-assets.outputs.cache-hit != 'true' && '--download' || '' }}
 
       - name: Run Pytest
         env:
           TEST_SUITE: ${{ needs.authorize-test-modules.outputs.suite }}
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
         shell: bash
         run: |
-          mkdir -p ./tests/runtime
           if [[ "$TEST_SUITE" == public ]]; then
             python -m pytest tests -m "not private_data"
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            python .github/scripts/run_module_tests.py --cov
           else
-            python -m pytest tests --cov=tactics2d --cov-report=xml
+            python .github/scripts/run_module_tests.py
           fi
 
       - name: Upload coverage to Codecov (Ubuntu only)
@@ -188,7 +157,32 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      contents: read
     steps:
+      - name: Require authorization and the applicable test matrix
+        env:
+          AUTHORIZATION: ${{ needs.authorize-test-modules.result }}
+          TEST_SUITE: ${{ needs.authorize-test-modules.outputs.suite }}
+          MATRIX_RESULT: ${{ needs.test-modules.result }}
+        run: |
+          if [[ "$AUTHORIZATION" != success ]]; then
+            echo "::error::The test matrix was not authorized for this run."
+            exit 1
+          fi
+          if [[ "$TEST_SUITE" != fork && "$MATRIX_RESULT" != success ]]; then
+            echo "::error::Test Modules matrix result: $MATRIX_RESULT"
+            exit 1
+          fi
+
+      - name: Check out the fork result checker from the PR base commit
+        if: needs.authorize-test-modules.outputs.suite == 'fork'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/check_fork_result.js
+          sparse-checkout-cone-mode: false
+
       - name: Require the isolated test result for this fork and label event
         if: needs.authorize-test-modules.outputs.suite == 'fork'
         timeout-minutes: 60
@@ -196,50 +190,5 @@ jobs:
         with:
           retries: 3
           script: |
-            const { pull_request: pr, sender } = context.payload;
-            const title = `Fork #${pr.number} ${pr.head.sha} ${pr.updated_at} safe to test`;
-            const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-            let run;
-            for (let attempt = 0; attempt < 12 && !run; attempt++) {
-              const { data } = await github.rest.actions.listWorkflowRuns({
-                ...context.repo, workflow_id: 'test_fork.yml', event: 'pull_request_target',
-                actor: sender.login, per_page: 100,
-              });
-              run = data.workflow_runs.find(item => item.display_title === title);
-              if (!run) await sleep(10000);
-            }
-            if (!run) {
-              return core.setFailed('No matching fork run. Check the pull_request_target policy.');
-            }
-            core.info(`Isolated tests: ${run.html_url}`);
-            while (run.status !== 'completed') {
-              await sleep(30000);
-              run = (await github.rest.actions.getWorkflowRun({
-                ...context.repo, run_id: run.id,
-              })).data;
-            }
-            if (run.conclusion !== 'success') {
-              return core.setFailed(`Isolated tests: ${run.conclusion}`);
-            }
-            // A workflow with only skipped jobs can also report success.
-            const { data } = await github.rest.actions.listJobsForWorkflowRun({
-              ...context.repo, run_id: run.id,
-            });
-            if (!data.jobs.some(job => job.name === 'test-reviewed-fork' && job.conclusion === 'success')) {
-              core.setFailed('The isolated test job did not pass.');
-            }
-
-      - name: Require an authorized, successful test matrix
-        if: needs.authorize-test-modules.outputs.suite != 'fork'
-        env:
-          AUTHORIZATION: ${{ needs.authorize-test-modules.result }}
-          MATRIX_RESULT: ${{ needs.test-modules.result }}
-        run: |
-          if [[ "$AUTHORIZATION" != success ]]; then
-            echo "::error::The test matrix was not authorized for this run."
-            exit 1
-          fi
-          if [[ "$MATRIX_RESULT" != success ]]; then
-            echo "::error::Test Modules matrix result: $MATRIX_RESULT"
-            exit 1
-          fi
+            const checkForkResult = require('./.github/scripts/check_fork_result.js');
+            await checkForkResult({ github, context, core });

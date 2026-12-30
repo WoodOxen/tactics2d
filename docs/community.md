@@ -2,19 +2,16 @@
 
 ## Discord Group
 
-We have a Discord server for the community to discuss, ask questions, and make contribution. You can join the server by clicking the following link.
-
-<iframe src="https://discordapp.com/widget?id=1209363816912126003&theme=system" width="700" height="350" allowtransparency="true" frameborder="0" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"></iframe>
+Ask questions on [Discord](https://discordapp.com/widget?id=1209363816912126003&theme=system) or [report an issue](https://github.com/WoodOxen/tactics2d/issues).
 
 ## How to Contribute
 
-We welcome contributions from the community. If you are interested in contributing to the development of `tactics2d`, please follow [Google's Python Style Guide](https://google.github.io/styleguide/pyguide.html) when coding and writing documentation. We have already supported an auto-check for the code style and documentation style. You can use the following commands to check the code style and documentation style.
+We welcome contributions from the community. Follow the [project conventions](https://github.com/WoodOxen/tactics2d/blob/master/AGENTS.md) and [select tests for your change](https://github.com/WoodOxen/tactics2d/blob/master/tests/README.md).
+Run the repository checks from the project root.
 
+<!-- --8<-- [start:checks] -->
 ```shell
-pip install pre-commit
-pre-commit run --all-files
+python -m pip install pre-commit
+python -m pre_commit run --all-files
 ```
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=WoodOxen/Tactics2d&type=Timeline)](https://star-history.com/#WoodOxen/Tactics2d&Timeline)
+<!-- --8<-- [end:checks] -->

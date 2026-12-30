@@ -13,6 +13,7 @@ from gymnasium import spaces
 from gymnasium.error import InvalidAction, ResetNeeded
 
 from tactics2d.participant.element import Vehicle
+from tactics2d.physics import VehicleControl
 from tactics2d.scenario import Scenario
 from tactics2d.traffic import ScenarioReplay, ScenarioStatus
 
@@ -102,12 +103,10 @@ class ScenarioEnv(gym.Env):
             raise ResetNeeded("Call reset() before stepping ScenarioEnv")
         if not self.action_space.contains(action):
             raise InvalidAction(f"Expected (steering, acceleration), got {action!r}")
-        steering, accel = action
         manager = self.scenario_manager
-        state, _, _ = self._model.step(
-            manager.agent.current_state, float(accel), float(steering), interval=manager.step_size
-        )
-        observation, info = self._observation(manager.update(state))
+        control = VehicleControl(*map(float, action))
+        step = self._model.step(manager.agent.current_state, control, interval=manager.step_size)
+        observation, info = self._observation(manager.update(step.next_state))
         done = manager.scenario_status == ScenarioStatus.COMPLETED
         self._ready = not done
         return observation, -(info["position_error_m"] or 0.0), done, False, info

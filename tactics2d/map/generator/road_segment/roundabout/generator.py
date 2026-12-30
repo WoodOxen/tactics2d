@@ -45,10 +45,94 @@ from .ring import (
 _APPROACH_RADIAL_DEFLECTION = 0.0
 
 
-# Roundabout entry angle phi is measured between the entering vehicle path and
-# the circulating path at the yield line.  A single fixed value creates a
-# visible pinch on some circle/arm combinations, so each throat searches this
-# accepted design envelope for the smoothest non-reversing connection.
+def _build_connector_bundle(
+    kind,
+    arm,
+    arm_idx,
+    contact_offset,
+    *,
+    center,
+    ring_radius,
+    ring_lane_count,
+    lane_width,
+    speed_limit,
+    step_size,
+    id_counter,
+):
+    """Yield ring index, contact angle in radians, lane, roadlines and next ID in arm order."""
+    entering = kind == "entry"
+    lane_count = arm["incoming_lane_count" if entering else "outgoing_lane_count"]
+    arm_point = arm["in_point" if entering else "out_point"]
+    arm_heading = arm["in_heading" if entering else "out_heading"]
+    arm_width = arm["lane_width"]
+    arm_angle = arm["heading_outward"] % (2.0 * np.pi)
+    contact_angle = arm_angle + contact_offset if entering else arm_angle - contact_offset
+
+    # Narrow arms use the outermost ring lanes. Fit a shared reference between
+    # carriageway centers, then offset it without pinching the bundle at the ring.
+    first_ring_lane = ring_lane_count - lane_count
+    lane_centers = np.arange(lane_count) + 0.5
+    arm_points = arm_point - (lane_centers * arm_width)[:, None] * spatial.left_normal(arm_heading)
+    radii = ring_radius + (first_ring_lane + lane_centers) * lane_width
+    ring_points = center + radii[:, None] * spatial.heading_unit(contact_angle)
+    arm_mean = np.mean(arm_points, axis=0)
+    ring_mean = np.mean(ring_points, axis=0)
+    circulating_heading = contact_angle + np.pi / 2.0
+    turn = adaptive_connection_angle(
+        kind, arm_mean, arm_heading, ring_mean, circulating_heading, step_size
+    )
+    if entering:
+        start_heading, end_heading = arm_heading, circulating_heading + turn
+        starts, ends = arm_points, ring_points
+        start_mean, end_mean = arm_mean, ring_mean
+    else:
+        start_heading, end_heading = circulating_heading - turn, arm_heading
+        starts, ends = ring_points, arm_points
+        start_mean, end_mean = ring_mean, arm_mean
+    reference = build_connector_centerline(
+        kind, start_mean, start_heading, end_mean, end_heading, step_size
+    )
+
+    for lane_i, (start, end) in enumerate(zip(starts, ends)):
+        ring_lane_i = first_ring_lane + lane_i
+        bundle_offset = (0.5 * (lane_count - 1) - lane_i) * arm_width
+        centerline = build_bundle_lane_centerline(reference, bundle_offset, start, end, kind)
+        # Pin the road side to the socket and the opposite side to its actual
+        # ring contact. Adjacent lanes may meet the ring at different angles.
+        contact = centerline[-1 if entering else 0]
+        dx, dy = contact - center
+        angle = float(np.arctan2(dy, dx))
+        radial = spatial.heading_unit(angle)
+        ring_boundaries = (
+            center + (ring_radius + ring_lane_i * lane_width) * radial,
+            center + (ring_radius + (ring_lane_i + 1) * lane_width) * radial,
+        )
+        lane, markings, id_counter = build_connector_lane(
+            kind,
+            start if entering else contact,
+            start_heading,
+            contact if entering else end,
+            end_heading,
+            arm_width,
+            arm["speed_limit"],
+            speed_limit,
+            arm_idx,
+            lane_i,
+            id_counter,
+            centerline=centerline,
+            start_boundary_points=None if entering else ring_boundaries,
+            end_boundary_points=ring_boundaries if entering else None,
+        )
+        lane.custom_tags.update(
+            {
+                f"{kind}_angle_deg": float(np.rad2deg(turn)),
+                "approach_radial_deflection_deg": float(np.rad2deg(_APPROACH_RADIAL_DEFLECTION)),
+                "ring_lane_index": ring_lane_i,
+                "bundle_offset_m": float(bundle_offset),
+            }
+        )
+        unwrapped_angle = arm_angle + spatial.normalize_angle(angle - arm_angle)
+        yield ring_lane_i, unwrapped_angle, lane, markings, id_counter
 
 
 def _roundabout_build(
@@ -150,8 +234,7 @@ def _roundabout_build(
 
     # Contacts close to the opening edges create useful approach deflection
     # and keep entry/exit curves local to their arm.
-    entry_offsets = [0.9 * angle for angle in opening_half_angles]
-    exit_offsets = [0.9 * angle for angle in opening_half_angles]
+    contact_offsets = [0.9 * angle for angle in opening_half_angles]
 
     ring_lanes, ring_roadlines, ring_lanes_by_key, id_counter = build_ring_sections(
         center=center,
@@ -176,193 +259,37 @@ def _roundabout_build(
     exit_contact_angles: dict[tuple[int, int], float] = {}
 
     for arm_idx, arm in enumerate(normalized_arms):
-        h_in = float(arm["in_heading"])
-        h_out = float(arm["out_heading"])
-        in_point = np.asarray(arm["in_point"], dtype=float)
-        out_point = np.asarray(arm["out_point"], dtype=float)
-        incoming_lane_count = int(arm["incoming_lane_count"])
-        outgoing_lane_count = int(arm["outgoing_lane_count"])
-        arm_lane_width = float(arm["lane_width"])
-        arm_speed = float(arm["speed_limit"])
-
-        in_normal = spatial.left_normal(h_in)
-        out_normal = spatial.left_normal(h_out)
-        arm_angle = float(arm["heading_outward"]) % (2.0 * np.pi)
-
-        entry_lane_count = min(incoming_lane_count, ring_lane_count)
-        entry_ring_start = ring_lane_count - entry_lane_count
-        entry_angle = arm_angle + entry_offsets[arm_idx]
-        entry_circulating_heading = entry_angle + np.pi / 2.0
-        representative_entry_points = [
-            in_point - (lane_i + 0.5) * arm_lane_width * in_normal
-            for lane_i in range(entry_lane_count)
-        ]
-        representative_entry_contacts = [
-            center
-            + (ring_radius + (entry_ring_start + lane_i + 0.5) * lane_width)
-            * np.array([np.cos(entry_angle), np.sin(entry_angle)], dtype=float)
-            for lane_i in range(entry_lane_count)
-        ]
-        adaptive_entry_angle = adaptive_connection_angle(
-            "entry",
-            np.mean(representative_entry_points, axis=0),
-            h_in,
-            np.mean(representative_entry_contacts, axis=0),
-            entry_circulating_heading,
-            step_size,
-        )
-        entry_heading = entry_circulating_heading + adaptive_entry_angle
-        entry_reference = build_connector_centerline(
-            "entry",
-            np.mean(representative_entry_points, axis=0),
-            h_in,
-            np.mean(representative_entry_contacts, axis=0),
-            entry_heading,
-            step_size,
-        )
-        for lane_i in range(entry_lane_count):
-            ring_lane_i = entry_ring_start + lane_i
-            ring_center_radius = ring_radius + (ring_lane_i + 0.5) * lane_width
-
-            entry_contact = center + ring_center_radius * np.array(
-                [np.cos(entry_angle), np.sin(entry_angle)], dtype=float
-            )
-            arm_entry_pt = in_point - (lane_i + 0.5) * arm_lane_width * in_normal
-            bundle_offset = (0.5 * (entry_lane_count - 1) - lane_i) * arm_lane_width
-            entry_centerline = build_bundle_lane_centerline(
-                entry_reference, bundle_offset, arm_entry_pt, entry_contact, "entry"
-            )
-            actual_entry_contact = entry_centerline[-1]
-            actual_entry_angle = float(
-                np.arctan2(actual_entry_contact[1] - center[1], actual_entry_contact[0] - center[0])
-            )
-            entry_radial = np.array(
-                [np.cos(actual_entry_angle), np.sin(actual_entry_angle)], dtype=float
-            )
-            entry_ring_boundaries = (
-                center + (ring_radius + ring_lane_i * lane_width) * entry_radial,
-                center + (ring_radius + (ring_lane_i + 1) * lane_width) * entry_radial,
-            )
-
-            entry_lane, entry_rls, id_counter = build_connector_lane(
-                "entry",
-                arm_entry_pt,
-                h_in,
-                actual_entry_contact,
-                entry_heading,
-                arm_lane_width,
-                arm_speed,
-                speed_limit,
+        for kind, lane_ids, arm_lanes, angles in (
+            ("entry", entering_lane_ids, entry_lanes, entry_contact_angles),
+            ("exit", exiting_lane_ids, exit_lanes, exit_contact_angles),
+        ):
+            bundle = _build_connector_bundle(
+                kind,
+                arm,
                 arm_idx,
-                lane_i,
-                id_counter,
-                centerline=entry_centerline,
-                end_boundary_points=entry_ring_boundaries,
+                contact_offsets[arm_idx],
+                center=center,
+                ring_radius=ring_radius,
+                ring_lane_count=ring_lane_count,
+                lane_width=lane_width,
+                speed_limit=speed_limit,
+                step_size=step_size,
+                id_counter=id_counter,
             )
-            lanes.append(entry_lane)
-            roadlines.extend(entry_rls)
-            entry_lane.custom_tags["entry_angle_deg"] = float(np.rad2deg(adaptive_entry_angle))
-            entry_lane.custom_tags["approach_radial_deflection_deg"] = float(
-                np.rad2deg(_APPROACH_RADIAL_DEFLECTION)
-            )
-            entry_lane.custom_tags["ring_lane_index"] = ring_lane_i
-            entry_lane.custom_tags["bundle_offset_m"] = float(bundle_offset)
-            entering_lane_ids[arm_idx].append(entry_lane.id_)
-            entry_lanes[(arm_idx, ring_lane_i)] = entry_lane
-            entry_contact_angles[(arm_idx, ring_lane_i)] = arm_angle + float(
-                spatial.normalize_angle(actual_entry_angle - arm_angle)
-            )
-
-        exit_lane_count = min(outgoing_lane_count, ring_lane_count)
-        exit_ring_start = ring_lane_count - exit_lane_count
-        exit_angle = arm_angle - exit_offsets[arm_idx]
-        exit_circulating_heading = exit_angle + np.pi / 2.0
-        representative_exit_points = [
-            out_point - (lane_i + 0.5) * arm_lane_width * out_normal
-            for lane_i in range(exit_lane_count)
-        ]
-        representative_exit_contacts = [
-            center
-            + (ring_radius + (exit_ring_start + lane_i + 0.5) * lane_width)
-            * np.array([np.cos(exit_angle), np.sin(exit_angle)], dtype=float)
-            for lane_i in range(exit_lane_count)
-        ]
-        adaptive_exit_angle = adaptive_connection_angle(
-            "exit",
-            np.mean(representative_exit_points, axis=0),
-            h_out,
-            np.mean(representative_exit_contacts, axis=0),
-            exit_circulating_heading,
-            step_size,
-        )
-        exit_heading = exit_circulating_heading - adaptive_exit_angle
-        exit_reference = build_connector_centerline(
-            "exit",
-            np.mean(representative_exit_contacts, axis=0),
-            exit_heading,
-            np.mean(representative_exit_points, axis=0),
-            h_out,
-            step_size,
-        )
-        for lane_i in range(exit_lane_count):
-            ring_lane_i = exit_ring_start + lane_i
-            ring_center_radius = ring_radius + (ring_lane_i + 0.5) * lane_width
-            exit_contact = center + ring_center_radius * np.array(
-                [np.cos(exit_angle), np.sin(exit_angle)], dtype=float
-            )
-            arm_exit_pt = out_point - (lane_i + 0.5) * arm_lane_width * out_normal
-            bundle_offset = (0.5 * (exit_lane_count - 1) - lane_i) * arm_lane_width
-            exit_centerline = build_bundle_lane_centerline(
-                exit_reference, bundle_offset, exit_contact, arm_exit_pt, "exit"
-            )
-            actual_exit_contact = exit_centerline[0]
-            actual_exit_angle = float(
-                np.arctan2(actual_exit_contact[1] - center[1], actual_exit_contact[0] - center[0])
-            )
-            exit_radial = np.array(
-                [np.cos(actual_exit_angle), np.sin(actual_exit_angle)], dtype=float
-            )
-            exit_ring_boundaries = (
-                center + (ring_radius + ring_lane_i * lane_width) * exit_radial,
-                center + (ring_radius + (ring_lane_i + 1) * lane_width) * exit_radial,
-            )
-
-            exit_lane, exit_rls, id_counter = build_connector_lane(
-                "exit",
-                actual_exit_contact,
-                exit_heading,
-                arm_exit_pt,
-                h_out,
-                arm_lane_width,
-                arm_speed,
-                speed_limit,
-                arm_idx,
-                lane_i,
-                id_counter,
-                centerline=exit_centerline,
-                start_boundary_points=exit_ring_boundaries,
-            )
-            lanes.append(exit_lane)
-            roadlines.extend(exit_rls)
-            exit_lane.custom_tags["exit_angle_deg"] = float(np.rad2deg(adaptive_exit_angle))
-            exit_lane.custom_tags["approach_radial_deflection_deg"] = float(
-                np.rad2deg(_APPROACH_RADIAL_DEFLECTION)
-            )
-            exit_lane.custom_tags["ring_lane_index"] = ring_lane_i
-            exit_lane.custom_tags["bundle_offset_m"] = float(bundle_offset)
-            exiting_lane_ids[arm_idx].append(exit_lane.id_)
-            exit_lanes[(arm_idx, ring_lane_i)] = exit_lane
-            exit_contact_angles[(arm_idx, ring_lane_i)] = arm_angle + float(
-                spatial.normalize_angle(actual_exit_angle - arm_angle)
-            )
+            for ring_lane_i, angle, lane, markings, id_counter in bundle:
+                lanes.append(lane)
+                roadlines.extend(markings)
+                lane_ids[arm_idx].append(lane.id_)
+                arm_lanes[arm_idx, ring_lane_i] = lane
+                angles[arm_idx, ring_lane_i] = angle
 
     opening_lanes, opening_roadlines, id_counter = build_ring_openings(
         center=center,
         arms=normalized_arms,
         sorted_arm_indices=sorted_indices,
         opening_half_angles=opening_half_angles,
-        entry_offsets=entry_offsets,
-        exit_offsets=exit_offsets,
+        entry_offsets=contact_offsets,
+        exit_offsets=contact_offsets,
         entry_contact_angles=entry_contact_angles,
         exit_contact_angles=exit_contact_angles,
         entry_lanes=entry_lanes,

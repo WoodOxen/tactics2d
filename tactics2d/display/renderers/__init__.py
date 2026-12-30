@@ -3,17 +3,22 @@
 
 """Renderer module."""
 
+from typing import TYPE_CHECKING
+
+from tactics2d.utils.lazy_imports import lazy_exports
 
 from .config import COLOR_PALETTE, DEFAULT_COLOR, DEFAULT_ORDER
-from .matplotlib.renderer import MatplotlibRenderer
-from .pygame.manager import RenderManager
-from .pygame.renderer import PygameRenderer
 
-__all__ = [
-    "MatplotlibRenderer",
-    "RenderManager",
-    "PygameRenderer",
-    "COLOR_PALETTE",
-    "DEFAULT_COLOR",
-    "DEFAULT_ORDER",
-]
+if TYPE_CHECKING:
+    from .matplotlib.renderer import MatplotlibRenderer
+    from .pygame.manager import RenderManager
+    from .pygame.renderer import PygameRenderer
+
+_LAZY = {
+    "MatplotlibRenderer": ".matplotlib.renderer",
+    "RenderManager": ".pygame.manager",
+    "PygameRenderer": ".pygame.renderer",
+}
+
+__getattr__, __dir__ = lazy_exports(globals(), _LAZY)
+__all__ = ["COLOR_PALETTE", "DEFAULT_COLOR", "DEFAULT_ORDER", *_LAZY]

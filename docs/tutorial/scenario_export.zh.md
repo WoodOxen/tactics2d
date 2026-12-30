@@ -1,68 +1,81 @@
-# 导出独立场景
+# 导出独立场景 {#_1}
 
-## 从解析器导出
+## 构建并回放一个窗口 {#build-a-window}
 
-下面的 `people, times` 来自 `parse_trajectory()`，`map_` 来自 `parse_map()`，没有地图时传 `None`。每份原始录制使用唯一且稳定的字符串 `recording_id`，同一录制分批处理时沿用同一个 ID 和时间原点。
+将环境变量 `AV2_SCENE` 设为一段 Argoverse 2（AV2）录制的目录，其中应有一个轨迹 Parquet 文件。
+安装 Tactics2D 后，在空目录里运行下面整段代码。它会把第一个窗口保存为 `window.tactics`，
+再从文件读回场景，逐帧打印时间戳和当前参与者 ID。这个例子无需地图。
 
-```python
-from tactics2d.scenario import (
-    MapFilter, ParticipantFilter, Region, Scenario, ScenarioBuilder, validate_manifests,
-)
+如果录制从 0 毫秒开始，应看到 40 行输出，从 0 到 3900 毫秒。
+[构造器](../api/scenario.zh.md#tactics2d.scenario.ScenarioBuilder)的输入包含首尾观测，
+保存的窗口则是左闭右开的 `[0, 4000)` 毫秒，下一窗从 4000 毫秒开始。
 
-builder = ScenarioBuilder(people, map_, times, recording_id="av2/recording-01")
-manifest = builder.export(
-    "samples", duration_s=4, fps=10, format="tactics", workers=2,
-    ego_id="AV",
-    region=lambda actors: Region.from_trajectory(actors["AV"].trajectory, buffer_m=15),
-    participant_filter=ParticipantFilter(buffer_m=5),
-    map_filter=MapFilter(buffer_m=10, topology_depth=1),
-)
-print(validate_manifests(manifest))
-```
+## 批量导出录制 {#export-a-recording}
 
-[可运行的 Argoverse 2 转换脚本](export_scenario.py) 接受一个包含单个 Parquet 和地图 JSON 的场景目录。安装项目后，在仓库根目录执行以下命令。导出目标必须为空目录或新目录。
+<span id="_2"></span>
+要批量导出带地图的场景，请把对应的地图 JSON 和轨迹 Parquet 文件放在同一目录下。
+在仓库根目录执行以下命令，输出目录 `samples` 应为空或尚未创建。
 
-```bash
-python docs/tutorial/export_scenario.py "$AV2_SCENE" samples --workers 2
-```
+--8<-- "docs/tutorial/scenario_export.md:cli"
 
-可选参数 `--format pt` 需要 PyTorch。`--config` 支持 TacticsNet 的 YAML 转换配置（需要 PyYAML）和研究用 JSON 配置。也可直接将配置字典传给 `builder.export_config(output_dir, config)`。
+[导出脚本](scenario_export.py)会打印窗口数量和首个样本的时间范围。
+[回放脚本](scenario_replay.py)读取 `samples/manifest.csv`，回放第一个窗口。
+下面介绍如何用两个脚本中的函数调整各个步骤。
 
-- YAML 读取 `data_processing.target_FPS`（Hz）、`scenario_time_length`（毫秒）、可选的 `target_frame_length` 和 `stride_ms`（毫秒）。帧周期须与帧率一致。
-- JSON 使用 `sample_rate_hz` 和 `history_steps + future_steps` 计算总时长。10 Hz 下 10 + 30 步生成 4 秒，30 + 50 步生成 8 秒。忽略原配置中的数据路径、输出目录和模型参数。具体的历史、未来、训练集与测试集划分由使用者决定。
+## 解析录制 {#parse-a-recording}
 
-## 选择参与者和地图
+将两个文件路径交给 [AV2 解析器](../api/dataset_parser.zh.md#tactics2d.dataset_parser.Argoverse2Parser)。
+同一录制跨批次沿用相同的 ID 和时间原点，方便[校验清单](../api/scenario.zh.md#tactics2d.scenario.validate_manifests)时发现时间重叠。
 
-示例先给主车整窗轨迹增加 15 米缓冲区。参与者中心点在任一观测帧进入核心区外扩 5 米的范围，即可保留整窗可用轨迹。地图在核心区外扩 10 米，再补一跳相邻车道。主车作为必选对象保留。
+换用[其他解析器](../api/dataset_parser.zh.md)时，先确认筛选结果非空。
+数据集未提供尺寸时，可查阅[参与者默认值](../api/participant.zh.md#templates-for-traffic-participants)。
+使用 LevelX 时，将[录制元数据](../api/dataset_parser.zh.md#tactics2d.dataset_parser.LevelXParser.parse_recording)中的
+`map_config` 交给 [Lanelet2 地图解析器](../api/map.zh.md#tactics2d.map.parser.OSMParser)。
 
-如果预测任务禁止使用未来信息，应给 `Region.from_trajectory` 设置观测区间 `time_range`，并把参与者筛选和目标选择也限制在已观测时段。清单只能按录制 ID 和时间查重，无法识别更名的重复录制或上游泄漏。
+## 选择参与者和地图 {#choose-participants-and-map-coverage}
 
-## 读取并标注样本
+<span id="_3"></span>
+要查看已加载样本中的车辆，可直接调用 [ParticipantFilter.select](../api/scenario.zh.md#tactics2d.scenario.ParticipantFilter.select)。
+筛选结果引用原有参与者，请只读使用。
 
-```python
-import csv
+## 调整批量导出设置 {#export-windows}
 
-with manifest.open(encoding="utf-8", newline="") as f:
-    first = next(csv.DictReader(f))
-scene = Scenario.load(manifest.parent / first["file"])
-scene.set_ego("AV")
-scene.set_targets(["AV"])
-scene.add_group("focus", ["AV"])
-print(scene.ego.get_state(scene.ego.trajectory.first_frame).location)
-print(scene.validate())
-scene.visualize(labels=True)
-scene.save("annotated.pt")  # 可改用 annotated.tactics
-```
+示例要求每个窗口都包含 AV2 主车（`AV`）。先沿主车轨迹划定缓冲区，
+再为中心点进入扩展区域的参与者保留整窗轨迹，并用 [MapFilter](../api/map.zh.md#tactics2d.map.extraction.MapFilter) 补齐邻近车道。
 
-## 回放第一段
+预测任务中，使用主车整窗轨迹可能泄漏未来信息。请将
+[Region.from_trajectory](../api/scenario.zh.md#tactics2d.scenario.Region.from_trajectory)
+限制在观测区间内，参与者和目标的筛选也只使用已观测的历史。
 
-```python
-from tactics2d.traffic import ScenarioReplay
+使用 `--format pt` 导出 PyTorch 文件。可通过 `--config` 传入 TacticsNet YAML 文件（需要 PyYAML）或研究用 JSON 文件，
+[配置采样频率和时长](../api/scenario.zh.md#tactics2d.scenario.ScenarioBuilder.export_config)。
+只有整批成功才会生成 `manifest.csv`。导出失败时请先检查残留文件，再用空目录重试。
 
-replay = ScenarioReplay(scene)
-print(replay.frame, list(replay.get_observation()))
-states = replay.update()
-print(replay.frame, list(states))
-```
+## 读取单个样本 {#read-one-file}
 
-可继续使用[行为模型](../api/behavior.zh.md)、[回放管理器](../api/traffic.zh.md)或[主车跟踪环境](../api/envs.zh.md)。接口限制见[场景制样](../api/scenario.zh.md)。
+<span id="_4"></span>
+从清单中读取第一条记录，即使并行导出也能按源时间顺序找到首个样本。
+
+## 标注样本 {#annotate}
+
+要将 AV2 主车标为预测目标，把读出的场景和新文件名传给 `annotate`。
+该函数会修改内存中的场景，另存标注后的副本。
+
+## 回放第一段 {#replay-the-first-window}
+
+<span id="_5"></span>
+[ScenarioReplay](../api/traffic.zh.md#tactics2d.traffic.ScenarioReplay) 初始化时已到达首帧。
+先读取当前观测，再逐帧推进。只有一帧的样本此时已完成回放。
+回放脚本用下面的迭代器依次返回每一帧的时间戳和状态。
+
+## nuScenes {#nuscenes}
+
+读取实测位姿用 [parse_trajectory](../api/dataset_parser.zh.md#tactics2d.dataset_parser.NuScenesParser.parse_trajectory)。
+离线回放时，将数据集根目录和新的 `.tactics` 路径传给 `nuscenes_window`，示例默认读取 trainval 数据。
+按时间筛选时保留窗口后的下一关键帧，[to_scenario](../api/dataset_parser.zh.md#tactics2d.dataset_parser.NuScenesRecording.to_scenario)
+可能用它为最后一帧插值和估算速度。将生成的场景交给 `replay`，即可离线回放。
+
+## 后续操作 {#next-steps}
+
+接下来可以[在浏览器中回放](browser_frontend.zh.md#replay-a-native-scenario)、
+[使用 ScenarioEnv 跟踪主车](../api/envs.zh.md#tactics2d.envs.ScenarioEnv)，或了解[行为模型](../api/behavior.zh.md)。

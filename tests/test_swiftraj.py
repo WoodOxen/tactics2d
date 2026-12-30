@@ -12,6 +12,7 @@ import polars as pl
 import pytest
 
 from tactics2d.dataset_parser import SWIFTrajParser, TrajectoryParseResult
+from tactics2d.scenario import Scenario, ScenarioBuilder
 from tools.swiftraj.build_map import build
 
 pytestmark = pytest.mark.dataset_parser
@@ -96,6 +97,24 @@ def test_formats_and_timestamps(recording, extension, fps):
     empty = recording([0, 1], [0.0, 1.0], imputed=[1, 1], dt=1 / fps).with_suffix(extension)
     assert parser.get_time_range(empty) == (math.inf, -math.inf)
     assert parser.parse_trajectory(empty) == ({}, (math.inf, -math.inf))
+
+
+def test_scenario_export_preserves_recording_clock_and_gaps(recording, tmp_path):
+    source = recording(range(5), [0.0, 1.0, 2.0, 3.0, 4.0], imputed=[0, 0, 1, 0, 0]).with_suffix(
+        ".zip"
+    )
+    result = SWIFTrajParser().parse_trajectory(source, time_range=(100, 400))
+    builder = ScenarioBuilder(result.participants, time_range=result.time_range)
+    scene = builder.build(start_time_ms=100, duration_s=0.4, fps=10, ego_id=7)
+    path = tmp_path / "window.tactics"
+    scene.save(path)
+    restored = Scenario.load(path)
+
+    assert restored.time_range == (100, 500)
+    assert restored.ego.trajectory.frames == [100, 300, 400]
+    assert restored.ego.get_state(100).vx == pytest.approx(10)
+    assert restored.ego.get_state(300).vx == 0
+    assert restored.interpolated_frames == {}
 
 
 def test_causal_filter_and_gaps(recording):

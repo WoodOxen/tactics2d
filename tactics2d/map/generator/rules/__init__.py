@@ -2,7 +2,3 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Road marking rules for map generators."""
-
-from .lane_marking_rules import get_standard, set_standard
-
-__all__ = ["get_standard", "set_standard"]

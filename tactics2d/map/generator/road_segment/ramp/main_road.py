@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from tactics2d.geometry import polyline
-from tactics2d.map.element import Lane, LaneRelationship, RoadLine
+from tactics2d.map.element import Lane, RoadLine
 from tactics2d.map.generator.rules.lane_marking_rules import (
     get_roadline_render_kwargs,
     one_way_boundary_token,
@@ -21,8 +21,8 @@ from tactics2d.map.generator.rules.lane_marking_rules import (
 
 from ..boundary import boundary_offset
 from ..elements import (
-    add_ordered_lane_neighbors,
-    build_lane_from_boundaries,
+    build_lane_with_markings,
+    build_parallel_lanes,
     build_roadline_from_points,
     build_segmented_roadline,
 )
@@ -81,22 +81,27 @@ def build_freeway_main_road(
     Returns:
         Main-road geometry with an empty ``backward_lanes`` collection.
     """
-    lanes: list[Lane] = []
     roadlines: list[RoadLine] = []
 
-    boundary_num = lane_count + 1
+    boundary_count = lane_count + 1
     boundary_pts = [
         polyline.offset(center_pts, boundary_offset(i, lane_count, lane_width))
-        for i in range(boundary_num)
+        for i in range(boundary_count)
     ]
     boundary_line_ids: list[list[str]] = []
+    main_tags = {
+        "module": "ramp",
+        "submodule": "main",
+        "main_road_type": "freeway",
+        "direction": "forward",
+    }
 
     for boundary_idx, pts in enumerate(boundary_pts):
         is_left_edge = boundary_idx == 0
         is_right_edge = boundary_idx == lane_count
 
         marking_kwargs = get_roadline_render_kwargs(
-            one_way_boundary_token(boundary_idx, boundary_num)
+            one_way_boundary_token(boundary_idx, boundary_count)
         )
         if is_left_edge:
             side = "left"
@@ -114,38 +119,14 @@ def build_freeway_main_road(
             marking_kwargs,
             id_counter,
             step_size,
-            {
-                "module": "ramp",
-                "submodule": "main",
-                "main_road_type": "freeway",
-                "direction": "forward",
-                "boundary_index": boundary_idx,
-                "side": side,
-            },
+            {**main_tags, "boundary_index": boundary_idx, "side": side},
         )
         roadlines.extend(generated_roadlines)
         boundary_line_ids.append(generated_ids)
 
-    for i in range(lane_count):
-        lane = build_lane_from_boundaries(
-            id_=id_counter,
-            left_points=boundary_pts[i],
-            right_points=boundary_pts[i + 1],
-            left_roadline_ids=boundary_line_ids[i],
-            right_roadline_ids=boundary_line_ids[i + 1],
-            speed_limit=speed_limit,
-            custom_tags={
-                "module": "ramp",
-                "submodule": "main",
-                "main_road_type": "freeway",
-                "direction": "forward",
-                "lane_index": i,
-            },
-        )
-        id_counter += 1
-        lanes.append(lane)
-
-    add_ordered_lane_neighbors(lanes)
+    lanes, id_counter = build_parallel_lanes(
+        id_counter, boundary_pts, boundary_line_ids, speed_limit=speed_limit, custom_tags=main_tags
+    )
 
     if ramp_side == "right":
         attach_boundary = boundary_pts[-1]
@@ -191,8 +172,10 @@ def build_urban_main_road(
     Returns:
         Main-road geometry with forward and backward lanes populated.
     """
-    lanes: list[Lane] = []
     roadlines: list[RoadLine] = []
+    main_tags = {"module": "ramp", "submodule": "main", "main_road_type": "urban"}
+    forward_tags = {**main_tags, "direction": "forward"}
+    backward_tags = {**main_tags, "direction": "backward"}
 
     center_roadline = build_roadline_from_points(
         id_=id_counter,
@@ -200,13 +183,7 @@ def build_urban_main_road(
         marking_kwargs=get_roadline_render_kwargs(
             two_way_centerline_token(forward_lane_count, backward_lane_count, no_passing=True)
         ),
-        custom_tags={
-            "module": "ramp",
-            "submodule": "main",
-            "main_road_type": "urban",
-            "marking_role": "centerline",
-            "boundary_index": 0,
-        },
+        custom_tags={**main_tags, "marking_role": "centerline", "boundary_index": 0},
     )
     id_counter += 1
     roadlines.append(center_roadline)
@@ -230,10 +207,7 @@ def build_urban_main_road(
             id_counter,
             step_size,
             {
-                "module": "ramp",
-                "submodule": "main",
-                "main_road_type": "urban",
-                "direction": "forward",
+                **forward_tags,
                 "boundary_index": boundary_idx,
                 "side": "right" if is_outer_edge else "interior",
             },
@@ -241,28 +215,13 @@ def build_urban_main_road(
         roadlines.extend(generated_roadlines)
         forward_boundary_line_ids.append(generated_ids)
 
-    forward_lanes: list[Lane] = []
-    for i in range(forward_lane_count):
-        lane = build_lane_from_boundaries(
-            id_=id_counter,
-            left_points=forward_boundary_pts[i],
-            right_points=forward_boundary_pts[i + 1],
-            left_roadline_ids=forward_boundary_line_ids[i],
-            right_roadline_ids=forward_boundary_line_ids[i + 1],
-            speed_limit=speed_limit,
-            custom_tags={
-                "module": "ramp",
-                "submodule": "main",
-                "main_road_type": "urban",
-                "direction": "forward",
-                "lane_index": i,
-            },
-        )
-        id_counter += 1
-        forward_lanes.append(lane)
-        lanes.append(lane)
-
-    add_ordered_lane_neighbors(forward_lanes)
+    forward_lanes, id_counter = build_parallel_lanes(
+        id_counter,
+        forward_boundary_pts,
+        forward_boundary_line_ids,
+        speed_limit=speed_limit,
+        custom_tags=forward_tags,
+    )
 
     backward_boundary_pts_raw = [
         polyline.offset(center_pts, i * lane_width) for i in range(backward_lane_count + 1)
@@ -281,10 +240,7 @@ def build_urban_main_road(
             points=pts,
             marking_kwargs=marking_kwargs,
             custom_tags={
-                "module": "ramp",
-                "submodule": "main",
-                "main_road_type": "urban",
-                "direction": "backward",
+                **backward_tags,
                 "boundary_index": boundary_idx,
                 "side": "left" if is_outer_edge else "interior",
             },
@@ -293,38 +249,17 @@ def build_urban_main_road(
         roadlines.append(roadline)
         backward_boundary_line_ids.append([roadline.id_])
 
-    backward_lanes: list[Lane] = []
-    for i in range(backward_lane_count):
-        left_pts = backward_boundary_pts_raw[i][::-1]
-        right_pts = backward_boundary_pts_raw[i + 1][::-1]
-
-        lane = build_lane_from_boundaries(
-            id_=id_counter,
-            left_points=left_pts,
-            right_points=right_pts,
-            left_roadline_ids=backward_boundary_line_ids[i],
-            right_roadline_ids=backward_boundary_line_ids[i + 1],
-            speed_limit=speed_limit,
-            custom_tags={
-                "module": "ramp",
-                "submodule": "main",
-                "main_road_type": "urban",
-                "direction": "backward",
-                "lane_index": i,
-            },
-        )
-        id_counter += 1
-        backward_lanes.append(lane)
-        lanes.append(lane)
-
-    add_ordered_lane_neighbors(
-        backward_lanes,
-        left_relationship=LaneRelationship.RIGHT_NEIGHBOR,
-        right_relationship=LaneRelationship.LEFT_NEIGHBOR,
+    backward_lanes, id_counter = build_parallel_lanes(
+        id_counter,
+        [points[::-1] for points in backward_boundary_pts_raw],
+        backward_boundary_line_ids,
+        speed_limit=speed_limit,
+        custom_tags=backward_tags,
+        reverse_neighbors=True,
     )
 
     return _MainRoadSection(
-        lanes=lanes,
+        lanes=forward_lanes + backward_lanes,
         roadlines=roadlines,
         forward_lanes=forward_lanes,
         backward_lanes=backward_lanes,
@@ -358,34 +293,13 @@ def build_single_lane_from_center(
     Returns:
         Tuple ``(lane, [left_roadline, right_roadline], updated_id_counter)``.
     """
-    left_pts = polyline.offset(center_pts, lane_width / 2.0)
-    right_pts = polyline.offset(center_pts, -lane_width / 2.0)
-
-    left_roadline = build_roadline_from_points(
-        id_=id_counter,
-        points=left_pts,
-        marking_kwargs=left_marking_kwargs,
-        custom_tags={**tags, "side": "left"},
-    )
-    id_counter += 1
-
-    right_roadline = build_roadline_from_points(
-        id_=id_counter,
-        points=right_pts,
-        marking_kwargs=right_marking_kwargs,
-        custom_tags={**tags, "side": "right"},
-    )
-    id_counter += 1
-
-    lane = build_lane_from_boundaries(
-        id_=id_counter,
-        left_points=left_pts,
-        right_points=right_pts,
-        left_roadline_ids=left_roadline.id_,
-        right_roadline_ids=right_roadline.id_,
+    offset = (lane_width / 2.0) * polyline.left_normals(center_pts)
+    return build_lane_with_markings(
+        id_counter,
+        center_pts + offset,
+        center_pts - offset,
+        markings=(left_marking_kwargs, right_marking_kwargs),
+        boundary_tags=(dict(tags, side="left"), dict(tags, side="right")),
         speed_limit=speed_limit,
         custom_tags=tags,
     )
-    id_counter += 1
-
-    return lane, [left_roadline, right_roadline], id_counter

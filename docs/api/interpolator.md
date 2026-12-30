@@ -8,6 +8,10 @@ Use `n_interpolation` for the total sample count per curve, including both endpo
 For a batch of Bézier curves of the same degree, call [`Bezier.get_curves()`](#tactics2d.interpolator.Bezier.get_curves).
 Dubins and Reeds-Shepp paths use `step_size` in metres.
 
+For `Spiral.get_curve`, at distance `s` in metres the signed curvature is
+`start_curvature + gamma * s`. A negative `gamma` decreases curvature.
+The initial heading is in radians, `start_curvature` in m⁻¹ and `gamma` in m⁻².
+
 [Compare Dubins and Reeds-Shepp paths](../tutorial/interpolator_visualization.ipynb) · [Plan a parking maneuver with Reeds-Shepp](../tutorial/train_parking_demo.ipynb)
 
 ::: tactics2d.interpolator

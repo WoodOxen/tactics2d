@@ -6,6 +6,7 @@
 import json
 import math
 import warnings
+from collections.abc import Iterable
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -142,6 +143,16 @@ class SWIFTrajParser:
     axes in metres. Frame zero is time zero, independent of the wall clock.
     Imputed samples and null positions are excluded. Filter history never crosses a missing frame.
 
+    Assemble split volumes before reading. Selected columns are loaded into memory.
+    The first displacement initializes velocity. Subsequent measurements use
+    gains of 0.65 for position and 0.25 for velocity when smoothing is enabled.
+    Use `smooth=False` to inspect measured positions around abrupt changes.
+
+    Example:
+        >>> parser = SWIFTrajParser()
+        >>> bounds = parser.get_time_range("recording.zip")
+        >>> vehicles, actual = parser.parse_trajectory("recording.zip", time_range=(0, 10000))
+
     Args:
         smooth: Apply a causal alpha-beta position/velocity filter before window
             selection. Disable for measured positions and backward differences.
@@ -152,7 +163,7 @@ class SWIFTrajParser:
     def __init__(self, *, smooth: bool = True):
         self.smooth = smooth
 
-    def get_time_range(self, file, folder=".") -> tuple[float, float]:
+    def get_time_range(self, file: str | Path, folder: str | Path = ".") -> tuple[float, float]:
         """Return inclusive observed bounds in ms, or (inf, -inf) for no observations."""
         meta, data = _read(Path(folder) / file)
         period = float(meta["frame_interval"]) * 1000
@@ -162,7 +173,11 @@ class SWIFTrajParser:
         return round(frames.min() * period), round(frames.max() * period)
 
     def parse_trajectory(
-        self, file, folder=".", time_range=None, ids=None
+        self,
+        file: str | Path,
+        folder: str | Path = ".",
+        time_range: tuple[float, float] | None = None,
+        ids: Iterable[int] | None = None,
     ) -> TrajectoryParseResult:
         """Return vehicles by integer ID and actual inclusive bounds in milliseconds.
 
@@ -222,8 +237,23 @@ class SWIFTrajParser:
             return TrajectoryParseResult({})
         return TrajectoryParseResult(participants, (min(bounds), max(bounds)))
 
-    def parse_map(self, file, folder=".", *, recording=None):
+    def parse_map(
+        self, file: str | Path, folder: str | Path = ".", *, recording: str | None = None
+    ) -> Map:
         """Load a swiftraj-map/1 JSON in local metres, optionally checking its recording.
+
+        From the repository root, run
+        `python -m tools.swiftraj.build_map recording.zip reference.json`
+        with a new output path, then call `parser.parse_map("reference.json")`.
+        For annotated ZIPs, the builder checks the pixel-to-ground transform
+        against observed pairs with a maximum error of 5 cm. Invalid shapes
+        stop the build unless you pass `--allow-partial`. Check `excluded`
+        before using a partial map.
+
+        Without annotations, the builder records occupied 2 m cells and one
+        continuous example trace per eligible lane ID (at least five samples
+        and 5 m displacement). These layers do not establish lane boundaries,
+        drivable extent or routing topology.
 
         Returns a Map with numeric string IDs for BEVCamera. Original feature IDs
         and labels are retained in `custom_tags["source_id"]` and

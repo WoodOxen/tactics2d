@@ -9,7 +9,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 from shapely.geometry import LineString, Point
 
-from tactics2d.geometry import spatial
+from tactics2d.geometry import polyline, spatial
 from tactics2d.map.element import Map
 from tactics2d.map.query import SemanticMapQuery
 
@@ -35,16 +35,11 @@ class ArcPath:
 
     def __init__(self, points: np.ndarray):
         points = np.asarray(points, dtype=float).reshape(-1, 2)
-        keep = np.ones(len(points), dtype=bool)
-        if len(points) > 1:
-            seg = np.linalg.norm(np.diff(points, axis=0), axis=1)
-            keep[1:] = seg > 1e-9
-        points = points[keep]
+        points = _deduplicate(points)
         if len(points) < 2:
             raise ValueError("ArcPath needs at least two distinct points.")
         self.points = points
-        seg_lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
-        self.cumulative = np.concatenate([[0.0], np.cumsum(seg_lengths)])
+        self.cumulative = polyline.arc_lengths(points)
         self.total_length = float(self.cumulative[-1])
 
     def _clamped_arcs(self, arcs: np.ndarray) -> np.ndarray:
@@ -105,8 +100,7 @@ def lane_chain_points(
             break
         pts = np.asarray(centerline.coords, dtype=float)
         if segments:
-            seg_lengths = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-            length += float(np.sum(seg_lengths))
+            length += polyline.arc_length(pts)
         segments.append(pts)
         if length >= lookahead:
             break

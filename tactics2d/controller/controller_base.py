@@ -4,11 +4,9 @@
 """Base controller implementation."""
 
 from abc import ABC, abstractmethod
-from typing import Tuple
 
-from scipy.interpolate import interp1d
-
-from tactics2d.participant.trajectory.state import State
+from tactics2d.participant.trajectory import State
+from tactics2d.physics import VehicleControl
 
 
 class ControllerBase(ABC):
@@ -22,7 +20,7 @@ class ControllerBase(ABC):
     """
 
     @abstractmethod
-    def step(self, ego_state: State, **kwargs) -> Tuple[float, float]:
+    def step(self, ego_state: State, **kwargs) -> VehicleControl:
         """Compute control commands for the ego vehicle.
 
         This is the main interface for controllers. Subclasses must implement
@@ -34,9 +32,7 @@ class ControllerBase(ABC):
             **kwargs (dict): Controller inputs such as `leading_state`, `waypoints` or `wheel_base`.
 
         Returns:
-            Tuple[float, float]: (steering, acceleration) commands.
-                steering: Steering angle in radians.
-                acceleration: Acceleration in m/s².
+            VehicleControl: Steering angle in radians and longitudinal acceleration in m/s².
         """
         pass
 
@@ -56,17 +52,25 @@ class ControllerBase(ABC):
 
         Args:
             **kwargs (dict): Parameter names and values to update.
+
+        Raises:
+            AttributeError: If any name is not a public controller parameter.
+                No parameters are changed in that case.
         """
+        # Check the whole set first so a bad key cannot leave a partial update.
+        for key in kwargs:
+            if (
+                key.startswith("_")
+                or key.isupper()
+                or not hasattr(self, key)
+                or callable(getattr(self, key))
+            ):
+                raise AttributeError(f"{type(self).__name__} has no parameter '{key}'")
         for key, value in kwargs.items():
-            if hasattr(self, key):
-                setattr(self, key, value)
-            else:
-                raise AttributeError(
-                    f"Controller {self.__class__.__name__} has no parameter '{key}'"
-                )
+            setattr(self, key, value)
 
     @staticmethod
-    def create_style_interpolator(
+    def _create_style_interpolator(
         y_left: float, y_right: float, x_left: float = -1.0, x_right: float = 1.0
     ):
         """Create a linear interpolator for driving style adjustment.
@@ -81,6 +85,8 @@ class ControllerBase(ABC):
             interpolator (interp1d): Linear function clamped to `y_left` and `y_right`
                 outside the style range.
         """
+        from scipy.interpolate import interp1d
+
         return interp1d(
             [x_left, x_right],
             [y_left, y_right],
@@ -88,7 +94,3 @@ class ControllerBase(ABC):
             bounds_error=False,
             fill_value=(y_left, y_right),
         )
-
-    def __repr__(self) -> str:
-        """String representation of the controller."""
-        return f"{self.__class__.__name__}(control_type={self.control_type})"

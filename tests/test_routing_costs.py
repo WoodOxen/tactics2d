@@ -3,74 +3,36 @@
 
 """Tests for routing cost builders and lane-change filtering."""
 
-import sys
-
-sys.path.append(".")
-sys.path.append("..")
-
 import numpy as np
+import pytest
 from shapely.geometry import LineString
 
 from tactics2d.map.element import Lane, LaneRelationship, Map, RoadLine
-from tactics2d.routing import (
-    AveragedLengthCostBuilder,
-    CostBuilder,
-    DistanceCostBuilder,
-    NodeEdgeCostBuilder,
-    TravelTimeCostBuilder,
-    build_cost_builder,
-    build_cost_function,
-)
+from tactics2d.routing import build_cost_builder, build_cost_function
 from tactics2d.routing.graph_builder import GraphBuilder
 
+_APOLLO_OPTIONS = {"base_speed_mps": 10.0, "base_changing_length": 5.0, "left_turn_penalty": 3.0}
 
-def _build_lane(
-    lane_id: str,
-    x_left: float,
-    x_right: float,
-    y_start: float,
-    y_end: float,
-    *,
-    speed_limit: float,
-    speed_limit_unit: str = "km/h",
-    custom_tags=None,
-) -> Lane:
-    left_side = LineString([(x_left, y_start), (x_left, y_end)])
-    right_side = LineString([(x_right, y_start), (x_right, y_end)])
+
+def _build_lane(lane_id, x_left, x_right, y_start, y_end, *, speed_limit=36.0, **tags) -> Lane:
+    center = (x_left + x_right) / 2
     return Lane(
         id_=lane_id,
-        left_side=left_side,
-        right_side=right_side,
+        left_side=LineString([(x_left, y_start), (x_left, y_end)]),
+        right_side=LineString([(x_right, y_start), (x_right, y_end)]),
         speed_limit=speed_limit,
-        speed_limit_unit=speed_limit_unit,
-        custom_tags=(
-            custom_tags
-            if custom_tags is not None
-            else {
-                "centerline": np.array(
-                    [[(x_left + x_right) / 2.0, y_start], [(x_left + x_right) / 2.0, y_end]]
-                )
-            }
-        ),
+        speed_limit_unit="km/h",
+        custom_tags={"centerline": np.array([[center, y_start], [center, y_end]]), **tags},
     )
 
 
-def _build_cost_test_map(
-    *, a_speed_limit: float = 36.0, b_speed_limit: float = 54.0, c_speed_limit: float = 36.0
-) -> Map:
+def _build_cost_test_map() -> Map:
+    """A is 10 m at 10 m/s, B is 30 m at 15 m/s and C is 5 m at 10 m/s."""
     map_ = Map(name="routing_cost_test_map")
 
-    lane_a = _build_lane("A", 0.0, 1.0, 0.0, 10.0, speed_limit=a_speed_limit)
-    lane_b = _build_lane("B", 0.0, 1.0, 10.0, 40.0, speed_limit=b_speed_limit)
-    lane_c = _build_lane(
-        "C",
-        1.0,
-        2.0,
-        0.0,
-        5.0,
-        speed_limit=c_speed_limit,
-        custom_tags={"centerline": np.array([[1.5, 0.0], [1.5, 5.0]]), "turn": "left"},
-    )
+    lane_a = _build_lane("A", 0.0, 1.0, 0.0, 10.0)
+    lane_b = _build_lane("B", 0.0, 1.0, 10.0, 40.0, speed_limit=54.0)
+    lane_c = _build_lane("C", 1.0, 2.0, 0.0, 5.0, turn="left")
 
     lane_a.add_related_lane("B", LaneRelationship.SUCCESSOR)
     lane_a.add_related_lane("C", LaneRelationship.RIGHT_NEIGHBOR)
@@ -81,61 +43,29 @@ def _build_cost_test_map(
     return map_
 
 
-def _build_lane_change_filtered_map(*, multi_segment: bool = False) -> Map:
+def _build_lane_change_filtered_map(left_ids, right_ids) -> Map:
     map_ = Map(name="routing_lane_change_filter_map")
 
-    lane_a = _build_lane("A", 0.0, 1.0, 0.0, 10.0, speed_limit=36.0)
-    lane_b = _build_lane("B", 0.0, 1.0, 10.0, 20.0, speed_limit=36.0)
-    lane_c = _build_lane("C", 1.0, 2.0, 0.0, 10.0, speed_limit=36.0)
-    lane_d = _build_lane("D", -1.0, 0.0, 0.0, 10.0, speed_limit=36.0)
+    lane_a = _build_lane("A", 0.0, 1.0, 0.0, 10.0)
+    lane_b = _build_lane("B", 0.0, 1.0, 10.0, 20.0)
+    lane_c = _build_lane("C", 1.0, 2.0, 0.0, 10.0)
+    lane_d = _build_lane("D", -1.0, 0.0, 0.0, 10.0)
 
     lane_a.add_related_lane("B", LaneRelationship.SUCCESSOR)
     lane_a.add_related_lane("C", LaneRelationship.RIGHT_NEIGHBOR)
     lane_a.add_related_lane("D", LaneRelationship.LEFT_NEIGHBOR)
 
-    if multi_segment:
-        lane_a.line_ids = {
-            "left": ["left_allow", "left_block"],
-            "right": ["right_allow_1", "right_allow_2"],
-        }
-    else:
-        lane_a.line_ids = {"left": ["left_block"], "right": ["right_allow"]}
+    lane_a.line_ids = {"left": left_ids, "right": right_ids}
 
-    map_.add_roadline(
-        RoadLine(
-            id_="left_block",
-            geometry=LineString([(0.0, 0.0), (0.0, 10.0)]),
-            lane_change=(False, False),
-        )
-    )
-    map_.add_roadline(
-        RoadLine(
-            id_="right_allow",
-            geometry=LineString([(1.0, 0.0), (1.0, 10.0)]),
-            lane_change=(True, False),
-        )
-    )
-    map_.add_roadline(
-        RoadLine(
-            id_="left_allow",
-            geometry=LineString([(0.0, 0.0), (0.0, 5.0)]),
-            lane_change=(False, True),
-        )
-    )
-    map_.add_roadline(
-        RoadLine(
-            id_="right_allow_1",
-            geometry=LineString([(1.0, 0.0), (1.0, 5.0)]),
-            lane_change=(True, False),
-        )
-    )
-    map_.add_roadline(
-        RoadLine(
-            id_="right_allow_2",
-            geometry=LineString([(1.0, 5.0), (1.0, 10.0)]),
-            lane_change=(True, False),
-        )
-    )
+    for line_id, x, start, end, permission in (
+        ("left_block", 0, 0, 10, (False, False)),
+        ("left_allow", 0, 0, 5, (False, True)),
+        ("right_allow", 1, 0, 10, (True, False)),
+        ("right_allow_1", 1, 0, 5, (True, False)),
+        ("right_allow_2", 1, 5, 10, (True, False)),
+    ):
+        line = LineString([(x, start), (x, end)])
+        map_.add_roadline(RoadLine(line_id, line, lane_change=permission))
 
     for lane in [lane_a, lane_b, lane_c, lane_d]:
         map_.add_lane(lane)
@@ -143,172 +73,85 @@ def _build_lane_change_filtered_map(*, multi_segment: bool = False) -> Map:
     return map_
 
 
-def test_distance_cost_mode_uses_lane_length_and_lane_change_penalty():
-    map_ = _build_cost_test_map()
-    graph = GraphBuilder(
-        include_neighbors=True, cost_mode="distance", cost_kwargs={"lane_change_penalty": 4.0}
-    ).build(map_)
-
-    a_idx = graph.lane_id_to_index["A"]
-    b_idx = graph.lane_id_to_index["B"]
-    c_idx = graph.lane_id_to_index["C"]
-
-    assert graph.csr_graph[a_idx, b_idx] == 30.0
-    assert graph.csr_graph[a_idx, c_idx] == 9.0
-
-
-def test_time_cost_mode_uses_lane_travel_time():
-    map_ = _build_cost_test_map(a_speed_limit=36.0, b_speed_limit=54.0, c_speed_limit=36.0)
-    graph = GraphBuilder(
-        include_neighbors=True, cost_mode="time", cost_kwargs={"lane_change_penalty": 4.0}
-    ).build(map_)
-
-    a_idx = graph.lane_id_to_index["A"]
-    b_idx = graph.lane_id_to_index["B"]
-    c_idx = graph.lane_id_to_index["C"]
-
-    assert graph.csr_graph[a_idx, b_idx] == 2.0
-    assert graph.csr_graph[a_idx, c_idx] == 4.5
-
-
-def test_lanelet2_cost_modes_follow_relation_aware_rules():
-    map_ = _build_cost_test_map(a_speed_limit=36.0, b_speed_limit=54.0, c_speed_limit=36.0)
-    distance_graph = GraphBuilder(
-        include_neighbors=True, cost_mode="lanelet2_distance", cost_kwargs={"lane_change_cost": 7.0}
-    ).build(map_)
-    time_graph = GraphBuilder(
-        include_neighbors=True, cost_mode="lanelet2_time", cost_kwargs={"lane_change_cost": 7.0}
-    ).build(map_)
-
-    a_idx = distance_graph.lane_id_to_index["A"]
-    b_idx = distance_graph.lane_id_to_index["B"]
-    c_idx = distance_graph.lane_id_to_index["C"]
-
-    assert distance_graph.csr_graph[a_idx, b_idx] == 20.0
-    assert distance_graph.csr_graph[a_idx, c_idx] == 7.0
-    assert time_graph.csr_graph[a_idx, b_idx] == 1.5
-    assert time_graph.csr_graph[a_idx, c_idx] == 7.0
-
-
-def test_router_level_lane_change_penalty_alias_maps_to_builtin_costs():
-    map_ = _build_cost_test_map(a_speed_limit=36.0, b_speed_limit=54.0, c_speed_limit=36.0)
-    lanelet2_graph = GraphBuilder(
-        include_neighbors=True, lane_change_penalty=9.0, cost_mode="lanelet2_time"
-    ).build(map_)
-    apollo_graph = GraphBuilder(
-        include_neighbors=True,
-        lane_change_penalty=11.0,
-        cost_mode="apollo_inspired",
-        cost_kwargs={"base_speed_mps": 10.0, "base_changing_length": 5.0, "left_turn_penalty": 3.0},
-    ).build(map_)
-
-    a_idx = lanelet2_graph.lane_id_to_index["A"]
-    c_idx = lanelet2_graph.lane_id_to_index["C"]
-
-    assert lanelet2_graph.csr_graph[a_idx, c_idx] == 9.0
-    assert apollo_graph.csr_graph[a_idx, c_idx] == 19.0
-
-
-def test_apollo_inspired_and_custom_costs_can_be_switched():
-    map_ = _build_cost_test_map(a_speed_limit=36.0, b_speed_limit=36.0, c_speed_limit=36.0)
-    apollo_graph = GraphBuilder(
-        include_neighbors=True,
-        cost_mode="apollo_inspired",
-        cost_kwargs={
-            "base_speed_mps": 10.0,
-            "change_penalty": 11.0,
-            "base_changing_length": 5.0,
-            "left_turn_penalty": 3.0,
-        },
-    ).build(map_)
-
-    a_idx = apollo_graph.lane_id_to_index["A"]
-    b_idx = apollo_graph.lane_id_to_index["B"]
-    c_idx = apollo_graph.lane_id_to_index["C"]
-
-    assert apollo_graph.csr_graph[a_idx, b_idx] == 30.0
-    assert apollo_graph.csr_graph[a_idx, c_idx] == 19.0
-
-    custom_graph = GraphBuilder(
-        include_neighbors=True,
-        cost_fn=lambda _map, _from_lane, _to_lane, relation: (
-            42.0 if relation == "successor" else 99.0
+@pytest.mark.parametrize(
+    "mode, penalty, options, successor_cost, neighbor_cost",
+    [
+        pytest.param("distance", 0, {"lane_change_penalty": 4.0}, 30.0, 9.0, id="distance"),
+        pytest.param("time", 0, {"lane_change_penalty": 4.0}, 2.0, 4.5, id="time"),
+        pytest.param(
+            "lanelet2_distance", 0, {"lane_change_cost": 7.0}, 20.0, 7.0, id="lanelet2-distance"
         ),
-    ).build(map_)
-    assert custom_graph.csr_graph[a_idx, b_idx] == 42.0
-    assert custom_graph.csr_graph[a_idx, c_idx] == 99.0
+        pytest.param("lanelet2_time", 0, {"lane_change_cost": 7.0}, 1.5, 7.0, id="lanelet2-time"),
+        pytest.param("lanelet2_time", 9.0, {}, 1.5, 9.0, id="lanelet2-penalty-alias"),
+        # B receives a speed discount. C costs 5 m plus 3 for the turn and 11 for the change.
+        pytest.param(
+            "apollo_inspired",
+            0,
+            {**_APOLLO_OPTIONS, "change_penalty": 11.0},
+            30 / np.sqrt(1.5),
+            19.0,
+            id="apollo",
+        ),
+        pytest.param(
+            "apollo_inspired", 11.0, _APOLLO_OPTIONS, 30 / np.sqrt(1.5), 19.0, id="apollo-alias"
+        ),
+    ],
+)
+def test_edge_costs_by_relation(mode, penalty, options, successor_cost, neighbor_cost):
+    builder = GraphBuilder(cost_mode=mode, lane_change_penalty=penalty, cost_kwargs=options)
+    graph = builder.build(_build_cost_test_map())
+    index = graph.lane_id_to_index
+
+    assert graph.csr_graph[index["A"], index["B"]] == pytest.approx(successor_cost)
+    assert graph.csr_graph[index["A"], index["C"]] == pytest.approx(neighbor_cost)
 
 
-def test_neighbor_edges_respect_boundary_lane_change_rules():
-    map_ = _build_lane_change_filtered_map()
-    graph = GraphBuilder(include_neighbors=True, cost_mode="distance").build(map_)
+def test_cost_callback_overrides_builtin_mode():
+    def custom_cost(map_, source, target, relation):
+        return 42.0 if relation == "successor" else 99.0
 
-    a_idx = graph.lane_id_to_index["A"]
-    c_idx = graph.lane_id_to_index["C"]
-    d_idx = graph.lane_id_to_index["D"]
-
-    assert graph.csr_graph[a_idx, c_idx] > 0.0
-    assert graph.csr_graph[a_idx, d_idx] == 0.0
-
-
-def test_multi_segment_boundary_uses_conservative_all_allowed_policy():
-    map_ = _build_lane_change_filtered_map(multi_segment=True)
-    graph = GraphBuilder(include_neighbors=True, cost_mode="distance").build(map_)
-
-    a_idx = graph.lane_id_to_index["A"]
-    c_idx = graph.lane_id_to_index["C"]
-    d_idx = graph.lane_id_to_index["D"]
-
-    assert graph.csr_graph[a_idx, c_idx] > 0.0
-    assert graph.csr_graph[a_idx, d_idx] == 0.0
-
-
-def test_cost_builder_factory_exposes_mechanism_oriented_builders():
-    assert isinstance(build_cost_builder("distance"), DistanceCostBuilder)
-    assert isinstance(build_cost_builder("time"), TravelTimeCostBuilder)
-    assert isinstance(build_cost_builder("lanelet2_distance"), AveragedLengthCostBuilder)
-    assert isinstance(build_cost_builder("apollo_inspired"), NodeEdgeCostBuilder)
-    assert issubclass(DistanceCostBuilder, CostBuilder)
-
-    try:
-        build_cost_builder("unsupported_mode")
-    except ValueError as exc:
-        assert "Unsupported cost mode" in str(exc)
-    else:
-        raise AssertionError("build_cost_builder should reject unsupported modes.")
-
-
-def test_build_cost_function_with_different_modes():
     map_ = _build_cost_test_map()
-    lane_a = map_.lanes["A"]
-    lane_b = map_.lanes["B"]
-    lane_c = map_.lanes["C"]
+    cost = build_cost_function("distance", cost_fn=custom_cost)
+    assert cost(map_, map_.lanes["A"], map_.lanes["B"], "successor") == 42.0
+    graph = GraphBuilder(cost_fn=cost).build(map_)
+    index = graph.lane_id_to_index
+    assert graph.csr_graph[index["A"], index["B"]] == 42.0
+    assert graph.csr_graph[index["A"], index["C"]] == 99.0
 
-    assert (
-        build_cost_function(cost_mode="distance", lane_change_penalty=4.0)(
-            map_, lane_a, lane_b, "successor"
-        )
-        == 30.0
-    )
-    assert (
-        build_cost_function(cost_mode="time", lane_change_penalty=4.0)(
-            map_, lane_a, lane_c, "neighbor"
-        )
-        == 4.5
-    )
-    assert (
-        build_cost_function(cost_mode="lanelet2_distance", lane_change_cost=7.0)(
-            map_, lane_a, lane_c, "neighbor"
-        )
-        == 7.0
-    )
-    assert (
-        build_cost_function(
-            cost_mode="apollo_inspired",
-            base_speed_mps=10.0,
-            change_penalty=11.0,
-            base_changing_length=5.0,
-            left_turn_penalty=3.0,
-        )(map_, lane_a, lane_c, "neighbor")
-        == 19.0
-    )
+
+@pytest.mark.parametrize(
+    "left_ids, right_ids",
+    [
+        pytest.param(["left_block"], ["right_allow"], id="single"),
+        pytest.param(
+            ["left_allow", "left_block"], ["right_allow_1", "right_allow_2"], id="blocked-last"
+        ),
+        pytest.param(
+            ["left_block", "left_allow"], ["right_allow_1", "right_allow_2"], id="blocked-first"
+        ),
+    ],
+)
+def test_lane_change_requires_all_segments(left_ids, right_ids):
+    map_ = _build_lane_change_filtered_map(left_ids, right_ids)
+    graph = GraphBuilder().build(map_)
+
+    a_idx = graph.lane_id_to_index["A"]
+    c_idx = graph.lane_id_to_index["C"]
+    d_idx = graph.lane_id_to_index["D"]
+
+    assert graph.edge_relations[a_idx, c_idx] == "neighbor"
+    assert graph.csr_graph[a_idx, c_idx] == 10.0
+    assert (a_idx, d_idx) not in graph.edge_relations
+    assert graph.csr_graph[a_idx, d_idx] == 0.0
+
+
+def test_apollo_alias_applies_turn_and_lane_change_costs():
+    map_ = _build_cost_test_map()
+    builder = build_cost_builder("apollo_like", change_penalty=11.0, **_APOLLO_OPTIONS)
+    cost = builder.build()
+    assert cost(map_, map_.lanes["A"], map_.lanes["C"], "neighbor") == pytest.approx(5 + 3 + 11)
+
+
+def test_cost_builder_rejects_unknown_mode():
+    with pytest.raises(ValueError, match="Unsupported cost mode"):
+        build_cost_builder("unsupported_mode")

@@ -5,18 +5,13 @@
 
 import geopandas as gpd
 import shapely
-from pyproj import Proj
 from shapely import GeometryType
-from shapely.geometry import LineString, MultiLineString
 
 from tactics2d.map.element import Map, RoadLine
 
 
 class GISParser:
     """Read NGSIM line features in feet as two-dimensional roadlines in metres."""
-
-    def __init__(self):
-        self.projector = None
 
     @staticmethod
     def _roadlines(geometries, start):
@@ -26,31 +21,15 @@ class GISParser:
         for id_, line in enumerate(lines, start):
             yield RoadLine(str(id_), geometry=line, color="black", width=1.0)
 
-    def load_roadline(self, gdf_row, id_):
-        """Convert a LineString row and return its roadline and the next available ID."""
-        roadline = next(self._roadlines(LineString(gdf_row.geometry), id_))
-        return roadline, id_ + 1
-
-    def load_lane(self, gdf_row, id_):
-        """Return a MultiLineString row's roadlines, no lane, and the next available ID."""
-        roadlines = list(self._roadlines(MultiLineString(gdf_row.geometry), id_))
-        return roadlines, None, id_ + len(roadlines)
-
-    def load_area(self, gef_row):
-        return
-
-    def parse(self, file_path, projector: Proj = None):
+    def parse(self, file_path: str | list[str]) -> Map:
         """Read line features, assigning IDs in file, feature, and part order.
 
         Args:
-            file_path (str | list[str]): Path to a `.shp` file or a list of such paths.
-            projector (Proj, optional): Retained for compatibility. Only the conversion
-                from feet to metres is applied.
+            file_path: Path to a `.shp` file or a list of such paths.
 
         Returns:
             map_ (Map): Roadlines from LineString and MultiLineString features.
         """
-        self.projector = projector
         paths = [file_path] if isinstance(file_path, str) else file_path
         map_ = Map()
 

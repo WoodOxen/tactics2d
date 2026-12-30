@@ -2,7 +2,3 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Branch road segment generation."""
-
-from .generator import Fork, Merge
-
-__all__ = ["Fork", "Merge"]

@@ -1,77 +1,89 @@
 # Export standalone scenarios
 
-## Export a recording
+## Build and replay one window {#build-a-window}
 
-Use `people, times` from `parse_trajectory()` and the map from `parse_map()` or `None`.
-Use the same unique recording ID and timestamp origin across batches of one recording.
+Set `AV2_SCENE` to an Argoverse 2 (AV2) recording directory containing one trajectory
+Parquet file. With Tactics2D installed, run the following block in a fresh working
+directory. It saves the first window as `window.tactics`, reloads it and prints the
+active participant IDs at every timestamp. This first example needs no map.
 
-```python
-from tactics2d.scenario import (
-    MapFilter, ParticipantFilter, Region, Scenario, ScenarioBuilder, validate_manifests,
-)
+For a recording starting at 0 ms, expect 40 lines from 0 to 3900 ms. The
+[builder](../api/scenario.md#tactics2d.scenario.ScenarioBuilder) includes both input
+endpoints. The saved window spans `[0, 4000)` ms, so the next window starts at 4000 ms.
 
-builder = ScenarioBuilder(people, map_, times, recording_id="av2/recording-01")
-manifest = builder.export(
-    "samples", duration_s=4, fps=10, format="tactics", workers=2,
-    ego_id="AV",
-    region=lambda actors: Region.from_trajectory(actors["AV"].trajectory, buffer_m=15),
-    participant_filter=ParticipantFilter(buffer_m=5),
-    map_filter=MapFilter(buffer_m=10, topology_depth=1),
-)
-print(validate_manifests(manifest))
-```
+## Export a recording {#export-a-recording}
 
-Run the [AV2 example](export_scenario.py) from the project root after installation.
-Point `AV2_SCENE` at one directory containing a single trajectory parquet and map JSON.
+For a batch with maps, put the matching map JSON beside the Parquet file.
+Run these commands from the repository root with a new or empty `samples` directory.
 
+<!-- --8<-- [start:cli] -->
 ```bash
-python docs/tutorial/export_scenario.py "$AV2_SCENE" samples --workers 2
+python docs/tutorial/scenario_export.py "$AV2_SCENE" samples --workers 2
+python docs/tutorial/scenario_replay.py
 ```
+<!-- --8<-- [end:cli] -->
 
-Choose `--format pt` for PyTorch. Use `--config` with a TacticsNet YAML file (requires
-PyYAML) or a research profile JSON. The Python API accepts a mapping via `export_config`.
-Conversion settings read `data_processing.target_FPS` (Hz), `scenario_time_length`,
-optional `stride_ms` and `target_frame_length` (ms). Research profiles use
-`sample_rate_hz` and the sum of `history_steps` and `future_steps`. At 10 Hz, 40 or 80 steps
-give 4 or 8 seconds. Source paths, output paths, model settings and task splits are ignored.
+The [export script](scenario_export.py) prints the number of windows and the first
+sample's time range. The [replay script](scenario_replay.py) reads `samples/manifest.csv`
+and plays the first window. The functions below show how to customize this workflow.
 
-## Choose participants and map coverage
+## Parse a recording {#parse-a-recording}
 
-The example buffers the ego's full path by 15 m. A participant whose center enters
-this region plus 5 m at any observation keeps its full in-window track. The map uses
-an extra 10 m and one hop of neighboring lanes. The ego is mandatory.
+Pass both paths to the [AV2 parser](../api/dataset_parser.md#tactics2d.dataset_parser.Argoverse2Parser).
+Keep the recording ID and time origin stable across batches so
+[manifest validation](../api/scenario.md#tactics2d.scenario.validate_manifests) can detect overlap.
 
-If your prediction task has an observation cutoff, pass the observation interval as
-`time_range` to `Region.from_trajectory` and restrict participant and target selection
-to the observed history too. Manifest checks cover intervals by recording ID. Renamed
-duplicates and upstream leakage require separate checks.
+For [other parsers](../api/dataset_parser.md), check for an empty selection and review
+[participant defaults](../api/participant.md#templates-for-traffic-participants) if dimensions
+are missing. For LevelX, pass `map_config` from the [recording metadata](../api/dataset_parser.md#tactics2d.dataset_parser.LevelXParser.parse_recording)
+to the [Lanelet2 map parser](../api/map.md#tactics2d.map.parser.OSMParser).
 
-## Read one file
+## Choose participants and map coverage {#choose-participants-and-map-coverage}
 
-```python
-import csv
+Use [ParticipantFilter.select](../api/scenario.md#tactics2d.scenario.ParticipantFilter.select)
+to inspect vehicles in a loaded sample. Treat selected participants as read-only.
 
-with manifest.open(encoding="utf-8", newline="") as f:
-    first = next(csv.DictReader(f))
-scene = Scenario.load(manifest.parent / first["file"])
-scene.set_ego("AV")
-scene.set_targets(["AV"])
-scene.add_group("focus", ["AV"])
-print(scene.validate())
-scene.visualize(labels=True)
-scene.save("annotated.pt")  # or annotated.tactics
-```
+## Customize batch export {#export-windows}
 
-## Replay the first window
+The batch requires the AV2 ego vehicle (`AV`) in every window. It keeps full tracks
+for participants whose centers enter the buffered region around the ego path and adds
+nearby lanes with [MapFilter](../api/map.md#tactics2d.map.extraction.MapFilter).
 
-```python
-from tactics2d.traffic import ScenarioReplay
+For prediction, using the full ego path can leak future information. Limit
+[Region.from_trajectory](../api/scenario.md#tactics2d.scenario.Region.from_trajectory)
+to the observation interval and select participants and targets using only that history.
 
-replay = ScenarioReplay(scene)
-print(replay.frame, list(replay.get_observation()))
-states = replay.update()
-print(replay.frame, list(states))
-```
+Use `--format pt` for PyTorch. Pass a TacticsNet YAML file (requires PyYAML) or a research
+profile JSON with `--config` to [configure the timing](../api/scenario.md#tactics2d.scenario.ScenarioBuilder.export_config).
+A successful batch publishes `manifest.csv`. After a failure, check for partial files
+and retry in an empty directory.
 
-Continue with [behavior models](../api/behavior.md), [traffic replay](../api/traffic.md)
-or [ego tracking](../api/envs.md). See the [scenario API](../api/scenario.md) for constraints.
+## Read one file {#read-one-file}
+
+Read the first path from the manifest to preserve source order even with multiple workers.
+
+## Annotate a sample {#annotate}
+
+To mark the AV2 ego as a prediction target, pass the loaded scene and a new filename
+to `annotate`. This updates the scene in memory and saves the annotated copy.
+
+## Replay the first window {#replay-the-first-window}
+
+[ScenarioReplay](../api/traffic.md#tactics2d.traffic.ScenarioReplay) starts on the first frame.
+Read the initial observation before advancing. A single-frame sample is already complete at
+that point. The replay script uses this iterator to yield each timestamp and its states.
+
+## nuScenes {#nuscenes}
+
+For measured poses, use [parse_trajectory](../api/dataset_parser.md#tactics2d.dataset_parser.NuScenesParser.parse_trajectory).
+For offline replay, pass the dataset root and a new `.tactics` path to `nuscenes_window`.
+Its defaults use the trainval split. When filtering by time, retain the next keyframe
+so [to_scenario](../api/dataset_parser.md#tactics2d.dataset_parser.NuScenesRecording.to_scenario)
+can interpolate the final frame and estimate velocity. Pass the resulting scene to
+`replay` for offline playback.
+
+## Next steps {#next-steps}
+
+Continue with [browser replay](browser_frontend.md#replay-a-native-scenario),
+[ego tracking with ScenarioEnv](../api/envs.md#tactics2d.envs.ScenarioEnv) or
+[behavior models](../api/behavior.md).

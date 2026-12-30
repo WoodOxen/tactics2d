@@ -91,7 +91,7 @@ def test_smart_replay_releases_map_after_interruption(tokenizer, signal_map):
 
 
 @pytest.mark.integration
-def test_smart_replay_matches_fresh_encoding_after_signal_and_weight_changes(tokenizer, signal_map):
+def test_smart_refreshes_cached_map_encodings(tokenizer, signal_map):
     """A repeated inference must reflect current inputs, even if a caller edits a past output."""
     stop = tokenizer.build(signal_map, 100)
     go = tokenizer.build(signal_map, 300)
@@ -165,7 +165,7 @@ class _LinearPredictor:
 
 
 @pytest.mark.integration
-def test_smart_closed_loop_commits_through_the_last_partial_interval():
+def test_smart_commits_the_final_partial_interval():
     participants = _history_participants(count=1)
     runner = SmartRolloutRunner(
         _LinearPredictor(), warmup_steps=11, planning_interval=10, scenario_steps=31
@@ -225,7 +225,7 @@ def test_smart_rollout_runs(womd_behavior_scene):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("requested", ["absent", "pedestrian"])
-def test_smart_vehicle_only_rejects_ineligible_agents_before_takeover(requested):
+def test_smart_checks_vehicle_eligibility_at_takeover(requested):
     participants = _history_participants(count=1 if requested == "absent" else 2)
     if requested == "pedestrian":
         participants[1] = Pedestrian(1, "pedestrian", trajectory=participants[1].trajectory)
@@ -259,7 +259,7 @@ def test_smart_mixed_mode_keeps_the_requested_pedestrian_first():
 
 @pytest.mark.integration
 @pytest.mark.parametrize("missing", ["agent", "step"])
-def test_smart_closed_loop_stops_when_controlled_prediction_is_missing(missing):
+def test_smart_rejects_incomplete_prediction_intervals(missing):
     """Test atomic rejection of missing agents and partially available predictions."""
     model = _LinearPredictor(missing=missing)
     participants = _history_participants(count=2)

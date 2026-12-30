@@ -5,12 +5,14 @@
 
 import asyncio
 import json
+import os
 import re
 import signal
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, call
 from urllib import error as url_error
 
 import pytest
@@ -26,12 +28,17 @@ import tactics2d.display.sensor as sensor_module
 import tactics2d.map.parser as map_parser
 
 
-def test_frontend_app_health_endpoint():
+@pytest.fixture
+def client():
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
-    client = TestClient(server_module.create_app())
+    with TestClient(server_module.create_app()) as client:
+        yield client
+
+
+def test_frontend_app_health_endpoint(client):
     response = client.get("/health")
 
     assert response.status_code == 200
@@ -44,12 +51,7 @@ def test_frontend_app_health_endpoint():
     assert client.get("/health").json()["last_ack"] == 3
 
 
-def test_frontend_frame_drop_when_browser_is_busy():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
+def test_frontend_frame_drop_when_browser_is_busy(client):
     with client.websocket_connect("/ws") as websocket:
         assert websocket.receive_json()["type"] == "client.count"
 
@@ -72,11 +74,7 @@ def test_frontend_frame_drop_when_browser_is_busy():
     assert health["render_busy"] is False
 
 
-def test_concurrent_streams_ack_by_sequence_and_merge_snapshots():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_concurrent_streams_ack_by_sequence_and_merge_snapshots(client):
     def stream_frame(sensor_id, frame):
         return {
             "frame": frame,
@@ -84,7 +82,6 @@ def test_concurrent_streams_ack_by_sequence_and_merge_snapshots():
             "remove_missing_sensors": False,
         }
 
-    client = TestClient(server_module.create_app())
     with client.websocket_connect("/ws") as websocket:
         assert websocket.receive_json()["type"] == "client.count"
 
@@ -118,12 +115,7 @@ def test_concurrent_streams_ack_by_sequence_and_merge_snapshots():
     assert sensor_ids == {"env-a", "env-b"}
 
 
-def test_frontend_replays_latest_frame_to_new_browser():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
+def test_frontend_replays_latest_frame_to_new_browser(client):
     response = client.post("/api/frame", json={"frame": 15, "sensors": []})
     assert response.json()["delivered"] == 0
 
@@ -135,11 +127,7 @@ def test_frontend_replays_latest_frame_to_new_browser():
     assert cached_frame["frame_id"] == 15
 
 
-def test_frontend_replays_snapshot_to_new_browser():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_frontend_replays_snapshot_to_new_browser(client):
     first_frame = {
         "frame": 1,
         "sensors": [
@@ -184,7 +172,6 @@ def test_frontend_replays_snapshot_to_new_browser():
         ],
     }
 
-    client = TestClient(server_module.create_app())
     client.post("/api/frame", json=first_frame)
     client.post("/api/frame", json=next_frame)
 
@@ -198,78 +185,27 @@ def test_frontend_replays_snapshot_to_new_browser():
     assert sensor["participant_data"]["participants"][0]["position"] == [1, 0]
 
 
-def test_preview_options_endpoint_derives_defaults_from_discovery(monkeypatch, tmp_path):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_preview_defaults_follow_discovered_datasets(client, monkeypatch, tmp_path):
     folder = tmp_path / "rounD" / "data"
     folder.mkdir(parents=True)
     (folder / "00_tracks.csv").touch()
-    monkeypatch.setenv(preview.DATA_ROOT_ENV, str(tmp_path))
+    missing = tmp_path / "missing"
+    monkeypatch.setenv(preview.DATA_ROOT_ENV, os.pathsep.join(map(str, (missing, tmp_path))))
 
-    client = TestClient(server_module.create_app())
     response = client.get("/api/preview/options")
 
     assert response.status_code == 200
     payload = response.json()
     assert "highD" in payload["levelx_datasets"]
-    assert str(tmp_path.resolve()) in payload["data_roots"]
+    assert payload["data_roots"][0] == str(tmp_path.resolve())
+    assert str(missing) not in payload["data_roots"]
     assert payload["defaults"]["dataset"] == "rounD"
     assert payload["defaults"]["folder"] == str(folder)
     assert payload["defaults"]["file"] == "0"
 
 
-def test_get_data_roots_reads_environment(monkeypatch, tmp_path):
-    root = tmp_path / "roots"
-    root.mkdir()
-    monkeypatch.setenv(preview.DATA_ROOT_ENV, str(root))
-
-    assert preview.get_data_roots()[0] == root.resolve()
-
-
-def test_get_data_roots_skips_missing_directories(monkeypatch, tmp_path):
-    monkeypatch.setenv(preview.DATA_ROOT_ENV, str(tmp_path / "missing"))
-
-    assert (tmp_path / "missing").resolve() not in preview.get_data_roots()
-
-
-def test_discover_levelx_datasets_finds_official_layout(monkeypatch, tmp_path):
-    folder = tmp_path / "highD" / "data"
-    folder.mkdir(parents=True)
-    (folder / "07_tracks.csv").touch()
-    (folder / "12_tracks.csv").touch()
-    (folder / "12_tracksMeta.csv").touch()
-    (folder / "notes.txt").touch()
-    monkeypatch.setenv(preview.DATA_ROOT_ENV, str(tmp_path))
-
-    discovered = preview.discover_levelx_datasets()
-
-    entry = next(item for item in discovered if item["dataset"] == "highD")
-    assert entry["folder"] == str(folder)
-    assert entry["files"] == [7, 12]
-
-
-def test_discover_levelx_datasets_supports_flat_layout(monkeypatch, tmp_path):
-    folder = tmp_path / "uniD"
-    folder.mkdir(parents=True)
-    (folder / "03_tracks.csv").touch()
-    monkeypatch.setenv(preview.DATA_ROOT_ENV, str(tmp_path))
-
-    discovered = preview.discover_levelx_datasets()
-
-    entry = next(item for item in discovered if item["dataset"] == "uniD")
-    assert entry["folder"] == str(folder)
-    assert entry["files"] == [3]
-
-
-def test_record_endpoints_write_jsonl(monkeypatch, tmp_path):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_record_endpoints_write_jsonl(client, monkeypatch, tmp_path):
     monkeypatch.setenv("TACTICS2D_RECORD_DIR", str(tmp_path))
-    client = TestClient(server_module.create_app())
 
     response = client.post("/api/record/start", json={"name": "test-rec"})
     assert response.status_code == 200
@@ -293,29 +229,27 @@ def test_record_endpoints_write_jsonl(monkeypatch, tmp_path):
     assert any(item["name"] == "test-rec" for item in response.json()["recordings"])
 
 
-def test_record_start_twice_returns_conflict(monkeypatch, tmp_path):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_record_start_twice_returns_conflict(client, monkeypatch, tmp_path):
     monkeypatch.setenv("TACTICS2D_RECORD_DIR", str(tmp_path))
-    client = TestClient(server_module.create_app())
 
     assert client.post("/api/record/start", json={"name": "first"}).status_code == 200
     response = client.post("/api/record/start", json={"name": "second"})
     assert response.status_code == 409
     assert response.json()["name"] == "first"
+    assert client.post("/api/record/stop").json()["name"] == "first"
 
 
-def test_record_export_transcodes_to_mp4(tmp_path):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    ffmpeg = server_module._find_ffmpeg()
-    if ffmpeg is None:
+@pytest.fixture
+def ffmpeg():
+    executable = server_module._find_ffmpeg()
+    if executable is None:
         pytest.skip("ffmpeg is not available")
+    return executable
 
+
+@pytest.mark.parametrize("size, expected", [("64x64", (64, 64)), ("62x30", (64, 32))])
+def test_record_export_transcodes_to_aligned_mp4(client, ffmpeg, tmp_path, size, expected):
+    """Some hardware H.264 decoders require dimensions divisible by four."""
     source = tmp_path / "input.mp4"
     subprocess.run(
         [
@@ -326,13 +260,12 @@ def test_record_export_transcodes_to_mp4(tmp_path):
             "-f",
             "lavfi",
             "-i",
-            "testsrc=duration=0.4:size=64x64:rate=10",
+            f"testsrc=duration=0.4:size={size}:rate=10",
             str(source),
         ],
         check=True,
     )
 
-    client = TestClient(server_module.create_app())
     response = client.post(
         "/api/record/export", content=source.read_bytes(), headers={"Content-Type": "video/mp4"}
     )
@@ -340,6 +273,15 @@ def test_record_export_transcodes_to_mp4(tmp_path):
     assert response.status_code == 200
     assert response.headers["content-type"] == "video/mp4"
     assert response.content[4:8] == b"ftyp"
+
+    output = tmp_path / "output.mp4"
+    output.write_bytes(response.content)
+    probe = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", str(output)], capture_output=True, text=True
+    )
+    match = re.search(r" (\d{2,5})x(\d{2,5})[ ,]", probe.stderr)
+    assert match is not None, probe.stderr
+    assert tuple(map(int, match.groups())) == expected
 
 
 def test_publish_frame_serializes_numpy_payload(tmp_path):
@@ -368,59 +310,8 @@ def test_publish_frame_serializes_numpy_payload(tmp_path):
     assert sensor["participant_data"]["participants"][0]["position"] == [1.0, 2.0]
 
 
-def test_record_export_pads_to_aligned_dimensions(tmp_path):
-    """Widths that are not a multiple of 4 crash buggy hardware H.264 decoders."""
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    ffmpeg = server_module._find_ffmpeg()
-    if ffmpeg is None:
-        pytest.skip("ffmpeg is not available")
-
-    source = tmp_path / "input.mp4"
-    subprocess.run(
-        [
-            ffmpeg,
-            "-y",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc=duration=0.4:size=62x30:rate=10",
-            str(source),
-        ],
-        check=True,
-    )
-
-    client = TestClient(server_module.create_app())
-    response = client.post(
-        "/api/record/export", content=source.read_bytes(), headers={"Content-Type": "video/mp4"}
-    )
-    assert response.status_code == 200
-
-    output = tmp_path / "output.mp4"
-    output.write_bytes(response.content)
-    probe = subprocess.run(
-        [ffmpeg, "-hide_banner", "-i", str(output)], capture_output=True, text=True
-    )
-    match = re.search(r" (\d{2,5})x(\d{2,5})[ ,]", probe.stderr)
-    assert match is not None, probe.stderr
-    width, height = int(match.group(1)), int(match.group(2))
-    assert width % 4 == 0 and height % 4 == 0
-    assert (width, height) == (64, 32)
-
-
-def test_record_export_rejects_invalid_video():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    if server_module._find_ffmpeg() is None:
-        pytest.skip("ffmpeg is not available")
-
-    client = TestClient(server_module.create_app())
+@pytest.mark.usefixtures("ffmpeg")
+def test_record_export_rejects_invalid_video(client):
     response = client.post(
         "/api/record/export", content=b"not a video", headers={"Content-Type": "video/mp4"}
     )
@@ -428,13 +319,8 @@ def test_record_export_rejects_invalid_video():
     assert response.status_code == 400
 
 
-def test_replay_endpoint_requires_name(monkeypatch, tmp_path):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_replay_endpoint_requires_name(client, monkeypatch, tmp_path):
     monkeypatch.setenv("TACTICS2D_RECORD_DIR", str(tmp_path))
-    client = TestClient(server_module.create_app())
 
     response = client.post("/api/preview/replay", json={})
     assert response.status_code == 400
@@ -468,25 +354,171 @@ def test_replay_task_streams_recording(monkeypatch, tmp_path):
     assert status["sent_frames"] == 3
 
 
-def test_discover_maps_includes_scanned_osm_files(monkeypatch, tmp_path):
-    osm = tmp_path / "custom" / "my_map.osm"
-    osm.parent.mkdir(parents=True)
-    osm.touch()
-    monkeypatch.setenv(preview.DATA_ROOT_ENV, str(tmp_path))
+@pytest.fixture(params=["replay", "dataset"])
+def playback(request, monkeypatch):
+    stamps = [15, 80]
+    if request.param == "replay":
+        records = [{"frame_id": stamp, "payload": {"frame": stamp}} for stamp in stamps]
+        monkeypatch.setattr(server_module, "_load_recording", lambda path: records)
+        return server_module._run_recording_replay, {"name": "trip"}
 
-    maps = preview.discover_maps()
+    async def load_scene(payload):
+        return SimpleNamespace(
+            sensor_id="camera",
+            actual_time_range=(15, 80),
+            frame_ids=stamps,
+            sensor_for_frame=lambda stamp: {"id": "camera", "frame": stamp},
+        )
 
-    entry = next(item for item in maps if item["osm_path"] == str(osm.resolve()))
-    assert entry["dataset"] is None
-    assert entry["name"] == "custom/my_map.osm"
+    monkeypatch.setattr(server_module, "_load_preview_scene", load_scene)
+    return server_module._run_dataset_preview, {"dataset": "test"}
 
 
-def test_preview_map_endpoint_publishes_frame():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
+def test_playback_pause_loop_and_cancel(playback):
+    run, payload = playback
 
-    client = TestClient(server_module.create_app())
+    async def exercise():
+        status, frames = {}, []
+        blocked = asyncio.Event()
+
+        class PauseEvent(asyncio.Event):
+            async def wait(self):
+                if not self.is_set():
+                    blocked.set()
+                return await super().wait()
+
+        gate = PauseEvent()
+        gate.set()
+
+        async def publish(data, **options):
+            frames.append((data, options, status.copy()))
+            if len(frames) in (1, 3):
+                gate.clear()
+            if len(frames) == 2:
+                return {"status": "dropped", "dropped_frames": 4}
+            return {"status": "ok"}
+
+        manager = SimpleNamespace(publish_frame=publish)
+        task = asyncio.create_task(
+            run(manager, status, dict(payload, loop=True, max_fps=200), gate)
+        )
+        await asyncio.wait_for(blocked.wait(), timeout=2)
+        assert status["status"] == "paused" and status["paused"]
+        assert status["progress"] == 0.5 and status["sent_frames"] == 1
+        assert len(frames) == 1
+        blocked.clear()
+        gate.set()
+        await asyncio.wait_for(blocked.wait(), timeout=2)
+        assert [options["frame_id"] for _, options, _ in frames] == [15, 80, 15]
+        assert frames[-1][2]["progress"] == 1
+        assert status["frame_index"] == 1 and status["loop_count"] == 1
+        assert status["sent_frames"] == 2 and status["dropped_frames"] == 4
+        first, options, initial = frames[0]
+        assert options == dict(frame_id=15, wait_ack=True, ack_timeout=0.01, drop_if_busy=True)
+        if "name" in payload:
+            assert first == {"frame": 15}
+            assert initial["recording"] == "trip" and initial["message"] == "replaying"
+        else:
+            assert first["sensors"] == [{"id": "camera", "frame": 15}]
+            assert first["layout"] == "grid" and first["remove_missing_sensors"]
+            assert initial["actual_time_range"] == (15, 80)
+        task.cancel()
+        await task
+        assert status["status"] == "stopped" and not status["paused"]
+
+    asyncio.run(exercise())
+
+
+def test_playback_invalid_fps_reports_error(playback):
+    run, payload = playback
+    status = {}
+
+    async def exercise():
+        await run(None, status, dict(payload, max_fps="invalid"), asyncio.Event())
+
+    asyncio.run(exercise())
+    assert status["status"] == "error" and "invalid" in status["message"]
+
+
+def test_empty_dataset_finishes_even_when_looping(monkeypatch):
+    async def load(payload):
+        return SimpleNamespace(sensor_id="empty", actual_time_range=(0, 0), frame_ids=[])
+
+    async def exercise():
+        status = {}
+        await server_module._run_dataset_preview(None, status, {"loop": True}, asyncio.Event())
+        assert status["status"] == "complete" and status["total_frames"] == 0
+        assert status["progress"] == 1 and status["sent_frames"] == 0
+
+    monkeypatch.setattr(server_module, "_load_preview_scene", load)
+    asyncio.run(exercise())
+
+
+def test_playback_subtracts_processing_time_from_frame_interval(playback, monkeypatch):
+    run, payload = playback
+    delays = []
+    now = 0.0
+
+    async def publish(data, **options):
+        nonlocal now
+        now += 0.25 if options["frame_id"] == 15 else 1.5
+        return {"status": "ok"}
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    async def exercise():
+        gate = asyncio.Event()
+        gate.set()
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio.get_running_loop(), "time", lambda: now)
+            patch.setattr(asyncio, "sleep", sleep)
+            await run(SimpleNamespace(publish_frame=publish), {}, dict(payload, max_fps=0), gate)
+
+    asyncio.run(exercise())
+    # Zero FPS is clamped to 1. A late frame still yields to pause and stop requests.
+    assert delays == [0.75, 0.0]
+
+
+def test_dataset_pause_during_sensor_preparation(monkeypatch):
+    async def exercise():
+        gate = asyncio.Event()
+        gate.set()
+        status, frames = {}, []
+
+        async def prepare(func, frame):
+            gate.clear()
+            return func(frame)
+
+        async def load(payload):
+            return SimpleNamespace(
+                sensor_id="sensor",
+                actual_time_range=(0, 0),
+                frame_ids=[0],
+                sensor_for_frame=lambda frame: {"id": "sensor"},
+            )
+
+        async def publish(data, **options):
+            frames.append(data)
+            return {"status": "ok"}
+
+        monkeypatch.setattr(server_module, "_load_preview_scene", load)
+        monkeypatch.setattr(server_module, "_to_thread", prepare)
+        task = asyncio.create_task(
+            server_module._run_dataset_preview(
+                SimpleNamespace(publish_frame=publish), status, {}, gate
+            )
+        )
+        await asyncio.sleep(0)
+        assert not frames and status["status"] == "paused"
+        gate.set()
+        await asyncio.wait_for(task, timeout=2)
+        assert len(frames) == 1 and status["status"] == "complete"
+
+    asyncio.run(exercise())
+
+
+def test_preview_map_endpoint_publishes_frame(client):
     response = client.post(
         "/api/preview/map", json={"osm_path": "tests/cases/OsmSamples/cross.osm", "lanelet2": True}
     )
@@ -496,13 +528,7 @@ def test_preview_map_endpoint_publishes_frame():
     assert client.get("/health").json()["last_frame_id"] == 0
 
 
-def test_preview_pause_and_resume_endpoints():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
-
+def test_preview_pause_and_resume_endpoints(client):
     response = client.post("/api/preview/pause", json={})
     assert response.status_code == 200
     assert response.json()["status"] == "paused"
@@ -514,12 +540,7 @@ def test_preview_pause_and_resume_endpoints():
     assert response.json()["paused"] is False
 
 
-def test_live_preview_endpoint_sets_live_status():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
+def test_live_preview_endpoint_sets_live_status(client):
     response = client.post("/api/preview/live", json={})
 
     assert response.status_code == 200
@@ -528,11 +549,7 @@ def test_live_preview_endpoint_sets_live_status():
     assert client.get("/api/preview/status").json()["source"] == "live"
 
 
-def test_live_preview_endpoint_preserves_existing_live_snapshot():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_live_preview_endpoint_preserves_existing_live_snapshot(client):
     frame = {
         "frame": 7,
         "sensors": [
@@ -559,7 +576,6 @@ def test_live_preview_endpoint_preserves_existing_live_snapshot():
         ],
     }
 
-    client = TestClient(server_module.create_app())
     client.post("/api/frame", json=frame)
     response = client.post("/api/preview/live", json={})
 
@@ -574,12 +590,7 @@ def test_live_preview_endpoint_preserves_existing_live_snapshot():
     assert sensor["map_data"]["road_elements"][0]["id"] == 10
 
 
-def test_frame_endpoint_marks_programmatic_stream_as_live():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
+def test_frame_endpoint_marks_programmatic_stream_as_live(client):
     response = client.post("/api/frame", json={"frame": 42, "sensors": [{"id": "camera"}]})
 
     assert response.status_code == 200
@@ -590,12 +601,7 @@ def test_frame_endpoint_marks_programmatic_stream_as_live():
     assert status["sensor_count"] == 1
 
 
-def test_paused_live_preview_drops_programmatic_frames():
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
-    client = TestClient(server_module.create_app())
+def test_paused_live_preview_drops_programmatic_frames(client):
     client.post("/api/preview/live", json={})
     client.post("/api/preview/pause", json={})
     response = client.post("/api/frame", json={"frame": 43, "sensors": [{"id": "camera"}]})
@@ -614,233 +620,80 @@ def test_demo_frame_contains_sensor_payloads():
     assert frame["sensors"][0]["viewport_aspect"] == 16 / 9
 
 
-def test_frontend_programmatic_entrypoints_are_exported():
+def test_cli_server_commands(monkeypatch, capsys, tmp_path):
+    renderer = Mock(spec=frontend.FrontendRenderer)
+    renderer.health.return_value = {"status": "running", "port": 8765}
+    start, run, stop = Mock(), Mock(), Mock(return_value=42)
+    monkeypatch.setattr(frontend, "FrontendRenderer", Mock(return_value=renderer))
+    monkeypatch.setattr(frontend, "start_server_process", start)
+    monkeypatch.setattr(frontend, "run_server", run)
+    monkeypatch.setattr(frontend, "stop_server_process", stop)
 
-    assert frontend.FrontendRenderer
-    assert frontend.FrontendServer
-    assert frontend.ensure_frontend_server
-    assert frontend.start_server_process
-    assert frontend.stop_server_process
+    pid_file = tmp_path / "frontend.pid"
+    cli_module.main(["start", "--background", "--demo", "--no-open", "--pid-file", str(pid_file)])
+    start.assert_called_once_with("127.0.0.1", 8765, True, 30, False, pid_file)
+    renderer.wait_until_ready.assert_called_once_with(timeout=5.0)
+    cli_module.main(["start", "--host", "0.0.0.0", "--port", "9000", "--max-fps", "60"])
+    run.assert_called_once_with("0.0.0.0", 9000, False, 60, True)
+    cli_module.main(["stop", "--pid-file", str(pid_file)])
+    stop.assert_called_once_with(pid_file)
+    cli_module.main(["status"])
+    assert json.loads(capsys.readouterr().out) == renderer.health.return_value
+
+    with pytest.raises(SystemExit) as help_exit:
+        cli_module.main([])
+    assert help_exit.value.code == 0
+    assert "preview" in capsys.readouterr().out
 
 
-def test_cli_preview_map_arguments():
+def test_cli_previews_start_or_reuse_server(monkeypatch):
+    renderer = Mock(spec=frontend.FrontendRenderer, base_url="http://127.0.0.1:8765")
+    start, open_browser = Mock(), Mock()
+    monkeypatch.setattr(frontend, "FrontendRenderer", Mock(return_value=renderer))
+    monkeypatch.setattr(frontend, "start_server_process", start)
+    monkeypatch.setattr("webbrowser.open", open_browser)
+    with pytest.raises(SystemExit, match="choose a preview"):
+        cli_module.main(["preview"])
 
-    args = cli_module.parse_args(
-        [
-            "preview",
-            "map",
-            "tests/cases/OsmSamples/cross.osm",
-            "--map-config",
-            "highD_1",
-            "--no-open",
-        ]
+    renderer.wait_until_ready.side_effect = [False, True]
+    cli_module.main(["preview", "demo", "--no-open"])
+    start.assert_called_once_with("127.0.0.1", 8765, demo=False, max_fps=30, open_browser=False)
+    assert renderer.wait_until_ready.call_args_list == [call(timeout=0.5), call(timeout=5.0)]
+    renderer.preview_demo.assert_called_once_with(max_fps=30)
+
+    renderer.wait_until_ready.side_effect = None
+    renderer.wait_until_ready.return_value = True
+    cli_module.main(["preview", "map", "map.osm", "--plain-osm", "--map-config", "plain"])
+    renderer.preview_map.assert_called_once_with(
+        Path("map.osm"), lanelet2=False, map_config="plain"
     )
 
-    assert args.command == "preview"
-    assert args.preview_command == "map"
-    assert args.map_config == "highD_1"
-    assert args.open_browser is False
-
-
-def test_cli_preview_dataset_arguments():
-
-    args = cli_module.parse_args(
-        [
-            "preview",
-            "dataset",
-            "--dataset",
-            "highD",
-            "--folder",
-            "data/highD",
-            "--file",
-            "11",
-            "--no-open",
-            "--frames",
-            "10",
-            "--loop",
-        ]
+    cli_module.main(
+        "preview dataset --dataset highD --folder data/highD --file 11 --no-open "
+        "--osm map.osm --map-config highD_1 --frames 5 --start-time-ms 100 "
+        "--ids 1 2 --follow-id 1 --perception-range 50 --loop".split()
     )
-
-    assert args.command == "preview"
-    assert args.preview_command == "dataset"
-    assert args.dataset == "highD"
-    assert args.folder == Path("data/highD")
-    assert args.file == "11"
-    assert args.open_browser is False
-    assert args.frames == 10
-    assert args.loop is True
-
-
-def test_cli_command_handlers_call_frontend(monkeypatch, capsys, tmp_path):
-    calls = []
-
-    class FakeRenderer:
-        def __init__(self, host="127.0.0.1", port=8765, max_fps=60):
-            self.host = host
-            self.port = port
-            self.max_fps = max_fps
-            self.base_url = f"http://{host}:{port}"
-
-        def wait_until_ready(self, timeout):
-            calls.append(("wait", self.host, self.port, timeout))
-            return True
-
-        def health(self):
-            return {"status": "running", "port": self.port}
-
-        def preview_demo(self, **kwargs):
-            calls.append(("preview_demo", kwargs))
-
-        def preview_map(self, *args, **kwargs):
-            calls.append(("preview_map", args, kwargs))
-
-        def preview_dataset(self, **kwargs):
-            calls.append(("preview_dataset", kwargs))
-
-    monkeypatch.setattr(frontend, "FrontendRenderer", FakeRenderer)
-    monkeypatch.setattr(
-        renderer_module,
-        "start_server_process",
-        lambda *args: calls.append(("start_process", args)) or SimpleNamespace(pid=42),
+    renderer.preview_dataset.assert_called_once_with(
+        dataset="highD",
+        folder=Path("data/highD"),
+        file="11",
+        osm_path=Path("map.osm"),
+        map_config="highD_1",
+        max_fps=30,
+        lanelet2=True,
+        frames=5,
+        start_time_ms=100,
+        ids=[1, 2],
+        follow_id=1,
+        perception_range=50,
+        loop=True,
     )
-    monkeypatch.setattr(frontend, "run_server", lambda *args: calls.append(("run_server", args)))
-    monkeypatch.setattr(
-        renderer_module,
-        "stop_server_process",
-        lambda pid_file: calls.append(("stop", pid_file)) or 42,
-    )
-    monkeypatch.setattr(
-        preview,
-        "ensure_frontend_server",
-        lambda host, port, max_fps, open_browser: calls.append(
-            ("ensure", host, port, max_fps, open_browser)
-        )
-        or FakeRenderer(host, port, max_fps),
-    )
-
-    cli_module._start(
-        SimpleNamespace(
-            background=True,
-            host="127.0.0.1",
-            port=8765,
-            demo=True,
-            max_fps=30,
-            open_browser=False,
-            pid_file=tmp_path / "frontend.pid",
-        )
-    )
-    cli_module._start(
-        SimpleNamespace(
-            background=False,
-            host="0.0.0.0",
-            port=9000,
-            demo=False,
-            max_fps=60,
-            open_browser=True,
-            pid_file=None,
-        )
-    )
-    cli_module._stop(SimpleNamespace(pid_file=tmp_path / "frontend.pid"))
-    cli_module._status(SimpleNamespace(host="127.0.0.1", port=8765))
-    assert json.loads(capsys.readouterr().out)["status"] == "running"
-
-    cli_module._preview(
-        SimpleNamespace(
-            preview_command="demo", host="127.0.0.1", port=8765, max_fps=30, open_browser=False
-        )
-    )
-    cli_module._preview(
-        SimpleNamespace(
-            preview_command="map",
-            host="127.0.0.1",
-            port=8765,
-            max_fps=30,
-            open_browser=False,
-            osm=Path("map.osm"),
-            lanelet2=False,
-            map_config="plain",
-        )
-    )
-    cli_module._preview(
-        SimpleNamespace(
-            preview_command="dataset",
-            host="127.0.0.1",
-            port=8765,
-            max_fps=30,
-            open_browser=False,
-            dataset="highD",
-            folder=Path("data/highD"),
-            file="11",
-            osm=Path("map.osm"),
-            map_config="highD_1",
-            lanelet2=True,
-            frames=5,
-            start_time_ms=100,
-            ids=[1],
-            follow_id=1,
-            perception_range=50,
-            loop=True,
-        )
-    )
-    with pytest.raises(SystemExit):
-        cli_module._preview(SimpleNamespace(preview_command=None))
-
-    assert (
-        "start_process",
-        ("127.0.0.1", 8765, True, 30, False, tmp_path / "frontend.pid"),
-    ) in calls
-    assert ("run_server", ("0.0.0.0", 9000, False, 60, True)) in calls
-    assert ("stop", tmp_path / "frontend.pid") in calls
-    assert any(call[0] == "preview_demo" for call in calls)
-    assert any(call[0] == "preview_map" for call in calls)
-    assert any(call[0] == "preview_dataset" for call in calls)
-
-
-def test_cli_main_dispatch(monkeypatch):
-
-    calls = []
-    handlers = {
-        "start": lambda args: calls.append("start"),
-        "stop": lambda args: calls.append("stop"),
-        "status": lambda args: calls.append("status"),
-        "preview": lambda args: calls.append("preview"),
-    }
-    monkeypatch.setattr(cli_module, "_start", handlers["start"])
-    monkeypatch.setattr(cli_module, "_stop", handlers["stop"])
-    monkeypatch.setattr(cli_module, "_status", handlers["status"])
-    monkeypatch.setattr(cli_module, "_preview", handlers["preview"])
-
-    commands = iter(["start", "stop", "status", "preview", None, None])
-
-    def fake_parse_args(argv=None):
-        command = next(commands)
-        calls.append(("parse", argv, command))
-        return SimpleNamespace(command=command)
-
-    monkeypatch.setattr(cli_module, "parse_args", fake_parse_args)
-
-    cli_module.main([])
-    cli_module.main([])
-    cli_module.main([])
-    cli_module.main([])
-    cli_module.main([])
-
-    assert calls == [
-        ("parse", [], "start"),
-        "start",
-        ("parse", [], "stop"),
-        "stop",
-        ("parse", [], "status"),
-        "status",
-        ("parse", [], "preview"),
-        "preview",
-        ("parse", [], None),
-        ("parse", ["--help"], None),
-    ]
+    open_browser.assert_called_once_with(renderer.base_url)
+    start.assert_called_once()
 
 
 def test_levelx_preview_resolves_map_config_from_recording():
-    name, config = preview.resolve_levelx_map_config("highD", "11")
+    name, config = preview._resolve_levelx_map_config("highD", 11)
 
     assert name == "highD_1"
     assert config["osm_file"] == "highD_1.osm"
@@ -858,7 +711,7 @@ def test_resolve_osm_path_official_levelx_maps_layout(tmp_path, monkeypatch):
     folder = tmp_path / "exiD" / "data"
     folder.mkdir()
 
-    resolved = preview.resolve_levelx_osm_path("exiD", folder, {"osm_file": "exiD_0.osm"})
+    resolved = preview._resolve_osm_path("exiD", folder, {"osm_file": "exiD_0.osm"})
 
     assert resolved == osm.resolve()
 
@@ -936,24 +789,6 @@ def _fake_nuplan_map():
     return map_
 
 
-def test_discover_nuplan_datasets_official_layout(monkeypatch, tmp_path):
-    cache = tmp_path / "nuPlan" / "data" / "cache" / "mini"
-    cache.mkdir(parents=True)
-    (cache / "b.db").write_bytes(b"")
-    (cache / "a.db").write_bytes(b"")
-    monkeypatch.setenv(preview.DATA_ROOT_ENV, str(tmp_path))
-
-    catalog = preview.discover_nuplan_datasets()
-
-    assert catalog == [
-        {
-            "dataset": "NuPlan",
-            "folder": str((tmp_path / "nuPlan" / "data" / "cache").resolve()),
-            "files": ["mini/a.db", "mini/b.db"],
-        }
-    ]
-
-
 def test_resolve_nuplan_maps_root_official_layout(monkeypatch, tmp_path):
     monkeypatch.delenv(preview.DATA_ROOT_ENV, raising=False)
     gpkg = tmp_path / "nuPlan" / "maps" / "sg-one-north" / "9.17.1964" / "map.gpkg"
@@ -962,12 +797,12 @@ def test_resolve_nuplan_maps_root_official_layout(monkeypatch, tmp_path):
     folder = tmp_path / "nuPlan" / "data" / "cache"
     folder.mkdir(parents=True)
 
-    assert preview.resolve_nuplan_maps_root(folder) == (tmp_path / "nuPlan" / "maps").resolve()
+    assert preview._resolve_nuplan_maps_root(folder) == (tmp_path / "nuPlan" / "maps").resolve()
 
     empty = tmp_path / "elsewhere"
     empty.mkdir()
     with pytest.raises(FileNotFoundError):
-        preview.resolve_nuplan_maps_root(empty)
+        preview._resolve_nuplan_maps_root(empty)
 
 
 def test_shift_map_origin_translates_map_and_participants():
@@ -1095,8 +930,12 @@ def test_load_nuplan_preview_scene_synthetic(monkeypatch, tmp_path):
         dataset_parser.NuPlanParser, "parse_map", lambda self, file, folder=None: _fake_nuplan_map()
     )
 
-    scene = preview.load_nuplan_preview_scene(
-        folder=tmp_path / "nuPlan" / "data" / "cache", file="mini/log.db", frames=2
+    scene = preview.load_dataset_preview_scene(
+        "nuplan",
+        tmp_path / "nuPlan" / "data" / "cache",
+        "mini/log.db",
+        frames=2,
+        ids="unused",  # Only LevelX accepts a track filter.
     )
 
     # The third sweep (99 ms) falls outside the two-frame window.
@@ -1116,33 +955,19 @@ def test_load_nuplan_preview_scene_synthetic(monkeypatch, tmp_path):
     assert "traffic_cone" in participant_types
 
 
-def test_load_preview_scene_dispatches_stamped_datasets(monkeypatch, tmp_path):
-    calls = {}
+def test_preview_options_discover_supported_layouts(monkeypatch, tmp_path):
+    """Discover official and flat dataset layouts alongside unregistered maps."""
+    monkeypatch.chdir(tmp_path)
+    for folder, files in (
+        ("highD/data", ["07_tracks.csv", "12_tracks.csv", "12_tracksMeta.csv", "notes.txt"]),
+        ("uniD", ["03_tracks.csv"]),
+        ("nuPlan/data/cache/mini", ["b.db", "a.db"]),
+        ("custom", ["my_map.osm"]),
+    ):
+        (tmp_path / folder).mkdir(parents=True)
+        for file in files:
+            (tmp_path / folder / file).touch()
 
-    def fake_loader(**kwargs):
-        calls.update(kwargs)
-        return "stamped-scene"
-
-    monkeypatch.setattr(preview, "load_dataset_preview_scene", fake_loader)
-
-    scene = asyncio.run(
-        server_module._load_preview_scene(
-            {"dataset": "nuplan", "folder": str(tmp_path), "file": "mini/a.db", "frames": 12}
-        )
-    )
-
-    assert scene == "stamped-scene"
-    assert calls["dataset"] == "nuplan"
-    assert calls["file"] == "mini/a.db"
-    assert calls["frames"] == 12
-
-    assert preview.is_stamped_dataset("NGSIM")
-    assert preview.is_stamped_dataset("driveinsightd")
-    assert not preview.is_stamped_dataset("highD")
-
-
-def test_discover_stamped_dataset_layouts(monkeypatch, tmp_path):
-    """Every non-LevelX dataset family is discovered from its official layout."""
     (tmp_path / "NGSIM" / "I-80").mkdir(parents=True)
     (tmp_path / "NGSIM" / "I-80" / "trajectories-0500-0515.csv").touch()
 
@@ -1170,8 +995,18 @@ def test_discover_stamped_dataset_layouts(monkeypatch, tmp_path):
 
     monkeypatch.setenv(preview.DATA_ROOT_ENV, str(tmp_path))
 
-    catalog = {entry["dataset"]: entry for entry in preview.discover_stamped_datasets()}
-
+    options = preview.preview_options()
+    catalog = {entry["dataset"]: entry for entry in options["datasets"]}
+    assert set(catalog) <= set(preview.dataset_names())
+    assert catalog["highD"]["folder"] == str(tmp_path / "highD" / "data")
+    assert catalog["highD"]["files"] == [7, 12]
+    assert catalog["uniD"]["folder"] == str(tmp_path / "uniD")
+    assert catalog["uniD"]["files"] == [3]
+    assert catalog["NuPlan"]["folder"] == str(tmp_path / "nuPlan" / "data" / "cache")
+    assert catalog["NuPlan"]["files"] == ["mini/a.db", "mini/b.db"]
+    entry = next(item for item in options["maps"] if item["name"] == "custom/my_map.osm")
+    assert entry["dataset"] is None
+    assert entry["osm_path"] == str(tmp_path / "custom" / "my_map.osm")
     assert catalog["NGSIM"]["files"] == ["I-80/trajectories-0500-0515.csv"]
     assert catalog["INTERACTION"]["files"] == ["DR_DEU_Merging_MT/0", "DR_DEU_Merging_MT/7"]
     assert catalog["DLP"]["files"] == [12]
@@ -1204,8 +1039,8 @@ def test_load_ngsim_preview_scene_synthetic(tmp_path):
         ).replace("{x}", "60000{step}0.0"),
     )
 
-    scene = preview.load_ngsim_preview_scene(
-        folder=tmp_path / "NGSIM", file="I-80/trajectories-0500-0515.csv", frames=10
+    scene = preview.load_dataset_preview_scene(
+        "NGSIM", tmp_path / "NGSIM", "I-80/trajectories-0500-0515.csv", frames=10
     )
 
     assert scene.dataset_name == "NGSIM"
@@ -1217,7 +1052,8 @@ def test_load_ngsim_preview_scene_synthetic(tmp_path):
     state = scene.participants[1].trajectory.get_state(scene.frame_ids[1])
     assert abs(state.heading) < 0.1  # moving in +x
 
-    trimmed = preview.load_ngsim_preview_scene(
+    trimmed = preview.load_dataset_preview_scene(
+        "NGSIM",
         folder=tmp_path / "NGSIM",
         file="I-80/trajectories-0500-0515.csv",
         frames=3,
@@ -1257,8 +1093,8 @@ def test_load_ngsim_preview_scene_builds_gis_base_map(tmp_path):
     # Camera layers are skipped entirely.
     pyogrio.write_dataframe(layer.head(1), gis / "camera-coverage.shp")
 
-    scene = preview.load_ngsim_preview_scene(
-        folder=tmp_path / "NGSIM", file="I-80/trajectories-0500-0515.csv", frames=10
+    scene = preview.load_dataset_preview_scene(
+        "NGSIM", tmp_path / "NGSIM", "I-80/trajectories-0500-0515.csv", frames=10
     )
 
     assert len(scene.map_.roadlines) == 1
@@ -1286,8 +1122,8 @@ def test_load_interaction_preview_scene_synthetic(monkeypatch, tmp_path):
         preview, "_resolve_config_osm_map", lambda dataset, folder, name: _fake_nuplan_map()
     )
 
-    scene = preview.load_interaction_preview_scene(
-        folder=tmp_path / "recorded_trackfiles", file="DR_DEU_Merging_MT/0", frames=8
+    scene = preview.load_dataset_preview_scene(
+        "INTERACTION", tmp_path / "recorded_trackfiles", "DR_DEU_Merging_MT/0", frames=8
     )
 
     assert scene.dataset_name == "INTERACTION"
@@ -1295,8 +1131,8 @@ def test_load_interaction_preview_scene_synthetic(monkeypatch, tmp_path):
     orjson.dumps(scene.sensor_for_frame(scene.frame_ids[0]))
 
     with pytest.raises(ValueError):
-        preview.load_interaction_preview_scene(
-            folder=tmp_path / "recorded_trackfiles", file="0", frames=8
+        preview.load_dataset_preview_scene(
+            "INTERACTION", tmp_path / "recorded_trackfiles", "0", frames=8
         )
 
 
@@ -1336,7 +1172,7 @@ def test_load_dlp_preview_scene_synthetic(monkeypatch, tmp_path):
         preview, "_resolve_config_osm_map", lambda dataset, folder, name: _fake_nuplan_map()
     )
 
-    scene = preview.load_dlp_preview_scene(folder=folder, file="1", frames=5)
+    scene = preview.load_dataset_preview_scene("DLP", folder, "1", frames=5)
 
     assert scene.dataset_name == "DLP"
     assert len(scene.frame_ids) == 5
@@ -1352,7 +1188,7 @@ def test_load_dlp_preview_scene_synthetic(monkeypatch, tmp_path):
     for step in (1, 2, 3):
         frames[f"frame{step}"]["instances"] = []
     (folder / "DJI_0001_frames.json").write_text(json.dumps(frames))
-    static = preview.load_dlp_preview_scene(folder=folder, file="1", frames=3, start_time_ms=1)
+    static = preview.load_dataset_preview_scene("DLP", folder, "1", frames=3, start_time_ms=1)
     assert static.frame_ids == [40, 80, 120]
     assert static.actual_time_range == (40, 120)
     assert static.participants[0].trajectory.frames == [40]
@@ -1377,7 +1213,7 @@ def test_load_citysim_preview_scene_synthetic(tmp_path):
         count=10,
     )
 
-    scene = preview.load_citysim_preview_scene(folder=folder, file="intersection.csv", frames=6)
+    scene = preview.load_dataset_preview_scene("CitySim", folder, "intersection.csv", frames=6)
 
     assert scene.dataset_name == "CitySim"
     assert len(scene.frame_ids) == 6
@@ -1423,8 +1259,8 @@ def test_load_argoverse2_preview_scene_synthetic(tmp_path):
     }
     (scenario_dir / "log_map_archive_uuid-1.json").write_text(json.dumps(map_data))
 
-    scene = preview.load_argoverse2_preview_scene(
-        folder=tmp_path / "Argoverse2", file="val/uuid-1", frames=6
+    scene = preview.load_dataset_preview_scene(
+        "Argoverse2", tmp_path / "Argoverse2", "val/uuid-1", frames=6
     )
 
     assert scene.dataset_name == "Argoverse2"
@@ -1462,7 +1298,7 @@ def test_load_driveinsightd_preview_scene_synthetic(tmp_path):
 """
     )
 
-    scene = preview.load_driveinsightd_preview_scene(folder=folder, file="42", frames=7)
+    scene = preview.load_dataset_preview_scene("DriveInsightD", folder, "42", frames=7)
 
     assert scene.dataset_name == "DriveInsightD"
     assert len(scene.frame_ids) == 7
@@ -1531,7 +1367,8 @@ def test_womd_catalog_stops_at_display_limit(monkeypatch, tmp_path):
     monkeypatch.setenv(preview.DATA_ROOT_ENV, str(tmp_path))
     monkeypatch.setattr(preview, "_WOMD_MAX_SCENARIOS_PER_SHARD", 1)
 
-    assert preview.discover_womd_datasets()[0]["files"] == ["sample.tfrecord/first"]
+    catalog = {entry["dataset"]: entry for entry in preview.preview_options()["datasets"]}
+    assert catalog["WOMD"]["files"] == ["sample.tfrecord/first"]
 
 
 def test_load_womd_preview_scene_synthetic(tmp_path):
@@ -1542,8 +1379,8 @@ def test_load_womd_preview_scene_synthetic(tmp_path):
     shard = "training/sample.tfrecord-00000-of-00001"
     _write_womd_shard(tmp_path / "WOMD" / shard)
 
-    scene = preview.load_womd_preview_scene(
-        folder=tmp_path / "WOMD", file=f"{shard}/bbbb2222", frames=8
+    scene = preview.load_dataset_preview_scene(
+        "WOMD", tmp_path / "WOMD", f"{shard}/bbbb2222", frames=8
     )
 
     assert scene.dataset_name == "WOMD"
@@ -1558,17 +1395,17 @@ def test_load_womd_preview_scene_synthetic(tmp_path):
     assert shapes == {"line", "polygon"}  # road_line + crosswalk
 
     # A bare shard path previews the first scenario.
-    first = preview.load_womd_preview_scene(folder=tmp_path / "WOMD", file=shard, frames=5)
+    first = preview.load_dataset_preview_scene("WOMD", tmp_path / "WOMD", shard, frames=5)
     assert first.participants[1].trajectory.get_state(0).x == pytest.approx(1000.0)
 
     # start_time_ms trims leading frames from the fixed scenario window.
-    trimmed = preview.load_womd_preview_scene(
-        folder=tmp_path / "WOMD", file=shard, frames=8, start_time_ms=300
+    trimmed = preview.load_dataset_preview_scene(
+        "WOMD", tmp_path / "WOMD", shard, frames=8, start_time_ms=300
     )
     assert trimmed.frame_ids[0] == 300
 
     with pytest.raises(FileNotFoundError):
-        preview.load_womd_preview_scene(folder=tmp_path / "WOMD", file="missing.tfrecord")
+        preview.load_dataset_preview_scene("WOMD", tmp_path / "WOMD", "missing.tfrecord")
 
 
 def test_levelx_preview_option_and_path_helpers(monkeypatch, tmp_path):
@@ -1585,18 +1422,15 @@ def test_levelx_preview_option_and_path_helpers(monkeypatch, tmp_path):
             },
         ),
     ]
-    monkeypatch.setattr(preview, "iter_map_configs", lambda: iter(fake_configs))
+    monkeypatch.setattr(preview, "_iter_map_configs", lambda: iter(fake_configs))
 
-    assert preview.canonical_levelx_dataset("HIGHd") == "highD"
-    with pytest.raises(KeyError):
-        preview.canonical_levelx_dataset("missing")
+    with pytest.raises(KeyError, match="no frontend preview loader"):
+        preview.load_dataset_preview_scene("missing", tmp_path, "11")
 
-    assert preview.extract_levelx_file_id(7) == 7
-    assert preview.extract_levelx_file_id("recording_011_tracks.csv") == 11
     with pytest.raises(ValueError):
-        preview.extract_levelx_file_id("tracks.csv")
+        preview.load_dataset_preview_scene("highD", tmp_path, "tracks.csv")
 
-    options = preview.list_levelx_preview_options()
+    options = preview.preview_options()
     assert options["map_configs"] == [
         {
             "name": "highD_1",
@@ -1607,18 +1441,18 @@ def test_levelx_preview_option_and_path_helpers(monkeypatch, tmp_path):
         }
     ]
 
-    name, config = preview.resolve_levelx_map_config("highD", "11", map_config="highd_1")
+    name, config = preview._resolve_levelx_map_config("highD", 11, map_config="highd_1")
     assert name == "highD_1"
     assert config["osm_file"] == "highD_1.osm"
 
-    name, _ = preview.resolve_levelx_map_config("highD", "11", osm_path=Path("HIGHD_1.osm"))
+    name, _ = preview._resolve_levelx_map_config("highD", 11, osm_path=Path("HIGHD_1.osm"))
     assert name == "highD_1"
 
-    assert preview.resolve_levelx_map_config("highD", "99") == (None, None)
+    assert preview._resolve_levelx_map_config("highD", 99) == (None, None)
 
     explicit_osm = tmp_path / "explicit.osm"
     explicit_osm.write_text("<osm />", encoding="utf-8")
-    assert preview.resolve_levelx_osm_path("highD", tmp_path, None, explicit_osm) == explicit_osm
+    assert preview._resolve_osm_path("highD", tmp_path, None, explicit_osm) == explicit_osm
 
     folder = tmp_path / "recordings"
     folder.mkdir()
@@ -1626,18 +1460,18 @@ def test_levelx_preview_option_and_path_helpers(monkeypatch, tmp_path):
     discovered_osm.parent.mkdir()
     discovered_osm.write_text("<osm />", encoding="utf-8")
     assert (
-        preview.resolve_levelx_osm_path("highD", folder, {"osm_file": "local_test.osm"})
+        preview._resolve_osm_path("highD", folder, {"osm_file": "local_test.osm"})
         == discovered_osm.resolve()
     )
 
     with pytest.raises(ValueError):
-        preview.resolve_levelx_osm_path("highD", folder, None)
+        preview._resolve_osm_path("highD", folder, None)
     with pytest.raises(FileNotFoundError):
-        preview.resolve_levelx_osm_path("highD", folder, {"osm_file": "missing.osm"})
+        preview._resolve_osm_path("highD", folder, {"osm_file": "missing.osm"})
 
 
 @pytest.fixture
-def levelx_follow_scene():
+def levelx_follow_scene(monkeypatch, tmp_path):
     from tactics2d.map.element import Map
     from tactics2d.participant.element import Vehicle
     from tactics2d.participant.trajectory import State
@@ -1649,16 +1483,16 @@ def levelx_follow_scene():
     target = Vehicle(0, length=4.0, width=2.0)
     target.add_state(State(40, x=8, y=9, heading=1.2))
     target.add_state(State(160, x=12, y=10, heading=1.4))
-    return preview.LevelXPreviewScene(
-        dataset_name="highD",
-        file_id=11,
-        sensor_id="sensor",
-        actual_time_range=(0, 200),
-        map_=map_,
-        camera=sensor_module.BEVCamera(0, map_, perception_range=88),
-        participants={1: first, 0: target},
-        fallback_position=(3, 4),
-        follow_id=0,
+    map_.set_boundary((0, 6, 0, 8))
+    monkeypatch.setattr(dataset_parser.LevelXParser, "get_time_range", lambda *args: (0, 200))
+    monkeypatch.setattr(
+        dataset_parser.LevelXParser,
+        "parse_trajectory",
+        lambda *args, **kwargs: ({1: first, 0: target}, (0, 200)),
+    )
+    monkeypatch.setattr(map_parser.OSMParser, "parse", lambda *args: map_)
+    return preview.load_dataset_preview_scene(
+        "highD", tmp_path, 11, osm_path=tmp_path / "map.osm", follow_id=0, perception_range=88
     )
 
 
@@ -1685,7 +1519,7 @@ def test_levelx_preview_holds_camera_pose_during_follow_gap(levelx_follow_scene)
 
 def test_levelx_preview_seeks_across_follow_track_boundaries(levelx_follow_scene):
     scene = levelx_follow_scene
-    assert list(scene.iter_frames()) == [0, 40, 80, 120, 160, 200]
+    assert list(scene.frame_ids) == [0, 40, 80, 120, 160, 200]
     after = scene.sensor_for_frame(200)
     assert after["position"] == [12, 10]
     assert after["yaw"] == 1.4
@@ -1743,14 +1577,14 @@ def test_load_levelx_preview_scene_uses_parser_outputs(monkeypatch, tmp_path):
     monkeypatch.setattr(dataset_parser, "LevelXParser", FakeLevelXParser)
     monkeypatch.setattr(map_parser, "OSMParser", FakeOSMParser)
     monkeypatch.setattr(sensor_module, "BEVCamera", FakeBEVCamera)
-    monkeypatch.setattr(preview, "resolve_levelx_map_config", lambda *args: ("custom", {"k": "v"}))
+    monkeypatch.setattr(preview, "_resolve_levelx_map_config", lambda *args: ("custom", {"k": "v"}))
 
     osm_path = tmp_path / "map.osm"
     osm_path.write_text("<osm />", encoding="utf-8")
-    scene = preview.load_levelx_preview_scene(
-        dataset="highD",
+    scene = preview.load_dataset_preview_scene(
+        dataset="HIGHd",
         folder=tmp_path,
-        file="11",
+        file="recording_011_tracks.csv",
         osm_path=osm_path,
         lanelet2=False,
         frames=3,
@@ -1784,53 +1618,11 @@ def test_load_levelx_preview_scene_rejects_empty_recording(monkeypatch, tmp_path
             return ({}, time_range)
 
     monkeypatch.setattr(dataset_parser, "LevelXParser", EmptyLevelXParser)
-    monkeypatch.setattr(preview, "resolve_levelx_map_config", lambda *args: (None, None))
-    monkeypatch.setattr(preview, "resolve_levelx_osm_path", lambda *args: tmp_path / "map.osm")
+    monkeypatch.setattr(preview, "_resolve_levelx_map_config", lambda *args: (None, None))
+    monkeypatch.setattr(preview, "_resolve_osm_path", lambda *args: tmp_path / "map.osm")
 
     with pytest.raises(RuntimeError):
-        preview.load_levelx_preview_scene("highD", tmp_path, 11)
-
-
-def test_stream_levelx_preview_reports_sent_and_dropped_frames(monkeypatch, tmp_path):
-
-    class FakeScene:
-        sensor_id = "highD-11"
-        actual_time_range = (0, 80)
-
-        def iter_frames(self):
-            return [0, 40, 80]
-
-        def sensor_for_frame(self, frame):
-            return {"id": "camera", "frame": frame}
-
-    class FakeRenderer:
-        base_url = "http://127.0.0.1:8765"
-
-        def __init__(self):
-            self.calls = []
-
-        def send_frame(self, sensors, **kwargs):
-            self.calls.append((sensors, kwargs))
-            if kwargs["frame"] == 40:
-                return {"status": "dropped", "dropped_frames": 1}
-            return {"status": "ok", "dropped_frames": 2}
-
-    fake_scene = FakeScene()
-    fake_renderer = FakeRenderer()
-    monkeypatch.setattr(preview, "load_levelx_preview_scene", lambda **kwargs: fake_scene)
-    monkeypatch.setattr(
-        preview, "ensure_frontend_server", lambda host, port, max_fps, open_browser: fake_renderer
-    )
-    monkeypatch.setattr(preview.time, "sleep", lambda seconds: None)
-
-    result = preview.stream_levelx_preview(
-        "highD", tmp_path, 11, host="0.0.0.0", port=9000, max_fps=20, open_browser=False
-    )
-
-    assert result.base_url == fake_renderer.base_url
-    assert result.sent_frames == 2
-    assert result.dropped_frames == 2
-    assert fake_renderer.calls[0][1]["ack_timeout"] == 0.05
+        preview.load_dataset_preview_scene("highD", tmp_path, 11)
 
 
 def test_frontend_renderer_frame_controls_are_sent():
@@ -2099,17 +1891,8 @@ def test_server_helper_parsers_and_map_config_errors(monkeypatch):
     assert server_module._optional_int(None) is None
     assert server_module._optional_int("") is None
     assert server_module._optional_int("12") == 12
-    assert server_module._optional_path(None) is None
-    assert server_module._optional_path("") is None
-    assert server_module._optional_path("data") == Path("data")
-    assert server_module._parse_ids(None) is None
-    assert server_module._parse_ids("") is None
-    assert server_module._parse_ids([]) is None
-    assert server_module._parse_ids("1, 2,") == [1, 2]
-    assert server_module._parse_ids([3, "4"]) == [3, 4]
-
     monkeypatch.setattr(
-        "tactics2d.display.renderers.web.preview.iter_map_configs",
+        "tactics2d.display.renderers.web.preview._iter_map_configs",
         lambda: iter([("highD_1", {"dataset": "highD"})]),
     )
     assert server_module._map_config_from_name(None) is None
@@ -2118,16 +1901,11 @@ def test_server_helper_parsers_and_map_config_errors(monkeypatch):
         server_module._map_config_from_name("missing")
 
 
-def test_server_preview_control_endpoints(monkeypatch):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
-
+def test_server_preview_control_endpoints(client, monkeypatch):
     async def fake_run_dataset_preview(manager, status, payload, pause_event):
         status.update({"status": "complete", "source": "dataset", "payload_file": payload["file"]})
 
     monkeypatch.setattr(server_module, "_run_dataset_preview", fake_run_dataset_preview)
-    client = TestClient(server_module.create_app())
 
     assert client.get("/").status_code == 200
     assert client.post("/api/layout", json={"layout": "focus"}).json()["layout"] == "focus"
@@ -2194,9 +1972,7 @@ def test_run_dataset_preview_updates_status(monkeypatch):
     class FakeScene:
         sensor_id = "highD-11"
         actual_time_range = (0, 40)
-
-        def iter_frames(self):
-            return [0, 40]
+        frame_ids = [0, 40]
 
         def sensor_for_frame(self, frame):
             return {"id": "camera", "frame": frame}
@@ -2234,8 +2010,21 @@ def test_run_dataset_preview_updates_status(monkeypatch):
         assert status["sent_frames"] == 1
         assert status["dropped_frames"] == 1
         assert len(manager.frames) == 2
+        assert status["sensor_id"] == "highD-11"
+        assert status["actual_time_range"] == (0, 40)
+        assert manager.frames[0][1] == {
+            "frame_id": 0,
+            "wait_ack": True,
+            "ack_timeout": 0.01,
+            "drop_if_busy": True,
+        }
 
-    monkeypatch.setattr(preview, "load_levelx_preview_scene", lambda **kwargs: FakeScene())
+    def load_scene(**kwargs):
+        assert kwargs["ids"] == [1, 2]
+        assert kwargs["osm_path"] is None
+        return FakeScene()
+
+    monkeypatch.setattr(preview, "_load_levelx_preview_scene", load_scene)
     asyncio.run(exercise_success())
 
     async def exercise_error():
@@ -2253,7 +2042,7 @@ def test_run_dataset_preview_updates_status(monkeypatch):
 
     monkeypatch.setattr(
         preview,
-        "load_levelx_preview_scene",
+        "_load_levelx_preview_scene",
         lambda **kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
     )
     monkeypatch.setattr(server_module.LOGGER, "exception", lambda *args, **kwargs: None)

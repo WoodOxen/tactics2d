@@ -8,10 +8,13 @@ import json
 from pathlib import Path
 
 import pytest
-from shapely.geometry import GeometryCollection, LineString, Point, box
+from shapely import make_valid
+from shapely.geometry import GeometryCollection, LineString, Point, Polygon, box
 
-from tactics2d.map.element import Junction, Lane, Map, Regulatory
+from tactics2d.map import repair_lanelet_map
+from tactics2d.map.element import Area, Junction, Lane, Map, Regulatory, RoadLine
 from tactics2d.map.element.lane import link_lanes
+from tactics2d.map.extraction import MapFilter, validate_map
 from tactics2d.map.extraction.topology import Movements
 from tactics2d.map.parser import NetXMLParser, XODRParser
 from tactics2d.map.query import SemanticMapQuery
@@ -19,7 +22,7 @@ from tactics2d.map.writer.sumo_writer import SumoWriter
 from tactics2d.participant.element import Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 from tactics2d.routing.graph_builder import GraphBuilder
-from tactics2d.scenario import MapFilter, Scenario, ScenarioBuilder
+from tactics2d.scenario import Scenario, ScenarioBuilder
 
 pytestmark = pytest.mark.map_parser
 CASES = Path(__file__).parent / "cases"
@@ -93,6 +96,119 @@ def test_centerline_only_roundtrip(tmp_path, roi):
     local = roundtrip(source, roi, tmp_path)
     assert local.match_lane(1, 0, 0) == "line"
     assert local.boundary == pytest.approx((0, 50, 0, 0))
+
+
+def _lanelet_map(left, right):
+    road = Map()
+    lane = Lane(
+        33,
+        LineString(left),
+        LineString(right),
+        line_ids={"left": [11], "right": [12]},
+        regulatory_ids=set(),
+        subtype="road",
+    )
+    road.add_roadline(RoadLine(11, lane.left_side))
+    road.add_roadline(RoadLine(12, lane.right_side))
+    road.add_lane(lane)
+    return road
+
+
+def test_lanelet_backtrack_preserves_marks_and_extent():
+    road = _lanelet_map([(0, 2), (-5, 2), (0, 2), (9, 2)], [(0, 0), (9, 0)])
+    road.set_boundary((-100, 100, -200, 200))
+    assert 33 in road.query_point((-5, 2))
+    fixed, (change,) = repair_lanelet_map(road)
+    assert not Polygon(road.lanes[33].geometry).is_valid
+    assert fixed.roadlines[11].geometry == road.roadlines[11].geometry
+    assert fixed.boundary == road.boundary
+    assert 33 not in fixed.query_point((-5, 2))
+    assert 33 in road.query_point((-5, 2))
+    assert change["area_ids"] == [] and change["surface_area_m2"] == 18
+    assert Polygon(fixed.lanes[33].geometry).equals(box(0, 0, 9, 2))
+    assert repair_lanelet_map(fixed)[1] == []
+
+
+def test_lanelet_split_preserves_topology_and_both_surfaces(tmp_path):
+    road = _lanelet_map([(0, 2), (4, 2), (9, 2)], [(-6, -3), (-5, 0), (9, 0)])
+    road.add_lane(Lane(34, LineString([(9, 2), (11, 2)]), LineString([(9, 0), (11, 0)])))
+    lane = road.lanes[33]
+    link_lanes(lane, road.lanes[34])
+    fixed, (change,) = repair_lanelet_map(road)
+    json.dumps(change, allow_nan=False)
+    ring = change["original_ring"]
+    n = change["left_count"]
+    assert ring[:n] == list(lane.left_side.coords)
+    assert ring[n : n + change["right_count"]][::-1] == list(lane.right_side.coords)
+
+    path = tmp_path / "repaired.tactics"
+    Scenario("repaired", {}, fixed, (0, 40), fps=25).save(path)
+    loaded = Scenario.load(path).map_
+    assert validate_map(loaded) == []
+    assert loaded.lanes.keys() == road.lanes.keys()
+    assert loaded.lanes[33].successors == {34}
+    assert loaded.lanes[34].predecessors == {33}
+    assert loaded.lanes[33].line_ids == lane.line_ids
+    assert loaded.lanes[33].right_side.coords[0] == pytest.approx((-2.4, 0))
+    (key,) = change["area_ids"]
+    assert key == "lanelet:lane:33:part:0"
+    extra = loaded.areas[key]
+    assert extra.custom_tags["source_lane_id"] == 33 and extra.subtype == lane.subtype
+    assert extra.geometry.area == pytest.approx(3.9)
+    full = Polygon(loaded.lanes[33].geometry).union(extra.geometry)
+    assert full.equals(make_valid(Polygon(lane.geometry)))
+    assert not road.areas
+
+    road.add_area(Area(key, box(0, 0, 1, 1)))
+    with pytest.raises(ValueError, match="Duplicate derived map ID"):
+        repair_lanelet_map(road)
+
+
+def test_crossing_lanelet_sides_are_ambiguous():
+    road = _lanelet_map([(0, 0), (4, 3)], [(0, 3), (4, 0)])
+    with pytest.raises(ValueError, match="Ambiguous"):
+        repair_lanelet_map(road)
+
+
+def test_lanelet_unused_right_of_way_keeps_dangling_roles():
+    road = _lanelet_map([(0, 2), (9, 2)], [(0, 0), (9, 0)])
+    rule = Regulatory(
+        88,
+        ways={11: "ref_line"},
+        relations={91: "yield", 92: "right_of_way"},
+        subtype="right_of_way",
+        custom_tags={"region": "de"},
+    )
+    road.add_regulatory(rule)
+    fixed, changes = repair_lanelet_map(road)
+    assert not changes and validate_map(fixed) == []
+    restored = fixed.regulations[88]
+    assert restored.ways == rule.ways and not restored.relations
+    assert restored.custom_tags == {"region": "de", "unresolved_relations": rule.relations}
+    assert rule.custom_tags == {"region": "de"} and len(rule.relations) == 2
+    road.lanes[33].regulatory_ids.add(88)
+    with pytest.raises(ValueError, match="Rule 88"):
+        repair_lanelet_map(road)
+    road.lanes[33].regulatory_ids.clear()
+    rule.relations[33] = "yield"
+    with pytest.raises(ValueError, match="Rule 88"):
+        repair_lanelet_map(road)
+
+
+@pytest.mark.parametrize("yield_id, priority_id", [(33, 11), (11, 33)])
+def test_lanelet_right_of_way_rejects_roadline_as_lane(yield_id, priority_id):
+    road = _lanelet_map([(0, 2), (9, 2)], [(0, 0), (9, 0)])
+    rule = Regulatory(
+        88,
+        ways={12: "ref_line"},
+        relations={yield_id: "yield", priority_id: "right_of_way"},
+        subtype="right_of_way",
+    )
+    road.add_regulatory(rule)
+    with pytest.raises(ValueError, match="Rule 88.*11"):
+        validate_map(road)
+    with pytest.raises(ValueError, match="Rule 88.*11"):
+        repair_lanelet_map(road)
 
 
 def test_reverse_native_contact_and_repeated_section_numbers():
@@ -251,13 +367,27 @@ def test_unregistered_lane_contains_roi(tmp_path):
     assert 7 not in source.ids
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-def test_clipped_lateral_links_follow_retained_divider(reverse):
+_DISJOINT = box(0, -1, 4, 5).union(box(11, -1, 15, 5))
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["parallel", "opposite"])
+@pytest.mark.parametrize(
+    "start, mode, region, linked",
+    [
+        (5, "clip", _DISJOINT, False),
+        (10, "clip", box(2, -1, 21, 5), False),
+        (5, "clip", box(6, -1, 9, 5), True),
+        (5, "select", _DISJOINT, True),
+    ],
+    ids=["disjoint", "point-contact", "shared-edge", "whole-lanes"],
+)
+def test_lateral_links_after_extraction(reverse, start, mode, region, linked):
     source = Map()
     first = Lane(1, LineString([(0, 2), (10, 2)]), LineString([(0, 0), (10, 0)]))
-    outer = LineString([(5, 4), (15, 4)])
-    # Allow roundoff between independently sampled boundaries (metres).
-    divider = LineString([(5, 2 + 1e-10), (15, 2 + 1e-10)])
+    outer = LineString([(start, 4), (start + 10, 4)])
+    # Allow roundoff between independently sampled boundaries (meters).
+    y = 2 + 1e-10 if start < 10 else 2
+    divider = LineString([(start, y), (start + 10, y)])
     second = Lane(2, divider.reverse(), outer.reverse()) if reverse else Lane(2, outer, divider)
     first.left_neighbors.add(2)
     relation = "left_neighbors" if reverse else "right_neighbors"
@@ -265,36 +395,18 @@ def test_clipped_lateral_links_follow_retained_divider(reverse):
     source.add_lane(first)
     source.add_lane(second)
 
-    disjoint = box(0, -1, 4, 5).union(box(11, -1, 15, 5))
-    clipped, external = MapFilter(mode="clip").extract(source, disjoint)
-    assert set(clipped.lanes) == {1, 2}
-    assert not SemanticMapQuery(clipped).get_passable_neighbors(1, "left")
-    assert not GraphBuilder(include_neighbors=True).build(clipped).edge_relations
-    assert external == {1: {"left_neighbors": {2}}, 2: {relation: {1}}}
-
-    for local, links in (
-        MapFilter(mode="clip").extract(source, box(6, -1, 9, 5)),
-        MapFilter().extract(source, disjoint),
-    ):
-        assert local.lanes[1].left_neighbors == {2}
-        assert getattr(local.lanes[2], relation) == {1}
-        assert not links
+    local, external = MapFilter(mode=mode).extract(source, region)
+    assert set(local.lanes) == {1, 2}
+    assert local.lanes[1].left_neighbors == ({2} if linked else set())
+    assert getattr(local.lanes[2], relation) == ({1} if linked else set())
+    if linked:
+        assert not external
+    else:
+        assert not SemanticMapQuery(local).get_passable_neighbors(1, "left")
+        assert not GraphBuilder(include_neighbors=True).build(local).edge_relations
+        assert external == {1: {"left_neighbors": {2}}, 2: {relation: {1}}}
     assert first.left_neighbors == {2}
     assert getattr(second, relation) == {1}
-
-
-def test_clipped_lateral_point_contact_is_not_passable():
-    source = Map()
-    first = Lane(1, LineString([(0, 2), (10, 2)]), LineString([(0, 0), (10, 0)]))
-    second = Lane(2, LineString([(10, 4), (20, 4)]), LineString([(10, 2), (20, 2)]))
-    first.left_neighbors.add(2)
-    second.right_neighbors.add(1)
-    source.add_lane(first)
-    source.add_lane(second)
-    local, links = MapFilter(mode="clip").extract(source, box(2, -1, 21, 5))
-    assert not local.lanes[1].left_neighbors
-    assert not local.lanes[2].right_neighbors
-    assert links == {1: {"left_neighbors": {2}}, 2: {"right_neighbors": {1}}}
 
 
 def test_sumo_multistage_turn_requires_every_internal_lane(tmp_path):
@@ -344,20 +456,7 @@ def test_explicit_map_boundary_roundtrip(tmp_path, suffix, signal_only):
     assert source.boundary == bounds
 
 
-def test_legacy_map_without_boundary_uses_geometry(tmp_path):
-    source = Map()
-    source.add_lane(Lane(1, LineString([(0, 1), (10, 1)]), LineString([(0, -1), (10, -1)])))
-    path = tmp_path / "legacy.tactics"
-    builder(source).build(start_time_ms=0, duration_s=0.2, fps=10).save(path)
-    with gzip.open(path, "rt") as stream:
-        record = json.load(stream)
-    record.pop("map_boundary")
-    with gzip.open(path, "wt") as stream:
-        json.dump(record, stream)
-    assert Scenario.load(path).map_.boundary == pytest.approx((0, 10, -1, 1))
-
-
-def test_sumo_internal_path_blocks_cuts_and_ordinary_road_detours():
+def test_sumo_turn_requires_an_intact_internal_path():
     source = NetXMLParser().parse(str(CASES / "NetXMLSamples/lefthand.net.xml"))
     tags = next(
         c.custom_tags
@@ -374,14 +473,27 @@ def test_sumo_internal_path_blocks_cuts_and_ordinary_road_detours():
     assert not Movements(source.lanes).has_sumo(tags)
 
 
-@pytest.mark.parametrize("bounds", [(1, 0, 0, 1), (0, 1, 2), (0, 1, 0, float("inf"))])
-def test_invalid_stored_map_boundary_is_rejected(tmp_path, bounds):
-    path = tmp_path / "invalid.tactics"
-    builder(Map()).build(start_time_ms=0, duration_s=0.2, fps=10).save(path)
+@pytest.mark.parametrize(
+    "bounds",
+    [None, (1, 0, 0, 1), (0, 1, 2), (0, 1, 0, float("inf"))],
+    ids=["legacy", "reversed", "incomplete", "nonfinite"],
+)
+def test_stored_map_boundary(tmp_path, bounds):
+    source = Map()
+    if bounds is None:
+        source.add_lane(Lane(1, LineString([(0, 1), (10, 1)]), LineString([(0, -1), (10, -1)])))
+    path = tmp_path / "bounds.tactics"
+    builder(source).build(start_time_ms=0, duration_s=0.2, fps=10).save(path)
     with gzip.open(path, "rt") as stream:
         record = json.load(stream)
-    record["map_boundary"] = bounds
+    if bounds is None:
+        record.pop("map_boundary")
+    else:
+        record["map_boundary"] = bounds
     with gzip.open(path, "wt") as stream:
         json.dump(record, stream)
-    with pytest.raises(ValueError, match="Invalid map boundary"):
-        Scenario.load(path)
+    if bounds is None:
+        assert Scenario.load(path).map_.boundary == pytest.approx((0, 10, -1, 1))
+    else:
+        with pytest.raises(ValueError, match="Invalid map boundary"):
+            Scenario.load(path)

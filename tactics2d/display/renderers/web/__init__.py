@@ -3,17 +3,26 @@
 
 """Web (browser) renderer module."""
 
-from .preview import build_map_preview_sensor, ensure_frontend_server, stream_levelx_preview
-from .renderer import FrontendRenderer, FrontendServer, start_server_process, stop_server_process
-from .server import run_server
+from typing import TYPE_CHECKING
 
-__all__ = [
-    "FrontendRenderer",
-    "FrontendServer",
-    "build_map_preview_sensor",
-    "ensure_frontend_server",
-    "run_server",
-    "start_server_process",
-    "stop_server_process",
-    "stream_levelx_preview",
-]
+from tactics2d.utils.lazy_imports import lazy_exports
+
+if TYPE_CHECKING:
+    from .renderer import (
+        FrontendRenderer,
+        FrontendServer,
+        start_server_process,
+        stop_server_process,
+    )
+    from .server import run_server
+
+_LAZY = {
+    "FrontendRenderer": ".renderer",
+    "FrontendServer": ".renderer",
+    "run_server": ".server",
+    "start_server_process": ".renderer",
+    "stop_server_process": ".renderer",
+}
+
+__getattr__, __dir__ = lazy_exports(globals(), _LAZY)
+__all__ = [*_LAZY]

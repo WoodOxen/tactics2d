@@ -26,21 +26,16 @@ def test_as_point_rejects_input_that_is_not_a_pair(bad):
 
 
 @pytest.mark.math
-def test_central_diff_pads_the_ends_and_uses_neighbours():
-    """The central difference keeps the input shape and pads both ends."""
+def test_central_diff_pads_both_ends():
     differences = central_diff(np.array([1.0, 2.0, 4.0, 7.0, 11.0]))
-
-    assert differences.shape == (5,)
-    assert np.isnan(differences[0]) and np.isnan(differences[-1])
-    np.testing.assert_allclose(differences[1:-1], [1.5, 2.5, 3.5])
-
+    np.testing.assert_allclose(differences, [np.nan, 1.5, 2.5, 3.5, np.nan])
     np.testing.assert_allclose(
         central_diff(np.array([[0.0, 1.0, 3.0]]), pad_value=0.0), [[0.0, 1.5, 0.0]]
     )
 
 
 @pytest.mark.math
-def test_central_logical_and_requires_both_neighbours():
+def test_central_logical_and_requires_both_neighbors():
     """A flag survives only when the samples on either side of it are set."""
     combined = central_logical_and(np.array([True, True, False, True, True]))
 
@@ -49,33 +44,25 @@ def test_central_logical_and_requires_both_neighbours():
 
 
 @pytest.mark.math
-def test_oriented_box_corners_start_front_right_and_go_counter_clockwise():
-    """Corners run counter-clockwise from the front-right one, one set per pose."""
-    corners = oriented_box_corners(0.0, 0.0, 0.0, 4.0, 2.0)
+def test_oriented_box_corner_order():
+    """Corners run counterclockwise from the front right in each pose."""
+    east = [[2, -1], [2, 1], [-2, 1], [-2, -1]]
+    north = [[11, 2], [9, 2], [9, -2], [11, -2]]
+    np.testing.assert_allclose(oriented_box_corners(*PARKED), east)
 
-    assert corners.shape == (4, 2)
-    np.testing.assert_allclose(corners, [[2.0, -1.0], [2.0, 1.0], [-2.0, 1.0], [-2.0, -1.0]])
-
-    signed_area = 0.5 * np.sum(
-        corners[:, 0] * np.roll(corners[:, 1], -1) - np.roll(corners[:, 0], -1) * corners[:, 1]
-    )
-    assert signed_area > 0.0
-
-    broadcast = oriented_box_corners(np.array([0.0, 10.0]), np.array([0.0, 0.0]), 0.0, 2.0, 1.0)
-    assert broadcast.shape == (2, 4, 2)
-    np.testing.assert_allclose(broadcast[1], broadcast[0] + [10.0, 0.0])
+    corners = oriented_box_corners([0, 10], [0, 0], [0, np.pi / 2], 4, 2)
+    np.testing.assert_allclose(corners, [east, north])
 
 
 @pytest.mark.math
-def test_rounded_box_distance_signs_by_separation_and_broadcasts_over_pairs():
-    """The gap is the free space along the centre line, negative once the boxes overlap."""
+def test_rounded_box_signed_distances():
     ahead = (10.0, 0.0, 0.0, 4.0, 2.0)
     intruding = (1.0, 0.0, 0.0, 4.0, 2.0)
+    touching = (4.0, 2.0, 0.0, 4.0, 2.0)
 
-    assert float(rounded_box_distance(PARKED, ahead)) == pytest.approx(6.0)
-    # 3 m of overlap along x, 2 m along y: 2 m of travel separates them.
-    assert float(rounded_box_distance(PARKED, intruding, rounding=0.0)) == pytest.approx(-2.0)
+    assert rounded_box_distance(PARKED, touching, rounding=0) == pytest.approx(0)
+    distances = rounded_box_distance(PARKED, [ahead, intruding, touching])
 
-    distances = rounded_box_distance(np.array([PARKED, PARKED]), np.array([ahead, intruding]))
-    assert distances.shape == (2,)
-    np.testing.assert_allclose(distances, [6.0, -2.0])
+    # The two 0.7 m corner arcs have centers 1.4 m apart on each axis.
+    corner_gap = 1.4 * (np.sqrt(2) - 1)
+    np.testing.assert_allclose(distances, [6.0, -2.0, corner_gap])

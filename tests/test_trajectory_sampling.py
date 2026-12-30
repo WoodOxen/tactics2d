@@ -11,6 +11,7 @@ import pytest
 from tactics2d.behavior.trajectory_processing import resample_trajectory
 from tactics2d.participant.element import Obstacle, Pedestrian
 from tactics2d.participant.trajectory import State, Trajectory, frame_grid
+from tactics2d.participant.trajectory.sampling import sample_poses_us
 from tactics2d.physics import PointMass
 from tactics2d.scenario import Region, Scenario, ScenarioBuilder
 
@@ -44,6 +45,35 @@ def test_windowed_observations_and_shortest_heading():
     assert track.resample((50, 200), fps=20).frames == [100]
     assert track.resample((0, 200), fps=20, max_gap_ms=0).frames == [0, 100]
     assert not track.resample((300, 500), fps=10)
+
+
+@pytest.mark.parametrize(
+    "indices, gap_us, interpolated",
+    [([3, 4], 500_002, [350]), ([3, 5], 500_002, []), ([3, 4], 500_003, [])],
+    ids=["at-limit", "missing-index", "gap-over-limit"],
+)
+def test_microsecond_interpolation_limits(indices, gap_us, interpolated):
+    times = [100_001, 100_001 + gap_us]
+    poses = np.array([[0, 3, radians(179)], [4, 3, radians(-179)]])
+    grid = [99_999, times[0], 350_002, times[1], 601_000]
+    states, labels = sample_poses_us(times, poses, grid, max_gap_us=500_002, sample_indices=indices)
+
+    assert list(states) == [100, *interpolated, 600]
+    assert labels == interpolated
+    assert (states[100].heading, states[600].heading) == pytest.approx(poses[:, 2])
+    assert poses[1, 2] == radians(-179)
+    if interpolated:
+        assert states[350].location == pytest.approx((2, 3))
+        assert abs(states[350].heading) == pytest.approx(pi)
+        assert states[350].velocity == pytest.approx((4 / 0.500002, 0))
+    else:
+        assert all(state.velocity is None for state in states.values())
+
+
+@pytest.mark.parametrize("times,grid", [([1, 1], [1]), ([1, 2], [1, 2]), ([1.5, 2], [1])])
+def test_microsecond_sampling_rejects_ambiguous_clocks(times, grid):
+    with pytest.raises(ValueError):
+        sample_poses_us(times, [[0, 0, 0], [1, 0, 0]], grid, max_gap_us=10)
 
 
 def test_unknown_source_frequency_requires_explicit_gap():
@@ -95,7 +125,7 @@ def test_resampled_rate_reconstructs_the_original_grid(rate, span, count):
     assert frame_grid(0, span, sampled.fps) == [i * span // count for i in range(count)]
 
 
-def test_replacing_current_state_keeps_order_and_rejects_earlier_writes():
+def test_only_the_last_state_can_be_replaced():
     track = _track([0, 100])
     replacement = State(100, x=42)
     track.add_state(replacement)
@@ -173,8 +203,8 @@ def test_static_lifetime_survives_local_sampling_and_reload(tmp_path, suffix):
     assert not ordinary.is_active(None) and ordinary.get_state(None) is None
     ordinary.add_state(State(0))
     assert not ordinary.is_active(210) and ordinary.get_state(210).frame == 0
-    actors = {"wall": static, "ordinary": ordinary, "p": Pedestrian("p", trajectory=_track([0]))}
-    first, second = ScenarioBuilder(actors, time_range=(0, 340)).windows(
+    participants = dict(wall=static, ordinary=ordinary, p=Pedestrian("p", trajectory=_track([0])))
+    first, second = ScenarioBuilder(participants, time_range=(0, 340)).windows(
         duration_s=0.2, fps=10, region=Region.bbox(-1, 3, -1, 3)
     )
     assert first.participants["wall"].static_time_range == (0, 199)

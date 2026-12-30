@@ -8,9 +8,9 @@ import logging
 from typing import Any, Tuple
 
 import numpy as np
-from shapely.affinity import affine_transform
 from shapely.geometry import LinearRing, LineString
 
+from tactics2d.geometry.spatial import _box_outline, _place_outline
 from tactics2d.participant.trajectory import State, Trajectory
 from tactics2d.physics import SingleTrackDrift, SingleTrackDynamics, SingleTrackKinematics
 
@@ -54,7 +54,7 @@ class Vehicle(ParticipantBase):
         speed_range (Tuple[float, float]): The range of the vehicle speed. The unit is meter per second (m/s). Defaults to (-16.67, 55.56) (= -60~200 km/h).
         accel_range (Tuple[float, float]): The range of the vehicle acceleration. The unit is meter per second squared. Defaults to (-10, 3).
         verify (bool): Whether to verify the trajectory to bind or the state to add. Defaults to False.
-        physics_model (PhysicsModelBase): The physics model of the vehicle. Defaults to SingleTrackKinematics.
+        physics_model (PhysicsModelBase): Optional verification model. A front-wheel-drive vehicle with a known length can infer SingleTrackKinematics when verification is enabled.
         geometry (LinearRing): The geometry shape of the vehicle. It is represented as a bounding box with its original point located at the center. This attribute is **read-only**.
         current_state (State): The current state of the traffic participant. This attribute is **read-only**.
     """
@@ -109,6 +109,7 @@ class Vehicle(ParticipantBase):
 
         super().__init__(id_, type_, trajectory, **kwargs)
 
+    def _configure_motion(self):
         self._pose_cache = None  # (frame, pose) cached per frame; see get_pose
 
         self.max_steer = np.round(np.pi / 6, 3) if self.max_steer is None else self.max_steer
@@ -118,7 +119,7 @@ class Vehicle(ParticipantBase):
 
         self.speed_range = (-16.67, self.max_speed)
         self.steer_range = (-self.max_steer, self.max_steer)
-        self.accel_range = (-self.max_accel, self.max_accel)
+        self.accel_range = (-self.max_decel, self.max_accel)
 
         if self.driven_mode is None:
             self.driven_mode = "FWD"
@@ -126,23 +127,19 @@ class Vehicle(ParticipantBase):
             self.driven_mode = "FWD"
             logging.warning("Invalid driven mode. The default mode FWD will be used.")
 
-        if self.verify:
-            if "physics_model" in kwargs and kwargs["physics_model"] is not None:
-                self.physics_model = kwargs["physics_model"]
-            else:
-                self._auto_construct_physics_model()
+        # The default bicycle model assumes front-wheel drive and needs the vehicle
+        # length to derive the axle distances. Other drivetrains need a supplied model.
+        if (
+            self.verify
+            and self.physics_model is self._auto_physics
+            and self.driven_mode == "FWD"
+            and self.length is not None
+        ):
+            self.physics_model = self._auto_physics = self.build_physics_model()
 
-        if None not in [self.length, self.width]:
-            self._bbox = LinearRing(
-                [
-                    [0.5 * self.length, -0.5 * self.width],
-                    [0.5 * self.length, 0.5 * self.width],
-                    [-0.5 * self.length, 0.5 * self.width],
-                    [-0.5 * self.length, -0.5 * self.width],
-                ]
-            )
-        else:
-            self._bbox = None
+        self._bbox = None
+        if self.length is not None and self.width is not None:
+            self._bbox = _box_outline(self.length, self.width)
 
     @property
     def geometry(self) -> LinearRing:
@@ -253,30 +250,16 @@ class Vehicle(ParticipantBase):
 
         return model_class(**params)
 
-    def _auto_construct_physics_model(self):
-        # Auto-construct the physics model for front-wheel-drive (FWD) vehicles.
-        if self.driven_mode == "FWD":
-            if self.length is not None:
-                self.physics_model = self.build_physics_model(SingleTrackKinematics)
-            else:
-                self.verify = False
-                logging.info(
-                    "Cannot construct a physics model for the vehicle. The state verification is turned off."
-                )
-        # Auto-construct the physics model for rear-wheel-drive (RWD) vehicles.
-        elif self.driven_mode == "RWD":
-            pass
-        # Auto-construct the physics model for all-wheel-drive (AWD) vehicles.
-        else:
-            pass
-
     def load_from_template(self, type_name: str, overwrite: bool = True, template: dict = None):
         """Load the vehicle properties from the template.
 
         Args:
             type_name (str): The type of the vehicle.
-            overwrite (bool, optional): Whether to overwrite the existing properties. Defaults to False.
+            overwrite (bool, optional): Whether to overwrite the existing properties. Defaults to True.
             template (dict, optional): The template of the vehicle. Defaults to VEHICLE_TEMPLATE.
+
+        Raises:
+            ValueError: If the new drivetrain requires a custom model for verification.
         """
         if template is None:
             template = VEHICLE_TEMPLATE
@@ -289,10 +272,18 @@ class Vehicle(ParticipantBase):
             type_name = NCAP_MAPPING[type_name]
 
         if type_name in template:
-            for key, value in template[type_name].items():
+            params = template[type_name]
+            if (
+                overwrite
+                and self.verify
+                and self.physics_model is self._auto_physics
+                and params.get("driven_mode", self.driven_mode) != "FWD"
+            ):
+                raise ValueError(f"Template {type_name} requires a custom physics model.")
+            for key, value in params.items():
                 if key == "0_100_km/h":
                     if overwrite or self.max_accel is None:
-                        self.max_accel = np.round(100 * 1000 / 3600 / template[type_name][key], 3)
+                        self.max_accel = np.round(100 * 1000 / 3600 / value, 3)
                 else:
                     if overwrite or getattr(self, key) is None:
                         setattr(self, key, value)
@@ -301,19 +292,7 @@ class Vehicle(ParticipantBase):
                 f"{type_name} is not in the vehicle template. The default values will be used."
             )
 
-        self.speed_range = (-16.67, self.max_speed)
-        self.accel_range = (-self.max_decel, self.max_accel)
-
-        if None not in [self.length, self.width]:
-            self._bbox = LinearRing(
-                [
-                    [0.5 * self.length, -0.5 * self.width],
-                    [0.5 * self.length, 0.5 * self.width],
-                    [-0.5 * self.length, 0.5 * self.width],
-                    [-0.5 * self.length, -0.5 * self.width],
-                ]
-            )
-        self._pose_cache = None
+        self._configure_motion()
 
     def reset(self, state: State = None, keep_history: bool = False):
         """Reset the vehicle and invalidate its cached pose.
@@ -326,20 +305,15 @@ class Vehicle(ParticipantBase):
         self._pose_cache = None
 
     def add_state(self, state: State):
-        """This function adds a state to the vehicle.
+        """Record the first state and verify subsequent transitions when enabled.
 
         Args:
             state (State): The state to add.
+
+        Raises:
+            RuntimeError: The physics model rejects the transition. History stays unchanged.
         """
-        if not self.verify or self.physics_model is None:
-            self.trajectory.add_state(state)
-        elif self.physics_model.verify_state(state, self.trajectory.current_state):
-            self.trajectory.append_state(state)
-        else:
-            raise RuntimeError(
-                "Invalid state checked by the physics model %s."
-                % (self.physics_model.__class__.__name__)
-            )
+        super().add_state(state)
         self._pose_cache = None
 
     def bind_trajectory(self, trajectory: Trajectory):
@@ -350,21 +324,9 @@ class Vehicle(ParticipantBase):
 
         Raises:
             TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
+            RuntimeError: If the physics model rejects the trajectory. The current trajectory and cached pose stay unchanged.
         """
-        if not isinstance(trajectory, Trajectory):
-            raise TypeError("The trajectory must be an instance of Trajectory.")
-
-        if self.verify:
-            if not self._verify_trajectory(trajectory):
-                self.trajectory = Trajectory(self.id_)
-                logging.warning(
-                    f"The trajectory is invalid. Vehicle {self.id_} is not bound to the trajectory."
-                )
-            else:
-                self.trajectory = trajectory
-        else:
-            self.trajectory = trajectory
-            logging.debug(f"Vehicle {self.id_} is bound to a trajectory without verification.")
+        super().bind_trajectory(trajectory)
         self._pose_cache = None
 
     def get_pose(self, frame: int = None) -> LinearRing:
@@ -385,15 +347,7 @@ class Vehicle(ParticipantBase):
             return self._pose_cache[1]
 
         state = self.trajectory.get_state(frame)
-        transform_matrix = [
-            np.cos(state.heading),
-            -np.sin(state.heading),
-            np.sin(state.heading),
-            np.cos(state.heading),
-            state.location[0],
-            state.location[1],
-        ]
-        pose = affine_transform(self._bbox, transform_matrix)
+        pose = _place_outline(self._bbox, *state.location, state.heading)
         self._pose_cache = (frame, pose)
         return pose
 

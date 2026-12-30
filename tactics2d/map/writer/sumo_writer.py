@@ -19,7 +19,8 @@ from collections import defaultdict
 import shapely
 from shapely.geometry import LineString
 
-from tactics2d.map.element.lane import Lane, interpolate_centerline
+from tactics2d.geometry.polyline import interpolate_centerline
+from tactics2d.map.element import Lane
 
 
 class SumoWriter:

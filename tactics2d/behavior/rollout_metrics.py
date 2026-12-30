@@ -112,18 +112,18 @@ def collision_kind(
         ego is clear at ``index``.
     """
 
-    pose_ego = poses[ego_id][index]
-    if pose_ego[0] == -1:
+    ego_pose = poses[ego_id][index]
+    if ego_pose[0] == -1:
         return None
     for other_id in poses:
         if other_id == ego_id:
             continue
-        pose_other = poses[other_id][index]
-        if pose_other[0] == -1:
+        other_pose = poses[other_id][index]
+        if other_pose[0] == -1:
             continue
-        if not bodies_overlap(pose_ego, dims[ego_id], pose_other, dims[other_id], shrink):
+        if not bodies_overlap(ego_pose, dims[ego_id], other_pose, dims[other_id], shrink):
             continue
-        return classify_collision(float(pose_ego[3]), float(pose_other[3]))
+        return classify_collision(float(ego_pose[3]), float(other_pose[3]))
     return None
 
 

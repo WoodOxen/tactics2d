@@ -8,12 +8,34 @@ import pickle
 
 import numpy as np
 import pytest
-from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import LineString, Point, Polygon, box
 
 import tactics2d.map.element as map_element
 from tactics2d.map.generator import ParkingLotGenerator
 
 pytestmark = pytest.mark.map_element
+
+
+@pytest.mark.parametrize(
+    "speed,unit,expected",
+    [
+        (None, "km/h", None),
+        (20, "km/h", 5.556),
+        (2.237, "mi/h", 1.0),
+        (15, "mph", 6.705),
+        (1.23456, "m/s", 1.23456),
+        (30, "unknown", None),
+        (None, "unknown", None),
+    ],
+)
+def test_lane_and_area_speed_limits(speed, unit, expected, caplog):
+    kwargs = dict(speed_limit=speed, speed_limit_unit=unit)
+    outline = box(0, 0, 10, 3)
+    with caplog.at_level(logging.WARNING):
+        lane = map_element.Lane("lane", geometry=outline.exterior, **kwargs)
+        area = map_element.Area("area", outline, **kwargs)
+    assert lane.speed_limit == area.speed_limit == expected
+    assert caplog.text.count("Invalid speed limit unit") == (2 if unit == "unknown" else 0)
 
 
 def test_node():
@@ -46,6 +68,23 @@ def test_lane_outline_and_relationships():
     assert lane.is_related("2") == map_element.LaneRelationship.PREDECESSOR
     assert lane.is_related("3") == 3
     assert not lane.is_related("4")
+
+
+def test_lane_width_by_sample_count():
+    left = LineString([(0, 2), (2, 2), (2, 4)])
+    lane = map_element.Lane("A", left, LineString([(0, 0), (6, 0)]))
+    assert lane.get_width(1) == pytest.approx((2 + np.sqrt(32)) / 2)
+    assert lane.get_width(3) == pytest.approx((2 + np.sqrt(5) + np.sqrt(32)) / 3)
+
+
+@pytest.mark.parametrize(
+    "right", [None, LineString([(2, 0), (2, 0)])], ids=["missing", "zero-length"]
+)
+def test_lane_width_fallback_for_invalid_side(right):
+    lane = map_element.Lane("A", LineString([(0, 2), (2, 2)]), right)
+    assert lane.get_width() is None
+    assert lane.get_width(default=0.0) == 0.0
+    assert lane.get_width(default=3.1) == 3.1
 
 
 def test_centerline_sampling_and_cache_invalidation():
@@ -100,7 +139,7 @@ def test_legacy_centerline_preserves_source_order_and_tags(source):
         (LineString(), ValueError, "nonempty"),
     ],
 )
-def test_invalid_updates_preserve_projection_on_a_centerline_only_lane(invalid, error, message):
+def test_rejected_centerline_preserves_projection(invalid, error, message):
     line = LineString([(2, 1), (1, 2), (0, 1)])
     lane = map_element.Lane("A", centerline=line)
     with pytest.raises(error, match=message):
@@ -147,32 +186,20 @@ def test_regulatory_semantic_helpers():
     assert stop_sign.is_stop_sign()
 
 
-def test_area():
-    area = map_element.Area(
-        id_="1",
-        geometry=Polygon([(0, 0), (0, 1), (1, 1), (1, 0)]),
-        line_ids=None,
-        regulatory_ids=None,
-        type_="multipolygon",
-        subtype=None,
-        color=None,
-        location=None,
-        inferred_participants=None,
-        speed_limit=20,
-        speed_limit_unit="km/h",
-        speed_limit_mandatory=True,
-        custom_tags=None,
-    )
-
-    logging.info(f"shape: {area.shape}")
+def test_area_shape_preserves_outer_and_inner_boundaries():
+    outer = box(0, 0, 4, 4).exterior
+    hole = box(1, 1, 2, 2).exterior
+    area = map_element.Area("1", Polygon(outer, [hole]))
+    assert area.shape == (list(outer.coords), [list(hole.coords)])
 
 
 def test_map_resets_generated_areas(monkeypatch):
-    # A flipped parallel target is registered in the map's ID index.
-    monkeypatch.setattr(np, "random", np.random.RandomState(0))
+    # A flipped parallel target between two walls.
+    monkeypatch.setattr(np, "random", np.random.RandomState(42))
     map_ = map_element.Map(name="test_map", scenario_type="test_scenario", country="test_country")
     _, target, _ = ParkingLotGenerator(type_proportion=0).generate(map_)
     assert map_.get_by_id(target.id_) is target
+    assert all(area.geometry.is_valid for area in map_.areas.values())
     assert map_.boundary[0] < map_.boundary[1]
     map_.reset()
     assert not map_.areas and not map_.ids

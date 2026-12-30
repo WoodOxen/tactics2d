@@ -16,7 +16,7 @@ from tactics2d.map.generator.rules.lane_marking_rules import (
     ramp_marking_token,
 )
 
-from ..elements import build_lane_from_boundaries, build_roadline_from_points, link_lanes
+from ..elements import build_lane_with_markings, link_lanes
 from ..interface import build_lane_interface
 from ..lane_geometry import centerline_from_boundaries
 from ..reference_curve import connect_bezier, fit_reference_line
@@ -156,45 +156,27 @@ def _build_ramp(
         step_size,
     )
 
-    if ramp_side == "right":
-        aux_left, aux_right = aux_geom.aux_inner, aux_geom.aux_outer
-        aux_left_marking = get_roadline_render_kwargs(ramp_marking_token("aux_left"))
-        aux_right_marking = get_roadline_render_kwargs(ramp_marking_token("aux_right"))
-    else:
-        aux_left, aux_right = aux_geom.aux_outer, aux_geom.aux_inner
-        aux_left_marking = get_roadline_render_kwargs(ramp_marking_token("aux_right"))
-        aux_right_marking = get_roadline_render_kwargs(ramp_marking_token("aux_left"))
-
-    aux_left_roadline = build_roadline_from_points(
-        id_=id_counter,
-        points=aux_left,
-        marking_kwargs=aux_left_marking,
-        custom_tags={"module": "ramp", "segment": aux_geom.aux_tag, "side": "left"},
+    aux_left, aux_right = aux_geom.aux_inner, aux_geom.aux_outer
+    markings = (
+        get_roadline_render_kwargs(ramp_marking_token("aux_left")),
+        get_roadline_render_kwargs(ramp_marking_token("aux_right")),
     )
-    id_counter += 1
-
-    aux_right_roadline = build_roadline_from_points(
-        id_=id_counter,
-        points=aux_right,
-        marking_kwargs=aux_right_marking,
-        custom_tags={"module": "ramp", "segment": aux_geom.aux_tag, "side": "right"},
-    )
-    id_counter += 1
-
-    aux_lane = build_lane_from_boundaries(
-        id_=id_counter,
-        left_points=aux_left,
-        right_points=aux_right,
-        left_roadline_ids=aux_left_roadline.id_,
-        right_roadline_ids=aux_right_roadline.id_,
+    if ramp_side != "right":
+        aux_left, aux_right = aux_right, aux_left
+        markings = markings[::-1]
+    tags = {"module": "ramp", "segment": aux_geom.aux_tag}
+    aux_lane, aux_roadlines, id_counter = build_lane_with_markings(
+        id_counter,
+        aux_left,
+        aux_right,
+        markings=markings,
+        boundary_tags=(dict(tags, side="left"), dict(tags, side="right")),
         speed_limit=ramp_speed,
         centerline=centerline_from_boundaries(aux_left, aux_right),
         custom_tags={"module": "ramp"},
     )
-    id_counter += 1
-
     lanes.append(aux_lane)
-    roadlines.extend([aux_left_roadline, aux_right_roadline])
+    roadlines.extend(aux_roadlines)
 
     connector_lane, connector_roadlines, id_counter = build_single_lane_from_center(
         connector_center,

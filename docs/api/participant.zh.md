@@ -10,11 +10,16 @@
 
 调用相应函数可查看[车辆](#tactics2d.participant.element.list_vehicle_templates){#_2}、[骑行者](#tactics2d.participant.element.list_cyclist_templates){#_3}和[行人](#tactics2d.participant.element.list_pedestrian_templates){#_4}的默认参数。
 
+骑行者和行人构造时只用模板填补缺失的尺寸和运动限制。解析数据集时，各项尺寸（米）
+优先使用实测值，其次使用数据集默认值，最后由参与者模板补齐。骑行者的轮廓由长宽决定，
+行人的半径为宽度的一半。
+
+启用 `verify=True` 时，若未提供物理模型且无法根据参与者参数创建模型，构造时会抛出 `ValueError`。
+`add_state()` 和 `bind_trajectory()` 遇到不可行的状态转移都抛出 `RuntimeError`，并保留原轨迹。
+
 ## 重采样单条轨迹
 
-```python
-track = trajectory.resample(time_range=(0, 4000), fps=10, max_gap_ms=100)
-```
+--8<-- "docs/api/participant.md:resample"
 
 返回的轨迹与输入相互独立。时间网格由 `frame_grid(0, 4000, 10)` 生成，单位为绝对毫秒，右端点不包含在内。
 插值只使用窗内两条观测，航向取最短转角。`max_gap_ms=0` 时只保留精确命中的观测。

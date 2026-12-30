@@ -5,7 +5,7 @@
 
 import math
 from copy import copy
-from dataclasses import dataclass, field
+from dataclasses import field
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
@@ -16,7 +16,7 @@ from tactics2d.participant.trajectory import State, Trajectory
 from tactics2d.routing.graph_builder import geometric_successor_links
 
 from ..joint_replay import JointReplayState
-from ..results import BehaviorRolloutResult
+from ..results import BehaviorRolloutResult, rollout_result
 from ..selection import validate_controlled_ids
 from ..trajectory_processing import resample_participants
 from . import relation_decider
@@ -29,7 +29,7 @@ from .relation_geometry import AgentBody, check_released_overlap
 _SNAP_RADIUS = 150.0
 
 
-@dataclass
+@rollout_result
 class InterSimRolloutResult(BehaviorRolloutResult):
     """Per-scenario closed-loop outcome and its collision metrics."""
 

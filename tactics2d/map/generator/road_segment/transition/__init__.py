@@ -2,7 +2,3 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Road transition generation."""
-
-from .generator import RoadTransition, TransitionSearchError, TransitionSearchResult
-
-__all__ = ["RoadTransition", "TransitionSearchError", "TransitionSearchResult"]

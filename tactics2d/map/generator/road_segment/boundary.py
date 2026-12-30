@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import numpy as np
 from shapely.errors import GEOSException
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString
 from shapely.ops import substring
 
 from tactics2d.geometry import polyline
 from tactics2d.geometry.polyline import chaikin
 
-from .lane_geometry import pin_centerline_endpoints
+from .lane_geometry import lane_polygons, pin_centerline_endpoints
 
 
 def _offset_boundary(points: np.ndarray, line: LineString, distance: float) -> np.ndarray:
@@ -105,7 +105,7 @@ def build_road_boundaries_with_controls(
                 return None
             result.append(boundary)
         for index in range(len(result) - 1):
-            polygon = Polygon(np.vstack((result[index], result[index + 1][::-1])))
+            polygon = lane_polygons(result[index], result[index + 1])
             if not polygon.is_valid or polygon.area <= 1e-6:
                 return None
         return result

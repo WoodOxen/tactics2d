@@ -6,12 +6,10 @@
 
 from typing import Any, Optional, Tuple, Union
 
-import numpy as np
-from shapely.affinity import affine_transform
 from shapely.geometry import LinearRing, LineString, Point
 
+from tactics2d.geometry.spatial import _box_outline, _place_outline
 from tactics2d.participant.trajectory import Trajectory
-from tactics2d.participant.trajectory.trajectory import State
 
 from .participant_base import ParticipantBase
 
@@ -50,57 +48,11 @@ class Other(ParticipantBase):
 
     @property
     def geometry(self) -> Optional[LinearRing]:
-        if self.length is not None and self.width is not None:
-            return LinearRing(
-                [
-                    [0.5 * self.length, -0.5 * self.width],
-                    [0.5 * self.length, 0.5 * self.width],
-                    [-0.5 * self.length, 0.5 * self.width],
-                    [-0.5 * self.length, -0.5 * self.width],
-                ]
-            )
-        elif self.length is not None:
-            return LinearRing(
-                [
-                    [0.5 * self.length, -0.5 * self.length],
-                    [0.5 * self.length, 0.5 * self.length],
-                    [-0.5 * self.length, 0.5 * self.length],
-                    [-0.5 * self.length, -0.5 * self.length],
-                ]
-            )
-        elif self.width is not None:
-            return LinearRing(
-                [
-                    [0.5 * self.width, -0.5 * self.width],
-                    [0.5 * self.width, 0.5 * self.width],
-                    [-0.5 * self.width, 0.5 * self.width],
-                    [-0.5 * self.width, -0.5 * self.width],
-                ]
-            )
-        else:
+        if self.length is None and self.width is None:
             return None
-
-    def _verify_state(self, state: State) -> bool:
-        return True
-
-    def _verify_trajectory(self, trajectory: Trajectory) -> bool:
-        return True
-
-    def bind_trajectory(self, trajectory: Trajectory = None):
-        """This function is used to bind a trajectory to the traffic participant.
-
-        Args:
-            trajectory (Trajectory, optional): The trajectory of the traffic participant.
-
-        Raises:
-            TypeError: If the input trajectory is not of type [Trajectory][tactics2d.participant.trajectory.Trajectory].
-        """
-        if not isinstance(trajectory, Trajectory):
-            raise TypeError(
-                f"Expected a trajectory of type 'Trajectory', but got {type(trajectory)}."
-            )
-
-        self.trajectory = trajectory if trajectory is not None else Trajectory(id_=self.id_)
+        length = self.length if self.length is not None else self.width
+        width = self.width if self.width is not None else self.length
+        return _box_outline(length, width)
 
     def get_pose(self, frame: int = None) -> Union[Point, LinearRing]:
         """This function gets the outfigure of the traffic participant at the requested frame.
@@ -111,19 +63,11 @@ class Other(ParticipantBase):
         Returns:
            pose (Union[Point, LinearRing]): The outfigure of the traffic participant at the requested frame. If the geometry shape of the traffic participant is available, the pose will be a LinearRing that describe the outfigure of the traffic participant at the requested frame. Otherwise, the pose will be a Point that describe the location of the traffic participant at the requested frame.
         """
+        state = self.trajectory.get_state(frame)
         geometry = self.geometry
         if geometry is None:
-            return Point(self.trajectory.get_state(frame).location)
-
-        transform_matrix = [
-            np.cos(self.trajectory.get_state(frame).heading),
-            -np.sin(self.trajectory.get_state(frame).heading),
-            np.sin(self.trajectory.get_state(frame).heading),
-            np.cos(self.trajectory.get_state(frame).heading),
-            self.trajectory.get_state(frame).location[0],
-            self.trajectory.get_state(frame).location[1],
-        ]
-        return affine_transform(geometry, transform_matrix)
+            return Point(state.location)
+        return _place_outline(geometry, *state.location, state.heading)
 
     def get_trace(self, frame_range: Tuple[int, int] = None) -> Union[LineString, LinearRing]:
         """This function gets the trace of the traffic participant within the requested frame range.

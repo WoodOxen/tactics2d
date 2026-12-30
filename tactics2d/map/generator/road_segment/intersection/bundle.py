@@ -10,18 +10,26 @@ from contextlib import contextmanager
 import numpy as np
 from shapely import covers, get_coordinates, prepare
 from shapely.errors import GEOSException
-from shapely.geometry import LineString, Polygon, box
+from shapely.geometry import Polygon, box
 
 from tactics2d.geometry import polyline, spatial
 
-from ..lane_selection import is_valid_lane_surface
-from .connector import (
+from ..lane_geometry import lane_polygons
+from .connector import search_connector_geometry
+from .connector_validation import (
+    MAX_OUTSIDE_AREA_M2,
+    MIN_SURFACE_AREA_M2,
     connector_surface_errors,
     evaluate_connector_surface,
-    search_connector_geometry,
+    is_valid_connector_surface,
     surface_fits_pavement,
 )
 from .construction_cache import construction_cache
+
+
+def _quintic_blend(progress):
+    """Blend lane offsets with zero first and second derivatives at both ends."""
+    return progress**3 * (10.0 - 15.0 * progress + 6.0 * progress**2)
 
 
 def _bundle_transition(
@@ -38,7 +46,7 @@ def _bundle_transition(
     first = distances[rows, np.maximum(0, starts.argmax(axis=1) - 1), None]
     last = distances[rows, np.minimum(samples - 1, samples - ends[:, ::-1].argmax(axis=1)), None]
     progress = np.clip((distances - first) / np.maximum(last - first, 1e-9), 0, 1)
-    return progress**3 * (10.0 - 15.0 * progress + 6.0 * progress**2)
+    return _quintic_blend(progress)
 
 
 def _copy_bundle_result(result):
@@ -116,8 +124,7 @@ def connector_bundle_geometries(
         raise
     saved = _copy_bundle_result(result)
     footprints = tuple(
-        (Polygon(np.vstack((left, right[::-1]))), center)
-        for center, left, right in saved[0].values()
+        (lane_polygons(left, right), center) for center, left, right in saved[0].values()
     )
     remember(saved)
     cache[key] = pavement, saved, footprints
@@ -134,7 +141,11 @@ def _failure_domain(pavement, surfaces, start, end):
     if pavement.geom_type == "Polygon":
         for ring in pavement.interiors:
             gap = Polygon(ring).buffer(-1e-6)
-            if gap.area > 0.01 and surfaces[0].covers(gap) and np.all(covers(surfaces, gap)):
+            if (
+                gap.area > MAX_OUTSIDE_AREA_M2
+                and surfaces[0].covers(gap)
+                and np.all(covers(surfaces, gap))
+            ):
                 return None, gap
     dx, dy = end - start
     heading = np.arctan2(dy, dx)
@@ -290,7 +301,7 @@ def _construct_bundle(
                 continue
             count = max(8, int(np.ceil(transition_length / min(step_size, 0.05))) + 1)
             progress = np.linspace(0.0, 1.0, count)
-            smooth = progress**3 * (10.0 - 15.0 * progress + 6.0 * progress**2)
+            smooth = _quintic_blend(progress)
             base = branch + np.outer(progress * transition_length, tangent)
             geometries = {}
             for pair, end, offset in zip(pairs, ends, end_offsets):
@@ -319,15 +330,22 @@ def _construct_bundle(
                 }
 
     endpoint_normals = start_normal, end_normal
+    constant_offsets = np.array_equal(start_offsets, end_offsets)
 
     def lane_centerlines(reference):
         normals = polyline.left_normals_batch(reference)
         normals[:, 0], normals[:, -1] = endpoint_normals
-        smooth = _bundle_transition(reference, start_normal, end_normal)
+        # Only exactly equal offsets can skip the transition without moving a lane.
+        smooth = (
+            None if constant_offsets else _bundle_transition(reference, start_normal, end_normal)
+        )
         for pair, start, end, offset0, offset1 in zip(
             pairs, starts, ends, start_offsets, end_offsets
         ):
-            points = reference + (offset0 + smooth * (offset1 - offset0))[..., None] * normals
+            offset = (
+                offset0 if smooth is None else (offset0 + smooth * (offset1 - offset0))[..., None]
+            )
+            points = reference + offset * normals
             points[:, 0], points[:, -1] = start, end
             yield pair, points
 
@@ -343,7 +361,7 @@ def _construct_bundle(
                 points[valid], endpoint_normals, lane_width, min_radius, pavement
             )
             curvature_error[valid] += 1000 * excess
-            pavement_error[valid] += np.maximum(0.0, outside - 0.01)
+            pavement_error[valid] += np.maximum(0.0, outside - MAX_OUTSIDE_AREA_M2)
             valid[valid] = accepted
             if not valid.any():
                 break
@@ -381,11 +399,9 @@ def _construct_bundle(
                 lane.centerline_valid
                 and lane.curvature_excess <= 0.0
                 and lane.polygon.is_valid
-                and lane.polygon.area > 1e-3
+                and lane.polygon.area > MIN_SURFACE_AREA_M2
                 and fits(lane.polygon, lane.centerline)
-                and is_valid_lane_surface(
-                    LineString(lane.left), LineString(lane.right), lane.polygon, min_area=1e-3
-                )
+                and is_valid_connector_surface(lane.left, lane.right, lane.polygon)
             ):
                 return False
             geometries[pair] = lane.geometry

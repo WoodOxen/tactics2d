@@ -4,13 +4,10 @@
 """Parking environment implementation."""
 
 
-import logging
 from typing import Union
 
-import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
-from gymnasium.error import InvalidAction
 from shapely.geometry import Polygon
 
 from tactics2d.display import create_display_backend
@@ -19,7 +16,7 @@ from tactics2d.display.sensor import BEVCamera, SingleLineLidar
 from tactics2d.map.element import Map
 from tactics2d.map.generator import ParkingLotGenerator
 from tactics2d.participant.element import Vehicle
-from tactics2d.physics import SingleTrackKinematics
+from tactics2d.physics import SingleTrackKinematics, VehicleControl
 from tactics2d.traffic import ScenarioManager, ScenarioStatus, TrafficStatus
 from tactics2d.traffic.event_detection import (
     Arrival,
@@ -28,6 +25,9 @@ from tactics2d.traffic.event_detection import (
     StaticCollision,
     TimeExceed,
 )
+
+from .ego_snapshot import _EgoEnv
+from .episode_status import check_scenario_limits, episode_flags
 
 MAX_STEER = 0.524  # 0.75
 MAX_ACCEL = 2.0
@@ -43,7 +43,7 @@ def truncate_angle(angle: float):
     return angle
 
 
-class ParkingEnv(gym.Env):
+class ParkingEnv(_EgoEnv):
     """Park a vehicle in a generated bay or parallel parking space.
 
     ## Observation
@@ -64,7 +64,7 @@ class ParkingEnv(gym.Env):
 
     Completing the task earns 5 when the intersection over union (IoU) of
     the vehicle footprint and target area reaches 0.95. A static collision
-    or leaving the map costs 5. Exceeding the step limit costs 1.
+    or leaving the map costs 5. Exceeding the step or inactivity limit costs 1.
 
     While parking, the reward includes a time penalty, the difference between
     the current IoU and the best previous IoU, and a bonus for reducing the
@@ -75,8 +75,7 @@ class ParkingEnv(gym.Env):
     `terminated`. An abnormal status sets `truncated`.
     """
 
-    _metadata = {"render_modes": ["human", "rgb_array", "browser", "matplotlib", "none"]}
-    _max_fps = 200
+    _perception_range = 20.0
     _max_steer = MAX_STEER
     _max_accel = MAX_ACCEL
     _discrete_actions = ((0, 0), (-0.5, 0), (0.5, 0), (0, 1), (0, -1))
@@ -101,23 +100,7 @@ class ParkingEnv(gym.Env):
         Raises:
             NotImplementedError: If the render mode is not supported.
         """
-        super().__init__()
-
-        if render_mode is None:
-            render_mode = "none"
-
-        if render_mode not in self._metadata["render_modes"]:
-            raise NotImplementedError(f"Render mode {render_mode} is not supported.")
-        self.render_mode = render_mode
-
-        self.render_fps = np.clip(render_fps, 1, self._max_fps)
-        if self.render_fps != render_fps:
-            logging.warning(f"Render FPS {render_fps} is not supported. Set to {self.render_fps}.")
-
-        self.max_step = max_step
-        self.continuous = continuous
-
-        self.observation_space = spaces.Box(0, 255, shape=(200, 200, 3), dtype=np.uint8)
+        super().__init__(render_mode, render_fps, max_step, continuous)
 
         if self.continuous:
             self.action_space = spaces.Box(
@@ -142,16 +125,17 @@ class ParkingEnv(gym.Env):
     def _get_reward(
         self, scenario_status: ScenarioStatus, traffic_status: TrafficStatus, iou: float
     ):
-        if traffic_status == TrafficStatus.COLLISION_STATIC:
+        if (
+            traffic_status is TrafficStatus.COLLISION_STATIC
+            or scenario_status is ScenarioStatus.OUT_BOUND
+        ):
             reward = -5
         elif (
-            scenario_status == ScenarioStatus.TIME_EXCEEDED
-            or scenario_status == ScenarioStatus.NO_ACTION
+            scenario_status is ScenarioStatus.TIME_EXCEEDED
+            or scenario_status is ScenarioStatus.NO_ACTION
         ):
             reward = -1
-        elif scenario_status == ScenarioStatus.OUT_BOUND:
-            reward = -5
-        elif scenario_status == ScenarioStatus.COMPLETED:
+        elif scenario_status is ScenarioStatus.COMPLETED:
             reward = 5
         else:
             time_penalty = -np.tanh(self.scenario_manager.cnt_step / self.max_step) * 0.001
@@ -197,18 +181,18 @@ class ParkingEnv(gym.Env):
 
         return diff_position, diff_angle, diff_heading
 
-    def _get_infos(self, state, observations, scenario_status, traffic_status):
-        state_infos = dict()
-        state_infos["lidar"] = observations[1]
-        state_infos["state"] = state
-        state_infos["target_area"] = self.scenario_manager.target_area
-        state_infos["target_heading"] = self.scenario_manager.target_heading
-        state_infos["traffic_status"] = traffic_status
-        state_infos["scenario_status"] = scenario_status
-        (state_infos["diff_position"], state_infos["diff_angle"], state_infos["diff_heading"]) = (
-            self._get_relative_pose(state)
+    def _get_info(self, state, observations, scenario_status, traffic_status):
+        info = dict()
+        info["lidar"] = observations[1]
+        info["state"] = state
+        info["target_area"] = self.scenario_manager.target_area
+        info["target_heading"] = self.scenario_manager.target_heading
+        info["traffic_status"] = traffic_status
+        info["scenario_status"] = scenario_status
+        (info["diff_position"], info["diff_angle"], info["diff_heading"]) = self._get_relative_pose(
+            state
         )
-        return state_infos
+        return info
 
     def step(self, action: Union[np.ndarray, int]):
         """This function takes a step in the environment.
@@ -224,40 +208,20 @@ class ParkingEnv(gym.Env):
             reward (float): The reward of the environment.
             terminated (bool): Whether the scenario is terminated. If the agent has completed the scenario, the scenario is terminated.
             truncated (bool): Whether the scenario is truncated. If the scenario status goes abnormal or the traffic status goes abnormal, the scenario is truncated.
-            infos (dict): The information of the environment.
+            info (dict): Additional state and status information.
         """
-        if not self.action_space.contains(action):
-            raise InvalidAction(f"Action {action} is not in the action space.")
-        if not self.continuous:
-            action = self._discrete_actions[action]
+        observations = self.scenario_manager.update(self._control(action))
+        scenario_status, traffic_status, iou = self.scenario_manager.check_status()
 
-        steering, accel = action
-        observations = self.scenario_manager.update(steering, accel)
-        scenario_status, traffic_status, iou = self.scenario_manager.check_status(action)
-
-        terminated = False
-        truncated = False
-        if scenario_status == ScenarioStatus.COMPLETED:
-            terminated = True
-        elif (scenario_status != ScenarioStatus.NORMAL) or (traffic_status != TrafficStatus.NORMAL):
-            truncated = True
+        terminated, truncated = episode_flags(scenario_status, traffic_status)
 
         reward = self._get_reward(scenario_status, traffic_status, iou)
 
-        infos = self._get_infos(
+        info = self._get_info(
             self.scenario_manager.agent.current_state, observations, scenario_status, traffic_status
         )
 
-        return observations[0], reward, terminated, truncated, infos
-
-    def render(self):
-        if self.render_mode == "human":
-            self.scenario_manager.render()
-        elif self.render_mode == "rgb_array":
-            self.scenario_manager.render()
-            return self.scenario_manager.get_observation()[0]
-        elif self.render_mode in ("browser", "matplotlib"):
-            return self._display.render(self._build_snapshot())
+        return observations[0], reward, terminated, truncated, info
 
     def reset(self, seed: int = None, options: dict = None):
         """This function resets the environment.
@@ -268,7 +232,7 @@ class ParkingEnv(gym.Env):
 
         Returns:
             observation (np.array): The BEV image observation of the environment.
-            infos (dict): The information of the environment.
+            info (dict): Additional state and status information.
         """
         super().reset(seed=seed, options=options)
         self._max_iou = -np.inf
@@ -277,11 +241,11 @@ class ParkingEnv(gym.Env):
         self._display.reset(self._build_snapshot())
 
         observations = self.scenario_manager.get_observation()
-        infos = self._get_infos(
+        info = self._get_info(
             self.scenario_manager.agent.current_state,
             observations,
-            ScenarioStatus.NORMAL,
-            TrafficStatus.NORMAL,
+            self.scenario_manager.scenario_status,
+            self.scenario_manager.traffic_status,
         )
         self._min_dist_to_target = np.linalg.norm(
             np.array(
@@ -298,7 +262,7 @@ class ParkingEnv(gym.Env):
             )
         )
 
-        return observations[0], infos
+        return observations[0], info
 
     class _ParkingScenarioManager(ScenarioManager):
         _max_steer = MAX_STEER
@@ -352,53 +316,36 @@ class ParkingEnv(gym.Env):
                 "completed": Arrival(),
             }
 
-        def update(self, steering: float, accel: float):
+        def update(self, action: VehicleControl):
             self.cnt_step += 1
-            current_state = self.agent.current_state
-            next_state, _, _ = self.agent.physics_model.step(current_state, accel, steering)
-            self.agent.add_state(next_state)
+            step = self.agent.physics_model.step(self.agent.current_state, action)
+            self.agent.add_state(step.next_state)
             self.render_manager.update(self.participants, [0], self.agent.current_state.frame)
 
             return self.get_observation()
 
-        def check_status(self, action: np.ndarray):
-            scenario_status = ScenarioStatus.NORMAL
-            traffic_status = TrafficStatus.NORMAL
+        def check_status(self):
             agent_pose = Polygon(self.agent.get_pose())
-
-            is_time_exceed = self.status_checklist["time_exceed"].update()
-            if is_time_exceed:
-                scenario_status = ScenarioStatus.TIME_EXCEEDED
-                return scenario_status, traffic_status, None
-
-            is_no_action = self.status_checklist["no_action"].update(agent_pose)
-            if is_no_action:
-                traffic_status = ScenarioStatus.NO_ACTION
-                return scenario_status, traffic_status, None
-
-            is_out_bound = self.status_checklist["out_bound"].update(agent_pose)
-            if is_out_bound:
-                scenario_status = ScenarioStatus.OUT_BOUND
-                return scenario_status, traffic_status, None
-
-            is_collision = self.status_checklist["collision"].update(agent_pose)
-            if is_collision:
-                scenario_status = ScenarioStatus.FAILED
-                traffic_status = TrafficStatus.COLLISION_STATIC
-                return scenario_status, traffic_status, None
-
-            is_completed, iou = self.status_checklist["completed"].update(agent_pose)
-            if is_completed:
-                scenario_status = ScenarioStatus.COMPLETED
-                return scenario_status, traffic_status, iou
-
-            return scenario_status, traffic_status, iou
+            self.scenario_status = check_scenario_limits(self.status_checklist, agent_pose)
+            self.traffic_status = TrafficStatus.NORMAL
+            iou = None
+            if self.scenario_status is ScenarioStatus.NORMAL:
+                if self.status_checklist["collision"].update(agent_pose):
+                    self.scenario_status = ScenarioStatus.FAILED
+                    self.traffic_status = TrafficStatus.COLLISION_STATIC
+                else:
+                    completed, iou = self.status_checklist["completed"].update(agent_pose)
+                    if completed:
+                        self.scenario_status = ScenarioStatus.COMPLETED
+            return self.scenario_status, self.traffic_status, iou
 
         def render(self):
             self.render_manager.render()
 
         def reset(self):
             self.cnt_step = 0
+            self.scenario_status = ScenarioStatus.NORMAL
+            self.traffic_status = TrafficStatus.NORMAL
 
             # reset map
             self.map_.reset()
@@ -438,54 +385,3 @@ class ParkingEnv(gym.Env):
                 [wall for wall in self.map_.areas.values() if wall.subtype != "target_area"]
             )
             self.status_checklist["completed"].reset(self.target_area)
-
-    def close(self):
-        """This function closes the environment."""
-        self.scenario_manager.render_manager.close()
-        self._display.close()
-        super().close()
-
-    def _build_snapshot(self) -> "SceneSnapshot":
-        """Build a SceneSnapshot from current scenario state.
-
-        Returns:
-            A :class:`~tactics2d.display.SceneSnapshot` for the current frame.
-        """
-        from tactics2d.display.snapshot import CameraMetadata, ParticipantElement, SceneSnapshot
-
-        agent = self.scenario_manager.agent
-        state = agent.current_state
-        participants = self.scenario_manager.participants
-
-        # Build participant element
-        pose = agent.get_pose()
-        participant_elements = {}
-        for pid, p in participants.items():
-            element = ParticipantElement(
-                id_=pid,
-                shape="polygon",
-                geometry=list(pose.coords) if pid == 0 else [],
-                position=(state.x, state.y),
-                rotation=state.heading,
-                type_="vehicle",
-                velocity=(state.vx, state.vy),
-                length=p.length,
-                width=p.width,
-            )
-            participant_elements[pid] = element
-
-        cameras = [
-            CameraMetadata(
-                id_="ego-camera",
-                position=(state.x, state.y),
-                yaw=state.heading,
-                perception_range=20.0,
-            )
-        ]
-
-        return SceneSnapshot(
-            frame=self.scenario_manager.cnt_step,
-            participants=participant_elements,
-            cameras=cameras,
-            ego_participant_id=0,
-        )

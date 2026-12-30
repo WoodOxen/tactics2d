@@ -3,17 +3,18 @@
 
 """Main routing entry point."""
 
-from typing import Callable, Dict, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Dict, Iterable, Optional, Sequence
 
 import numpy as np
 
 from tactics2d.geometry import polyline
 from tactics2d.map.element import Map
 
-from .algorithm_adapter import AlgorithmAdapter
 from .cost_builder import RoutingCostFunction
-from .graph_builder import GraphBuilder
 from .route import Route, RouteSegment
+
+if TYPE_CHECKING:
+    from .graph_builder import RoutingGraph
 
 
 class Router:
@@ -74,7 +75,56 @@ class Router:
         self.max_heading_diff_deg = max_heading_diff_deg
 
     def plan(self, map_: Map, start: Sequence[float], goal: Sequence[float]) -> Route:
-        graph_builder = GraphBuilder(
+        """Plan one route on the current map between two XY points in metres."""
+        return self.plan_many(map_, [(start, goal)])[0]
+
+    def plan_many(
+        self, map_: Map, requests: Iterable[tuple[Sequence[float], Sequence[float]]]
+    ) -> list[Route]:
+        """Plan an ordered batch of routes on one unchanged map.
+
+        Args:
+            map_: Map whose geometry, topology and permissions stay fixed during this call.
+            requests: Iterable of (start, goal) pairs of XY coordinates in metres.
+
+        Returns:
+            One route per request in input order. Unmatched or unreachable requests
+            produce empty routes. An empty iterable returns an empty list.
+
+        The batch shares one graph and builds the A* heuristic once if needed.
+        Keep router options and custom cost and heuristic functions stable throughout
+        the batch. Start a new call after any changes.
+        """
+        graph = None
+        heuristic = None
+        routes = []
+
+        def match_endpoint(point):
+            if self.participant is None:
+                return map_.find_nearest_lane(point)
+            return map_.find_nearest_lane(
+                point, candidate_lane_ids=graph.lane_ids, strict_radius=True
+            )
+
+        for start, goal in requests:
+            if graph is None:
+                graph = self._build_graph(map_)
+            start_id = match_endpoint(start)
+            goal_id = match_endpoint(goal)
+            route = Route(tuple(start[:2]), tuple(goal[:2]), start_id, goal_id)
+            routes.append(route)
+            if start_id is None or goal_id is None:
+                continue
+            if self.algorithm == "a_star" and heuristic is None:
+                heuristic = self._build_heuristic(map_, graph)
+            self._plan_on_graph(map_, graph, route, heuristic)
+        return routes
+
+    def _build_graph(self, map_: Map) -> "RoutingGraph":
+        # Only route planning needs the SciPy graph and search algorithms.
+        from .graph_builder import GraphBuilder
+
+        return GraphBuilder(
             participant=self.participant,
             include_neighbors=self.include_neighbors,
             lane_change_penalty=self.lane_change_penalty,
@@ -84,23 +134,18 @@ class Router:
             close_gaps=self.close_gaps,
             max_gap=self.max_gap,
             max_heading_diff_deg=self.max_heading_diff_deg,
-        )
-        routing_graph = graph_builder.build(map_)
+        ).build(map_)
 
-        def match_endpoint(point):
-            if self.participant is None:
-                return map_.find_nearest_lane(point)
-            return map_.find_nearest_lane(
-                point, candidate_lane_ids=routing_graph.lane_ids, strict_radius=True
-            )
+    @staticmethod
+    def _plan_on_graph(
+        map_: Map,
+        routing_graph: "RoutingGraph",
+        route: Route,
+        heuristic: Optional[Callable[[int, int], float]],
+    ) -> None:
+        from .algorithm_adapter import AlgorithmAdapter
 
-        start_lane_id = match_endpoint(start)
-        goal_lane_id = match_endpoint(goal)
-
-        route = Route(tuple(start[:2]), tuple(goal[:2]), start_lane_id, goal_lane_id)
-        if start_lane_id is None or goal_lane_id is None:
-            return route
-
+        start_lane_id, goal_lane_id = route.start_lane_id, route.goal_lane_id
         # Both directions of a two-way lane occupy the same centerline.
         # Nearest-point matching alone cannot distinguish them.
         index = routing_graph.lane_id_to_index
@@ -116,9 +161,6 @@ class Router:
                 start_lane_id = starts[1]
             starts = goals = (start_lane_id,)
 
-        heuristic = (
-            self._build_heuristic(map_, routing_graph) if self.algorithm == "a_star" else None
-        )
         best = None
         for source in starts:
             for target in goals:
@@ -131,7 +173,7 @@ class Router:
                 if result[0] and (best is None or result[1] < best[1]):
                     best = result
         if best is None:
-            return route
+            return
 
         path_indices, total_cost, edge_relations = best
         route.lane_ids = [routing_graph.index_to_lane_id[idx] for idx in path_indices]
@@ -167,7 +209,6 @@ class Router:
             )
 
         route.path = polyline.concatenate(centerlines)
-        return route
 
     def _build_heuristic(self, map_: Map, routing_graph) -> Callable[[int, int], float]:
         if self.heuristic_builder is not None:
