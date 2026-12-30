@@ -8,11 +8,27 @@ import pytest
 from shapely.geometry import box
 from shapely.ops import unary_union
 
+from tactics2d.geometry.circle import Circle
 from tactics2d.geometry.frenet import project_route_progress
 from tactics2d.geometry.spatial import SurfaceIndex
 
 LOOP = ([(0, 0), (10, 0), (10, 1), (0, 1)], [0, 10, 11, 21])
 REPEATED_START = ([(0, 0), (0, 0), (10, 0)], [0, 0, 10])
+
+
+def test_circle_geometry_is_independent_of_map_origin():
+    center = np.array([503712.347, 5500000.325])
+    points = center + np.array([(0.2, 0), (0, 0.2), (-0.2, 0)])
+    actual, radius = Circle.get_circle(point1=points[0], point2=points[1], point3=points[2])
+    np.testing.assert_allclose(actual, center, rtol=0, atol=1e-9)
+    assert radius == pytest.approx(0.2, abs=1e-9)
+
+
+def test_arc_uses_distance_and_excludes_the_end_angle():
+    arc = Circle.get_arc(np.zeros(2), 2, np.pi / 2, 0, False, step_size=np.pi / 2)
+    np.testing.assert_allclose(arc, [[2, 0], [np.sqrt(2), np.sqrt(2)]], atol=1e-12)
+    with pytest.raises(ValueError, match="step_size"):
+        Circle.get_arc(np.zeros(2), 2, np.pi / 2, 0, step_size=-1)
 
 
 @pytest.mark.parametrize("buffer_m", [0, 0.2])

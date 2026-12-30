@@ -6,7 +6,9 @@ Sample curves from control points or connect two vehicle poses with a Dubins or 
 
 Use `n_interpolation` for the total sample count per curve, including both endpoints (at least two points).
 For a batch of Bézier curves of the same degree, call [`Bezier.get_curves()`](#tactics2d.interpolator.Bezier.get_curves).
-Dubins and Reeds-Shepp paths use `step_size` in metres.
+For Dubins and Reeds-Shepp paths, `step_size` is the maximum distance in metres
+along each segment. Samples include both endpoints and share the point at each
+joint. `yaw` follows the vehicle heading, including when reversing.
 
 For `Spiral.get_curve`, at distance `s` in metres the signed curvature is
 `start_curvature + gamma * s`. A negative `gamma` decreases curvature.

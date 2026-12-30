@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from tactics2d.geometry import circle
+from .path_sampling import _sample_segments
 
 
 class ReedsSheppPath:
@@ -60,89 +60,18 @@ class ReedsSheppPath:
             start_point (np.ndarray): The start point of the curve. The shape is (2,).
             start_heading (float): The start heading of the curve in radians.
             step_size (float, optional): The maximum sampling step in meters. Defaults to 0.1.
+
+        Raises:
+            ValueError: If step_size is not a positive finite distance.
         """
-
-        def get_arc(point, heading, radius, radian, forward, action):
-            # Handle zero-length arcs directly
-            if abs(radian) < 1e-15:
-                arc_curve = np.array([point])
-                yaw = np.array([heading])
-                end_point = point.copy()
-                end_heading = heading
-                return arc_curve, yaw, end_point, end_heading
-
-            circle_center, _ = circle.Circle.get_circle(
-                tangent_point=point, tangent_heading=heading, radius=radius, side=action
-            )
-            start_angle = (heading + np.pi / 2) if action == "R" else (heading - np.pi / 2)
-            clockwise = (action == "R" and forward > 0) or (action == "L" and forward < 0)
-            arc_curve = circle.Circle.get_arc(
-                circle_center, radius, radian, start_angle, clockwise, step_size
-            )
-
-            # Ensure at least one point
-            if arc_curve.shape[0] == 0:
-                arc_curve = np.array([point])
-
-            end_angle = (start_angle - radian) if clockwise else (start_angle + radian)
-            end_point = circle_center + np.array([np.cos(end_angle), np.sin(end_angle)]) * radius
-            end_heading = (heading - radian) if clockwise else (heading + radian)
-
-            # Ensure at least 2 points for non-zero arcs
-            if arc_curve.shape[0] < 2 and abs(radian) > 1e-15:
-                # Create a simple two-point approximation: start and end points
-                arc_curve = np.array([point, end_point])
-                yaw = np.array([heading, end_heading])
-            else:
-                yaw = np.linspace(heading, end_heading, arc_curve.shape[0])
-
-            return arc_curve, yaw, end_point, end_heading
-
-        def get_straight_line(point, heading, radius, length, forward):
-            # Handle zero-length segments directly
-            if abs(length) < 1e-15:
-                straight_line = np.array([point])
-                yaw = np.array([heading])
-                end_point = point.copy()
-                return straight_line, yaw, end_point, heading
-
-            end_point = (
-                point + np.array([np.cos(heading), np.sin(heading)]) * radius * length * forward
-            )
-            total_length = np.linalg.norm(end_point - point)
-            # Ensure at least 2 points for non-zero length segments
-            num_points = max(2, int(np.ceil(total_length / step_size)))
-            x = np.linspace(point[0], end_point[0], num_points)
-            y = np.linspace(point[1], end_point[1], num_points)
-            straight_line = np.array([x, y]).T
-            yaw = np.ones_like(x) * heading
-
-            return straight_line, yaw, end_point, heading
-
-        next_point = start_point
-        next_heading = start_heading
-        curves = []
-        yaws = []
-        for i, action in enumerate(self.actions):
-            if action == "S":
-                curve, yaw, next_point, next_heading = get_straight_line(
-                    next_point, next_heading, self.radius, self.segments[i], self.signs[i]
-                )
-            else:
-                curve, yaw, next_point, next_heading = get_arc(
-                    next_point,
-                    next_heading,
-                    self.radius,
-                    abs(self.segments[i]),
-                    self.signs[i],
-                    action,
-                )
-
-            curves.append(curve)
-            yaws.append(yaw)
-
-        self.curve = np.concatenate(curves)
-        self.yaw = np.concatenate(yaws)
+        self.curve, self.yaw = _sample_segments(
+            start_point,
+            start_heading,
+            self.radius,
+            self.actions,
+            self.segments * self.signs,
+            step_size,
+        )
 
 
 class ReedsShepp:
@@ -158,7 +87,7 @@ class ReedsShepp:
 
     def __init__(self, radius: float) -> None:
         self.radius = radius
-        if self.radius <= 0:
+        if not np.isfinite(self.radius) or self.radius <= 0:
             raise ValueError("The minimum turning radius must be positive.")
 
     def _R(self, x, y):

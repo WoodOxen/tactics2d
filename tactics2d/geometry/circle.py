@@ -44,30 +44,31 @@ class Circle:
 
         Examples:
             >>> Circle.get_circle(point1=np.array([0, 0]), point2=np.array([1, 0]))
-            (array([0.5, 0. ]), 0.5)
+            (array([0, 0]), 1.0)
 
             >>> Circle.get_circle(point1=np.array([0, 0]), point2=np.array([1, 0]), point3=np.array([0, 1]))
             (array([0.5, 0.5]), 0.7071067811865476)
 
-            >>> Circle.get_circle(tangent_point=np.array([1, 0]), tangent_heading=np.pi/2, radius=1, side="L")
+            >>> Circle.get_circle(tangent_point=np.array([1, 0]), tangent_heading=0, radius=1, side="L")
             (array([1., 1.]), 1.0)
         """
 
         if len(kwargs) == 2 and "point1" in kwargs and "point2" in kwargs:
             center = np.asarray(kwargs["point1"])
-            radius = np.linalg.norm(kwargs["point2"] - center)
+            radius = float(np.linalg.norm(kwargs["point2"] - center))
             return center, radius
 
         elif len(kwargs) == 3 and "point1" in kwargs and "point2" in kwargs and "point3" in kwargs:
-            p1 = np.asarray(kwargs["point1"])
-            p2 = np.asarray(kwargs["point2"])
-            p3 = np.asarray(kwargs["point3"])
-
+            # The perpendicular bisectors involve differences of squared
+            # distances. Work near the origin to retain small radii on UTM maps.
+            p1 = np.asarray(kwargs["point1"], dtype=float)
+            p2 = np.asarray(kwargs["point2"], dtype=float) - p1
+            p3 = np.asarray(kwargs["point3"], dtype=float) - p1
             center, radius = cpp_Circle.get_circle_by_three_points(
-                p1.tolist(), p2.tolist(), p3.tolist()
+                [0.0, 0.0], p2.tolist(), p3.tolist()
             )
 
-            return np.array(center), radius
+            return p1 + center, radius
 
         elif (
             len(kwargs) == 4
@@ -120,11 +121,19 @@ class Circle:
             delta_angle (float): The angle of the arc. This values is expected to be positive. The unit is radian.
             start_angle (float): The start angle of the arc. The unit is radian.
             clockwise (bool): The direction of the arc. True represents clockwise. False represents counterclockwise.
-            step_size (float): The step size of the arc. The unit is radian.
+            step_size (float): Distance along the arc in the same units as the radius.
 
         Returns:
-            arc_points(np.ndarray): The points on the arc. The shape is (int(radius * delta / step_size), 2).
+            arc_points (np.ndarray): Points from the start up to, but excluding,
+                the end angle. The angular increment is step_size / radius.
+
+        Raises:
+            ValueError: If the radius or step size is not positive and finite.
         """
+        if not np.isfinite(radius) or radius <= 0:
+            raise ValueError("radius must be positive and finite.")
+        if not np.isfinite(step_size) or step_size <= 0:
+            raise ValueError("step_size must be positive and finite.")
         if clockwise:
             angles = np.array(
                 np.arange(start_angle, (start_angle - delta_angle), -step_size / radius)
