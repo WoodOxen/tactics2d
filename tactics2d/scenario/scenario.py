@@ -153,12 +153,12 @@ class Scenario:
         grid = self.frames
         valid = set(grid)
         warnings = []
-        for pid, p in self.participants.items():
-            traj = p.trajectory
-            _validate_track(pid, p, valid)
+        for pid, participant in self.participants.items():
+            traj = participant.trajectory
+            _validate_track(pid, participant, valid)
             count = len(traj.frames)
-            if isinstance(p, Obstacle) and p.static_time_range is not None:
-                first, last = p.static_time_range
+            if isinstance(participant, Obstacle) and participant.static_time_range is not None:
+                first, last = participant.static_time_range
                 if traj.first_frame < first or traj.last_frame > last:
                     raise ValueError(f"Observation outside static lifetime for {pid!r}")
                 count = bisect_right(grid, last) - bisect_left(grid, first)
@@ -173,10 +173,10 @@ class Scenario:
             warnings.extend(validate_map(self.map_, self.time_range))
             if self.map_.lanes:
                 xmin, xmax, ymin, ymax = self.map_.boundary
-                for pid, p in self.participants.items():
+                for pid, participant in self.participants.items():
                     if any(
                         not (xmin <= s.x <= xmax and ymin <= s.y <= ymax)
-                        for s in p.trajectory.history_states.values()
+                        for s in participant.trajectory.history_states.values()
                     ):
                         warnings.append(f"{pid!r} leaves the local map bounds")
         return warnings
@@ -223,7 +223,7 @@ class Scenario:
                 ax.plot(*line.xy, color="0.75", linewidth=0.8)
             for line in self.map_.roadlines.values():
                 ax.plot(*line.geometry.xy, color="0.5", linewidth=0.5)
-        for key, actor in self.participants.items():
+        for key, participant in self.participants.items():
             color = (
                 "tab:red"
                 if key == self.ego_id
@@ -231,9 +231,9 @@ class Scenario:
             )
             if labels:
                 names = [name for name, members in self.groups.items() if key in members]
-                point = actor.trajectory.initial_state.location
+                point = participant.trajectory.initial_state.location
                 ax.annotate(" ".join([repr(key), *names]), point, color=color)
-            states = actor.trajectory.history_states.values()
+            states = participant.trajectory.history_states.values()
             ax.plot([s.x for s in states], [s.y for s in states], color=color, marker=".")
         ax.set_aspect("equal")
         ax.set(xlabel="x (m)", ylabel="y (m)")

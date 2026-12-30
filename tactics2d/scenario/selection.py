@@ -105,12 +105,12 @@ class ParticipantFilter:
                 raise ValueError("Pass a collection of participant types, e.g. ['vehicle']")
             object.__setattr__(self, "types", tuple(self.types))
 
-    def _matches_type(self, actor):
+    def _matches_type(self, participant):
         """Match a parser label or a lowercase participant class name."""
         return (
             self.types is None
-            or actor.type_ in self.types
-            or type(actor).__name__.lower() in self.types
+            or participant.type_ in self.types
+            or type(participant).__name__.lower() in self.types
         )
 
     def select(self, actors, region, required, fps):
@@ -159,10 +159,10 @@ class ParticipantFilter:
             )
 
         def candidates():
-            for pid, actor in actors.items():
+            for pid, participant in actors.items():
                 if pid in required or pid in excluded:
                     continue
-                distance = self._distance(actor, region, fps, bounds)
+                distance = self._distance(participant, region, fps, bounds)
                 if distance is not None:
                     yield distance, type(pid).__name__, pid
 
@@ -170,15 +170,15 @@ class ParticipantFilter:
         if self.max_count is not None:
             ranked = nsmallest(self.max_count - len(required), ranked)
         chosen = required.union(row[2] for row in ranked)
-        return {pid: p for pid, p in actors.items() if pid in chosen}
+        return {pid: participant for pid, participant in actors.items() if pid in chosen}
 
-    def _distance(self, actor, region, fps, bounds):
-        if not self._matches_type(actor):
+    def _distance(self, participant, region, fps, bounds):
+        if not self._matches_type(participant):
             return None
-        states = actor.trajectory.history_states
+        states = participant.trajectory.history_states
         if len(states) / fps < self.min_duration_s:
             return None
-        if self.custom_filter is not None and not self.custom_filter(actor):
+        if self.custom_filter is not None and not self.custom_filter(participant):
             return None
         if self.selection_mode == "at_frame":
             if self.reference_time_ms not in states:

@@ -30,11 +30,11 @@ from ..reference_curve import fit_reference_line
 from .layout import FORK, MERGE, BranchConfig, branch_outer_point, branch_side_indices
 
 
-def _branch_boundary_token(boundary_index: int, boundary_num: int) -> str:
+def _branch_boundary_token(boundary_index: int, boundary_count: int) -> str:
     """Return the marking token for one branch boundary."""
     if boundary_index == 0:
         return ramp_marking_token("left_edge")
-    if boundary_index == boundary_num - 1:
+    if boundary_index == boundary_count - 1:
         return ramp_marking_token("right_edge")
     return ramp_marking_token("interior")
 

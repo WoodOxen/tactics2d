@@ -83,10 +83,10 @@ def build_freeway_main_road(
     """
     roadlines: list[RoadLine] = []
 
-    boundary_num = lane_count + 1
+    boundary_count = lane_count + 1
     boundary_pts = [
         polyline.offset(center_pts, boundary_offset(i, lane_count, lane_width))
-        for i in range(boundary_num)
+        for i in range(boundary_count)
     ]
     boundary_line_ids: list[list[str]] = []
     main_tags = {
@@ -101,7 +101,7 @@ def build_freeway_main_road(
         is_right_edge = boundary_idx == lane_count
 
         marking_kwargs = get_roadline_render_kwargs(
-            one_way_boundary_token(boundary_idx, boundary_num)
+            one_way_boundary_token(boundary_idx, boundary_count)
         )
         if is_left_edge:
             side = "left"

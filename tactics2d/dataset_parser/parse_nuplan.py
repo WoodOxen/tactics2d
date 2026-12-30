@@ -94,7 +94,7 @@ class NuPlanParser:
         """
 
         states = {}
-        time_stamps = set()
+        timestamps_ms = set()
         file_path = self._resolve_path(file, folder)
 
         if time_range is None:
@@ -130,7 +130,7 @@ class NuPlanParser:
                 """
             )
             # Assign IDs before filtering observations so they are stable across time windows.
-            track_infos = {row["track_token"]: (id_, row) for id_, row in enumerate(cursor)}
+            tracks_by_token = {row["track_token"]: (id_, row) for id_, row in enumerate(cursor)}
 
             cursor.execute(
                 f"""
@@ -155,17 +155,17 @@ class NuPlanParser:
                 bound_args,
             )
             for row in cursor:
-                time_stamp = row["timestamp"] // 1000 - epoch_ms
-                if time_stamp < time_range[0] or time_stamp > time_range[1]:
+                timestamp_ms = row["timestamp"] // 1000 - epoch_ms
+                if timestamp_ms < time_range[0] or timestamp_ms > time_range[1]:
                     continue
 
                 track_token = row["track_token"]
-                if track_token not in track_infos:
+                if track_token not in tracks_by_token:
                     continue
 
-                time_stamps.add(time_stamp)
+                timestamps_ms.add(timestamp_ms)
                 state = State(
-                    frame=time_stamp,
+                    frame=timestamp_ms,
                     x=row["x"],
                     y=row["y"],
                     heading=row["yaw"],
@@ -179,7 +179,7 @@ class NuPlanParser:
                 states.setdefault(track_token, []).append(state)
 
         participants = {}
-        for track_token, (id_, track_info) in track_infos.items():
+        for track_token, (id_, track_info) in tracks_by_token.items():
             if track_token not in states:
                 continue
 
@@ -197,7 +197,7 @@ class NuPlanParser:
             participants[participant.id_] = participant
 
         actual_time_range = (
-            (min(time_stamps), max(time_stamps)) if time_stamps else (np.inf, -np.inf)
+            (min(timestamps_ms), max(timestamps_ms)) if timestamps_ms else (np.inf, -np.inf)
         )
         return TrajectoryParseResult(participants, actual_time_range)
 

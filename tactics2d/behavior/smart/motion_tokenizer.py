@@ -263,8 +263,8 @@ class MotionTokenizer:
         token_index = torch.cat(index_list, dim=1)
         token_contour = torch.cat(contour_list, dim=1)
 
-        num_extra = int(extra_mask.sum())
-        if num_extra:
+        num_extra_agents = int(extra_mask.sum())
+        if num_extra_agents:
             # Inference-only: second slot from the tail set, anchored one frame back.
             world = self._world_tokens(
                 self._token_last[key],
@@ -280,7 +280,7 @@ class MotionTokenizer:
             )
             index = self._nearest_token(contour, world)
             token_index[extra_mask, 1] = index
-            token_contour[extra_mask, 1] = world[torch.arange(num_extra), index]
+            token_contour[extra_mask, 1] = world[torch.arange(num_extra_agents), index]
 
         return token_index, token_contour
 

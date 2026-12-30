@@ -20,7 +20,7 @@ from tactics2d.participant.element import Cyclist, Other, Pedestrian, Vehicle
 from tactics2d.participant.trajectory import State, Trajectory
 from tactics2d.participant.trajectory.sampling import integer, sample_poses_us
 from tactics2d.scenario import Scenario, ScenarioBuilder
-from tactics2d.scenario.sampling import _sampled_actor
+from tactics2d.scenario.sampling import _sampled_participant
 
 from .participant_spec import ParticipantSpec
 from .trajectory_parse_result import TrajectoryParseResult
@@ -62,13 +62,13 @@ class NuScenesRecording:
         """Keep annotation boxes in the window and yield tracks with source keyframe indices."""
         by_time = {s["timestamp_us"]: s for s in samples}
         first, last = samples[0]["timestamp_us"], samples[-1]["timestamp_us"]
-        for token, actor in sorted(self.trajectories.participants.items()):
+        for token, participant in sorted(self.trajectories.participants.items()):
             if token != "ego" and category_prefixes is not None:
-                if not actor.category.startswith(category_prefixes):
+                if not participant.category.startswith(category_prefixes):
                     continue
             track = [
                 s
-                for s in actor.trajectory.history_states.values()
+                for s in participant.trajectory.history_states.values()
                 if first <= s.timestamp_us <= last
             ]
             if not track:
@@ -78,7 +78,7 @@ class NuScenesRecording:
             if token == "ego":
                 if not by_time.keys() <= set(ticks):
                     raise ValueError(f"Missing keyframe ego pose in {self.name}")
-                yield actor, ticks, poses, None
+                yield participant, ticks, poses, None
                 continue
             indices = []
             for state, pose in zip(track, poses):
@@ -86,11 +86,11 @@ class NuScenesRecording:
                 indices.append(sample["index"])
                 sample["annotations"][token] = dict(
                     token=state.annotation_token,
-                    category=actor.category,
+                    category=participant.category,
                     pose=pose,
                     size=[state.width, state.length, state.height],
                 )
-            yield actor, ticks, poses, indices
+            yield participant, ticks, poses, indices
 
     def to_scenario(
         self,
@@ -142,8 +142,8 @@ class NuScenesRecording:
         samples, grid_us = self._window(first, count, rate)
         participants, interpolated = {}, {}
         ego_poses = []
-        for actor, ticks, poses, indices in self._observations(samples, category_prefixes):
-            token = actor.id_
+        for participant, ticks, poses, indices in self._observations(samples, category_prefixes):
+            token = participant.id_
             ego = token == "ego"
             if ego:
                 ego_poses = [[t, *pose] for t, pose in zip(ticks, poses)]
@@ -156,7 +156,7 @@ class NuScenesRecording:
             )
             if not states:
                 continue
-            participants[token] = _sampled_actor(actor, states, rate, stable_freq=False)
+            participants[token] = _sampled_participant(participant, states, rate, stable_freq=False)
             if estimates:
                 interpolated[token] = estimates
 
@@ -307,10 +307,10 @@ def _participant(token, track, category):
     cls, kind = _actor_type(category)
     boxes = [(s.length, s.width, s.height) for s in track.history_states.values()]
     length, width, height = np.median(boxes, axis=0).tolist()
-    actor = ParticipantSpec(cls, kind).build(track, length=length, width=width, height=height)
-    actor.category = category
-    actor.source_id = token
-    return actor
+    participant = ParticipantSpec(cls, kind).build(track, length=length, width=width, height=height)
+    participant.category = category
+    participant.source_id = token
+    return participant
 
 
 def _trajectories(samples, poses, annotations, time_range):

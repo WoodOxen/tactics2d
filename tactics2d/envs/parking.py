@@ -181,18 +181,18 @@ class ParkingEnv(_EgoEnv):
 
         return diff_position, diff_angle, diff_heading
 
-    def _get_infos(self, state, observations, scenario_status, traffic_status):
-        state_infos = dict()
-        state_infos["lidar"] = observations[1]
-        state_infos["state"] = state
-        state_infos["target_area"] = self.scenario_manager.target_area
-        state_infos["target_heading"] = self.scenario_manager.target_heading
-        state_infos["traffic_status"] = traffic_status
-        state_infos["scenario_status"] = scenario_status
-        (state_infos["diff_position"], state_infos["diff_angle"], state_infos["diff_heading"]) = (
-            self._get_relative_pose(state)
+    def _get_info(self, state, observations, scenario_status, traffic_status):
+        info = dict()
+        info["lidar"] = observations[1]
+        info["state"] = state
+        info["target_area"] = self.scenario_manager.target_area
+        info["target_heading"] = self.scenario_manager.target_heading
+        info["traffic_status"] = traffic_status
+        info["scenario_status"] = scenario_status
+        (info["diff_position"], info["diff_angle"], info["diff_heading"]) = self._get_relative_pose(
+            state
         )
-        return state_infos
+        return info
 
     def step(self, action: Union[np.ndarray, int]):
         """This function takes a step in the environment.
@@ -208,7 +208,7 @@ class ParkingEnv(_EgoEnv):
             reward (float): The reward of the environment.
             terminated (bool): Whether the scenario is terminated. If the agent has completed the scenario, the scenario is terminated.
             truncated (bool): Whether the scenario is truncated. If the scenario status goes abnormal or the traffic status goes abnormal, the scenario is truncated.
-            infos (dict): The information of the environment.
+            info (dict): Additional state and status information.
         """
         observations = self.scenario_manager.update(self._control(action))
         scenario_status, traffic_status, iou = self.scenario_manager.check_status()
@@ -217,11 +217,11 @@ class ParkingEnv(_EgoEnv):
 
         reward = self._get_reward(scenario_status, traffic_status, iou)
 
-        infos = self._get_infos(
+        info = self._get_info(
             self.scenario_manager.agent.current_state, observations, scenario_status, traffic_status
         )
 
-        return observations[0], reward, terminated, truncated, infos
+        return observations[0], reward, terminated, truncated, info
 
     def reset(self, seed: int = None, options: dict = None):
         """This function resets the environment.
@@ -232,7 +232,7 @@ class ParkingEnv(_EgoEnv):
 
         Returns:
             observation (np.array): The BEV image observation of the environment.
-            infos (dict): The information of the environment.
+            info (dict): Additional state and status information.
         """
         super().reset(seed=seed, options=options)
         self._max_iou = -np.inf
@@ -241,7 +241,7 @@ class ParkingEnv(_EgoEnv):
         self._display.reset(self._build_snapshot())
 
         observations = self.scenario_manager.get_observation()
-        infos = self._get_infos(
+        info = self._get_info(
             self.scenario_manager.agent.current_state,
             observations,
             self.scenario_manager.scenario_status,
@@ -262,7 +262,7 @@ class ParkingEnv(_EgoEnv):
             )
         )
 
-        return observations[0], infos
+        return observations[0], info
 
     class _ParkingScenarioManager(ScenarioManager):
         _max_steer = MAX_STEER

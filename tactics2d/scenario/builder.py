@@ -52,17 +52,17 @@ class ScenarioBuilder:
         self.recording_id = recording_id
         self.metadata = metadata or {}
         ranges = []
-        for key, p in participants.items():
+        for key, participant in participants.items():
             check_id(key)
-            frames = p.trajectory.frames
-            check_id(p.id_)
-            if p.id_ != key or any(a >= b for a, b in zip(frames, frames[1:])):
+            frames = participant.trajectory.frames
+            check_id(participant.id_)
+            if participant.id_ != key or any(a >= b for a, b in zip(frames, frames[1:])):
                 raise ValueError(f"Invalid ID or frame order for participant {key!r}")
             if frames:
-                if any(p.trajectory.get_state(t).frame != t for t in frames):
+                if any(participant.trajectory.get_state(t).frame != t for t in frames):
                     raise ValueError(f"Inconsistent state timestamps for {key!r}")
-                if isinstance(p, Obstacle) and p.static_time_range is not None:
-                    ranges.append(p.static_time_range)
+                if isinstance(participant, Obstacle) and participant.static_time_range is not None:
+                    ranges.append(participant.static_time_range)
                 else:
                     ranges.append((frames[0], frames[-1]))
         if not ranges:
@@ -165,9 +165,10 @@ class ScenarioBuilder:
                 protected = required.union(policy.include_ids)
                 excluded = set(policy.exclude_ids)
                 candidates = (
-                    (pid, actor)
-                    for pid, actor in self.participants.items()
-                    if pid in protected or (pid not in excluded and policy._matches_type(actor))
+                    (pid, participant)
+                    for pid, participant in self.participants.items()
+                    if pid in protected
+                    or (pid not in excluded and policy._matches_type(participant))
                 )
             defer_copy = (
                 region is not None
@@ -177,9 +178,9 @@ class ScenarioBuilder:
             )
         participants = {}
         provenance = {}
-        for pid, p in candidates:
+        for pid, participant in candidates:
             local, interpolated = resample(
-                p, frames, source_stop, fps, max_gap_ms, defer_copy=defer_copy
+                participant, frames, source_stop, fps, max_gap_ms, defer_copy=defer_copy
             )
             if local is not None:
                 participants[pid] = local

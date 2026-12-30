@@ -494,7 +494,7 @@ class SmartAgentDecoder(nn.Module):
         if output_steps <= 0 or output_steps > self.future_steps:
             raise ValueError(f"future_steps must be between 1 and {self.future_steps}")
         decode_slots = (output_steps + self.shift - 1) // self.shift
-        source_agents = agent.num_agents
+        agents_per_sample = agent.num_agents
         if sample_count > 1:
             agent = agent.repeat_samples(sample_count)
         total_slots = self.history_slots + decode_slots
@@ -529,7 +529,7 @@ class SmartAgentDecoder(nn.Module):
         next_token_idx_list = []
         feat_a_t_dict: Dict[int, torch.Tensor] = {}
         batch_s = torch.arange(total_slots * sample_count, device=device).repeat_interleave(
-            source_agents
+            agents_per_sample
         )
         batch_pl = torch.arange(total_slots * sample_count, device=device).repeat_interleave(
             tokens.pt_position.shape[0]
@@ -622,7 +622,7 @@ class SmartAgentDecoder(nn.Module):
                 sample_index = torch.cat(
                     [
                         torch.multinomial(
-                            topk_prob[index * source_agents : (index + 1) * source_agents],
+                            topk_prob[index * agents_per_sample : (index + 1) * agents_per_sample],
                             1,
                             generator=generator,
                         )

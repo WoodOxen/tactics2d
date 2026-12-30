@@ -226,13 +226,13 @@ class LevelXParser:
         for track_id, kind, length, width in metadata[fields].itertuples(index=False, name=None):
             # A metadata interval can straddle a window with no observations.
             if track_id in trajectories:
-                actor = self._PARTICIPANT_SPECS[kind].build(
+                participant = self._PARTICIPANT_SPECS[kind].build(
                     trajectories[track_id], participant_id=track_id, length=length, width=width
                 )
-                actor.category = kind
-                actor.source_dimensions = (
+                participant.category = kind
+                participant.source_dimensions = (
                     float(length) if is_measured_dimension(length) else None,
                     float(width) if is_measured_dimension(width) else None,
                 )
-                participants[track_id] = actor
+                participants[track_id] = participant
         return TrajectoryParseResult(participants, observation_range(rows["frame"]))

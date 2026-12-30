@@ -396,7 +396,7 @@ class WOMDParser:
             KeyError: Neither a dataset nor a file and folder were provided.
         """
         participants = dict()
-        time_stamps = set()
+        timestamps_ms = set()
 
         scenario = self._resolve_scenario_data(scenario_id, **kwargs)
         fill_invalid_gaps = kwargs.get("fill_invalid_gaps", False)
@@ -405,9 +405,9 @@ class WOMDParser:
         if scenario is None:
             return TrajectoryParseResult(participants)
 
-        timestamps = scenario.timestamps_seconds
+        timestamps_s = scenario.timestamps_seconds
         self.last_scenario_id = scenario.scenario_id
-        object_of_interest = {int(track_id) for track_id in scenario.objects_of_interest}
+        objects_of_interest = {int(track_id) for track_id in scenario.objects_of_interest}
         # ``track_index`` is a position in ``scenario.tracks``, not an object id.
         tracks_to_predict = {
             int(scenario.tracks[item.track_index].id) for item in scenario.tracks_to_predict
@@ -423,7 +423,7 @@ class WOMDParser:
                     continue
                 parsed_states.append(
                     State(
-                        frame=int(round(timestamps[i] * 1000)),
+                        frame=int(round(timestamps_s[i] * 1000)),
                         x=state_.center_x,
                         y=state_.center_y,
                         heading=state_.heading,
@@ -448,13 +448,13 @@ class WOMDParser:
 
             if fill_invalid_gaps:
                 parsed_states.extend(
-                    self._fill_short_invalid_gaps(track, timestamps, max_gap_frames)
+                    self._fill_short_invalid_gaps(track, timestamps_s, max_gap_frames)
                 )
 
             trajectory = Trajectory(id_=track.id, fps=10, stable_freq=False)
             parsed_states.sort(key=lambda state: state.frame)
             for state in parsed_states:
-                time_stamps.add(state.frame)
+                timestamps_ms.add(state.frame)
                 trajectory.add_state(state)
 
             participant = spec.build(
@@ -463,12 +463,12 @@ class WOMDParser:
                 width=width / n_width if n_width else None,
                 height=height / n_height if n_height else None,
             )
-            participant.object_of_interest = track.id in object_of_interest
+            participant.object_of_interest = track.id in objects_of_interest
             participant.tracks_to_predict = track.id in tracks_to_predict
             participants[track.id] = participant
 
-        if time_stamps:
-            actual_time_range = (min(time_stamps), max(time_stamps))
+        if timestamps_ms:
+            actual_time_range = (min(timestamps_ms), max(timestamps_ms))
         else:
             actual_time_range = (np.inf, -np.inf)
 

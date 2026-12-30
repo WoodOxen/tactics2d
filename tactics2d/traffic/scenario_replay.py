@@ -43,15 +43,15 @@ class ScenarioReplay(ScenarioManager):
         milliseconds outside the scenario's grid raises `ValueError`.
         """
         self.cnt_step = 0 if start_time_ms is None else self.frames.index(start_time_ms)
-        self._actors = {}
+        self._participants_by_id = {}
         for key, original in self.scenario.participants.items():
             track = Trajectory(key, fps=self.scenario.fps)
-            actor = deepcopy(original, {id(original.trajectory): track})
-            if hasattr(actor, "_pose_cache"):
-                actor._pose_cache = None
-            self._actors[key] = actor
-        self.participants = list(self._actors.values())
-        self.agent = self._actors.get(self.scenario.ego_id)
+            participant = deepcopy(original, {id(original.trajectory): track})
+            if hasattr(participant, "_pose_cache"):
+                participant._pose_cache = None
+            self._participants_by_id[key] = participant
+        self.participants = list(self._participants_by_id.values())
+        self.agent = self._participants_by_id.get(self.scenario.ego_id)
         self.traffic_status = TrafficStatus.UNKNOWN
         return self._record_frame(None)
 
@@ -63,7 +63,7 @@ class ScenarioReplay(ScenarioManager):
                 state = original.get_state(self.frame)
             else:
                 continue
-            self._actors[key].trajectory.add_state(deepcopy(state))
+            self._participants_by_id[key].trajectory.add_state(deepcopy(state))
         if self.cnt_step == self.max_step:
             self.scenario_status = ScenarioStatus.COMPLETED
             self.step_size = 0
@@ -108,9 +108,9 @@ class ScenarioReplay(ScenarioManager):
         after a reset.
         """
         return {
-            key: deepcopy(actor.trajectory.get_state(self.frame))
-            for key, actor in self._actors.items()
-            if actor.trajectory.has_state(self.frame)
+            key: deepcopy(participant.trajectory.get_state(self.frame))
+            for key, participant in self._participants_by_id.items()
+            if participant.trajectory.has_state(self.frame)
         }
 
     def check_status(self) -> tuple[ScenarioStatus, TrafficStatus]:
@@ -123,4 +123,4 @@ class ScenarioReplay(ScenarioManager):
 
     def render(self, ax=None):
         """Plot just the replayed histories on the sample map and return the axes."""
-        return replace(self.scenario, participants=self._actors).visualize(ax=ax)
+        return replace(self.scenario, participants=self._participants_by_id).visualize(ax=ax)
