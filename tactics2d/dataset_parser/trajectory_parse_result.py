@@ -8,12 +8,15 @@ from typing import NamedTuple
 
 
 class TrajectoryParseResult(NamedTuple):
-    """Return a recording selection as a pair of named fields.
+    """Result of `parse_trajectory()` for one recording or scenario.
+
+    Read the fields by name or unpack the pair in the order shown below.
+    When no frames match, the result is `({}, (inf, -inf))`. Check that
+    `participants` is nonempty before building a scenario.
 
     Attributes:
-        participants: Participants keyed by the dataset-specific participant ID.
-        time_range: Inclusive first and last selected timestamps in milliseconds,
-            or ``(inf, -inf)`` when the selection contains no frames.
+        participants: Dictionary keyed by each participant's `id_`.
+        time_range: First and last selected timestamps in milliseconds, both inclusive.
     """
 
     participants: dict

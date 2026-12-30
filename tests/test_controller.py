@@ -346,24 +346,33 @@ class TestPIDController:
         assert controller.max_accel == 3.5
         assert controller.min_accel == -6.0
 
-    def test_step_combined_control(self):
-        """Test step method with combined control."""
-        controller = PIDController(control_mode="combined")
-        ego_state = State(frame=0, x=0, y=0, heading=0, speed=5.0)
+    @pytest.mark.parametrize(
+        "mode, targets",
+        [
+            pytest.param("lateral", {"target_heading": 0.2}, id="lateral"),
+            pytest.param("longitudinal", {"target_speed": 10.0}, id="longitudinal"),
+            pytest.param("combined", {"target_heading": 0.1, "target_speed": 10.0}, id="heading"),
+            pytest.param(
+                "combined",
+                {"cross_track_error": 0.5, "wheel_base": 2.5, "target_speed": 10.0},
+                id="cross-track",
+            ),
+        ],
+    )
+    def test_step_uses_only_enabled_channels(self, mode, targets):
+        controller = PIDController(control_mode=mode)
+        ego = State(frame=0, heading=0, speed=5.0)
+        steering, acceleration = controller.step(ego, **targets)
 
-        # Test with heading error and speed error
-        steering, acceleration = controller.step(ego_state, target_heading=0.1, target_speed=10.0)
-
-        assert -controller.max_steering <= steering <= controller.max_steering
-        assert controller.min_accel <= acceleration <= controller.max_accel
-
-        # Test with cross-track error
-        steering, acceleration = controller.step(
-            ego_state, cross_track_error=0.5, target_speed=10.0, wheel_base=2.5
-        )
-
-        assert -controller.max_steering <= steering <= controller.max_steering
-        assert controller.min_accel <= acceleration <= controller.max_accel
+        # Positive errors require a positive response on each active channel.
+        if mode == "longitudinal":
+            assert steering == 0
+        else:
+            assert 0 < steering <= controller.max_steering
+        if mode == "lateral":
+            assert acceleration == 0
+        else:
+            assert 0 < acceleration <= controller.max_accel
 
     def test_combined_validates_targets_before_updating_history(self):
         controller = PIDController()
@@ -380,26 +389,6 @@ class TestPIDController:
         assert control == PIDController().step(ego, target_heading=0.01)
         assert control.acceleration == 0
         assert controller.step(ego, target_speed=6).steering == 0
-
-    def test_step_lateral_only(self):
-        """Test step method with lateral-only control."""
-        controller = PIDController(control_mode="lateral")
-        ego_state = State(frame=0, x=0, y=0, heading=0, speed=5.0)
-
-        steering, acceleration = controller.step(ego_state, target_heading=0.2)
-
-        assert -controller.max_steering <= steering <= controller.max_steering
-        assert acceleration == 0.0  # Should be zero in lateral-only mode
-
-    def test_step_longitudinal_only(self):
-        """Test step method with longitudinal-only control."""
-        controller = PIDController(control_mode="longitudinal")
-        ego_state = State(frame=0, x=0, y=0, heading=0, speed=5.0)
-
-        steering, acceleration = controller.step(ego_state, target_speed=10.0)
-
-        assert steering == 0.0  # Should be zero in longitudinal-only mode
-        assert controller.min_accel <= acceleration <= controller.max_accel
 
     def test_reset(self):
         """Test reset method."""

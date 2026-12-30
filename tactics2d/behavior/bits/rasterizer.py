@@ -294,12 +294,12 @@ class BitsRasterizer:
             mask[rows[inside], cols[inside]] = 1
             return
         for col, row in zip(cols, rows):
-            col_min = max(0, col - radius)
-            col_max = min(width, col + radius + 1)
-            row_min = max(0, row - radius)
-            row_max = min(height, row + radius + 1)
-            if col_min < col_max and row_min < row_max:
-                mask[row_min:row_max, col_min:col_max] = 1
+            min_col = max(0, col - radius)
+            max_col = min(width, col + radius + 1)
+            min_row = max(0, row - radius)
+            max_row = min(height, row + radius + 1)
+            if min_col < max_col and min_row < max_row:
+                mask[min_row:max_row, min_col:max_col] = 1
 
     @staticmethod
     def _transform_coords(coords: Sequence[Sequence[float]], transform: np.ndarray) -> np.ndarray:

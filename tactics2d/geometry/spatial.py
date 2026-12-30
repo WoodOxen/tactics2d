@@ -94,16 +94,16 @@ def transform_point(point, transform: np.ndarray) -> np.ndarray:
 
 
 def oriented_box(x: float, y: float, heading: float, length: float, width: float) -> Polygon:
-    """Build an oriented rectangular polygon from a centre pose and dimensions.
+    """Build an oriented rectangular polygon from a center pose and dimensions.
 
     Args:
-        x: Centre x-coordinate in metres.
-        y: Centre y-coordinate in metres.
+        x: Center x-coordinate in meters.
+        y: Center y-coordinate in meters.
         heading: Orientation in radians, measured counter-clockwise from the
             positive x-axis.
-        length: Box length along the heading direction in metres.  Values below
+        length: Box length along the heading direction in meters.  Values below
             ``0.1`` are clamped to ``0.1``.
-        width: Box width perpendicular to the heading direction in metres.
+        width: Box width perpendicular to the heading direction in meters.
             Values below ``0.1`` are clamped to ``0.1``.
 
     Returns:
@@ -115,13 +115,13 @@ def oriented_box(x: float, y: float, heading: float, length: float, width: float
 
 
 def _box_outline(length: float, width: float) -> LinearRing:
-    """Local corners in metres, starting at the front right, without size clamping."""
+    """Local corners in meters, starting at the front right, without size clamping."""
     x, y = 0.5 * length, 0.5 * width
     return LinearRing([(x, -y), (x, y), (-x, y), (-x, -y)])
 
 
 def _place_outline(outline: LinearRing, x: float, y: float, heading: float) -> LinearRing:
-    """Rotate a local outline by the heading in radians and translate it in metres."""
+    """Rotate a local outline by the heading in radians and translate it in meters."""
     cos, sin = np.cos(heading), np.sin(heading)
     return affine_transform(outline, [cos, -sin, sin, cos, x, y])
 
@@ -134,14 +134,14 @@ def boxes_overlap(box_a, box_b, margin: float = 1.0) -> bool:
     area, including the cross case where no corner of either box lies inside
     the other.
 
-    Both boxes are scaled about their own centres by ``margin`` before testing,
+    Both boxes are scaled about their own centers by ``margin`` before testing,
     so ``margin=1.0`` (the default) tests the full-size boxes, while
     ``margin=0.7`` tests a 70% shrink and lets bodies that merely graze pass as
     collision-free. A ``margin`` of 0 collapses both boxes to points, which
     makes every pair overlap.
 
     Args:
-        box_a (Sequence[float]): First box as `(x, y, yaw, length, width)` in metres and radians.
+        box_a (Sequence[float]): First box as `(x, y, yaw, length, width)` in meters and radians.
         box_b (Sequence[float]): Second box in the same format.
         margin: Multiplicative scale applied to both boxes before testing.
             Defaults to 1.0, which keeps them at full size.
@@ -190,7 +190,7 @@ def central_diff(values: np.ndarray, pad_value: float = np.nan) -> np.ndarray:
 
 
 def central_logical_and(flags: np.ndarray, pad_value: bool = False) -> np.ndarray:
-    """Return the ``and`` of each flag and its two neighbours along the last axis.
+    """Return the ``and`` of each flag and its two neighbors along the last axis.
 
     Args:
         flags: Boolean array of shape ``(..., steps)``.
@@ -213,12 +213,12 @@ def oriented_box_corners(x, y, heading, length, width) -> np.ndarray:
     Broadcasts over the inputs.
 
     Args:
-        x (ArrayLike): Centre x-coordinate in metres.
-        y (ArrayLike): Centre y-coordinate in metres.
+        x (ArrayLike): Center x-coordinate in meters.
+        y (ArrayLike): Center y-coordinate in meters.
         heading (ArrayLike): Orientation in radians, counter-clockwise from the positive
             x-axis.
-        length (ArrayLike): Box length along the heading direction in metres.
-        width (ArrayLike): Box width perpendicular to the heading direction in metres.
+        length (ArrayLike): Box length along the heading direction in meters.
+        width (ArrayLike): Box width perpendicular to the heading direction in meters.
 
     Returns:
         An array of shape ``(..., 4, 2)`` holding the corner coordinates,
@@ -255,12 +255,12 @@ def rounded_box_distance(box_a, box_b, rounding: float = 0.7) -> np.ndarray:
 
     Args:
         box_a (ArrayLike): Boxes of shape `(..., 5)` holding `(x, y, heading, length, width)`
-            in metres and radians.
+            in meters and radians.
         box_b (ArrayLike): Second box or boxes, broadcastable against `box_a`.
         rounding: Corner rounding factor in ``[0, 1]``. Defaults to 0.7.
 
     Returns:
-        An array of the broadcast shape holding the signed distance in metres.
+        An array of the broadcast shape holding the signed distance in meters.
     """
 
     box_a = np.asarray(box_a, dtype=float)
@@ -279,8 +279,8 @@ def rounded_box_distance(box_a, box_b, rounding: float = 0.7) -> np.ndarray:
     )
     # A positive gap separates the boxes; otherwise it is the penetration depth.
     widest = np.max(separations, axis=(0, -1))
-    centre_distance = np.where(widest > 0.0, _polygon_gap(corners_a, corners_b), widest)
-    return np.broadcast_to(centre_distance, shape) - gap
+    center_distance = np.where(widest > 0.0, _polygon_gap(corners_a, corners_b), widest)
+    return np.broadcast_to(center_distance, shape) - gap
 
 
 def _rounded_box_core(box: np.ndarray, rounding: float):
@@ -391,7 +391,7 @@ def cubic_hermite_points(
 class SurfaceIndex:
     """Query buffered polygon coverage around a footprint.
 
-    Coordinates and ``buffer_m`` use metres. Supply valid surface polygons and
+    Coordinates and ``buffer_m`` use meters. Supply valid surface polygons and
     positive-area footprints. ``tree`` and ``polygons`` support local geometry
     queries; buffering follows the union, preserving shared surface boundaries.
     """

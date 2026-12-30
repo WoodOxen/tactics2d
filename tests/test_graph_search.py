@@ -9,6 +9,14 @@ from scipy.sparse import csr_matrix
 
 from tactics2d.search import AStar, Dijkstra, DStar, SearchEvent, SearchResult, grid_to_csr
 
+_graph_planners = pytest.mark.parametrize(
+    "planner, options",
+    [
+        pytest.param(Dijkstra, {}, id="dijkstra"),
+        pytest.param(AStar, {"heuristic_fn": lambda *_: 0.0}, id="a-star"),
+    ],
+)
+
 
 def _build_graph() -> csr_matrix:
     matrix = np.zeros((4, 4), dtype=float)
@@ -19,25 +27,23 @@ def _build_graph() -> csr_matrix:
     return csr_matrix(matrix)
 
 
-def test_dijkstra_plan_graph_returns_shortest_path():
+@_graph_planners
+@pytest.mark.parametrize("index_type", [np.int32, np.int64])
+def test_directed_shortest_path(planner, options, index_type):
     graph = _build_graph()
+    graph.indices = graph.indices.astype(index_type)
+    graph.indptr = graph.indptr.astype(index_type)
 
-    result = Dijkstra.plan_graph(0, 3, graph)
-
+    result = planner.plan_graph(0, 3, graph, **options)
     np.testing.assert_array_equal(result.path, [0, 1, 3])
     assert result.total_cost == 2.0
 
-
-def test_astar_plan_graph_returns_shortest_path():
-    graph = _build_graph()
-
-    result = AStar.plan_graph(0, 3, graph, heuristic_fn=lambda *_: 0.0)
-
-    np.testing.assert_array_equal(result.path, [0, 1, 3])
-    assert result.total_cost == 2.0
+    reverse = planner.plan_graph(3, 0, graph.T, **options)
+    np.testing.assert_array_equal(reverse.path, [3, 1, 0])
+    assert planner.plan_graph(0, 3, graph.T, **options).status == "no_path"
 
 
-def test_equal_cost_paths_follow_heap_order_with_and_without_events():
+def test_dijkstra_breaks_equal_cost_ties_by_node_id():
     # Both 0-1-3-5 and 0-4-5 cost four. The heap settles node 3 before 4.
     graph = csr_matrix(
         [
@@ -63,31 +69,26 @@ def test_equal_cost_paths_follow_heap_order_with_and_without_events():
     assert [event.result for event in events if event.phase == "complete"] == [observed]
 
 
+@_graph_planners
 @pytest.mark.parametrize(
-    "planner,kwargs", [(Dijkstra, {}), (AStar, {"heuristic_fn": lambda *_: 0})]
+    "start, target, budget, status",
+    [(0, 3, 3, "iteration_limit"), (3, 0, 100000, "no_path"), (3, 3, 0, "success")],
 )
-def test_graph_failures_and_trivial_route(planner, kwargs):
+def test_graph_search_completion(planner, options, start, target, budget, status):
     graph = _build_graph()
-    for start, target, budget, status in (
-        (0, 3, 3, "iteration_limit"),
-        (3, 0, 100000, "no_path"),
-        (3, 3, 0, "success"),
-    ):
-        events = []
-        result = planner.plan_graph(
-            start, target, graph, max_iter=budget, callback=events.append, **kwargs
-        )
-        assert result.status == status
-        assert events[-1].result is result and events[-1].iteration <= budget
-        assert sum(event.phase == "complete" for event in events) == 1
-        if start == target:
-            np.testing.assert_array_equal(result.path, [start])
-            assert result.total_cost == 0
-        else:
-            assert result.path.shape == (0,) and np.isinf(result.total_cost)
-            assert (
-                planner.plan_graph(start, target, graph, max_iter=budget, **kwargs).status == status
-            )
+    events = []
+    result = planner.plan_graph(
+        start, target, graph, max_iter=budget, callback=events.append, **options
+    )
+    assert result.status == status
+    assert events[-1].result is result and events[-1].iteration <= budget
+    assert sum(event.phase == "complete" for event in events) == 1
+    if start == target:
+        np.testing.assert_array_equal(result.path, [start])
+        assert result.total_cost == 0
+    else:
+        assert result.path.shape == (0,) and np.isinf(result.total_cost)
+        assert planner.plan_graph(start, target, graph, max_iter=budget, **options).status == status
 
 
 def test_graph_preserves_zero_and_duplicate_edge_semantics():
@@ -149,29 +150,23 @@ def test_grid_to_csr_matches_pairwise_costs(shape, connectivity):
     assert graph.has_canonical_format
 
 
-def test_grid_integer_sentinel_and_zero_cost_edges():
-    grid = np.array([[-1, 0, 0, 1]])
-    graph = grid_to_csr(grid, obstacle_value=-1)
-    np.testing.assert_array_equal(graph.indptr, [0, 0, 1, 3, 4])
-    np.testing.assert_array_equal(graph.data, [0, 0, 0.5, 0.5])
-    np.testing.assert_array_equal(grid, [[-1, 0, 0, 1]])
-
-
-def test_directed_graph_storage_and_index_width():
-    graph = _build_graph()
-    graph.indices = graph.indices.astype(np.int64)
-    graph.indptr = graph.indptr.astype(np.int64)
-    np.testing.assert_array_equal(Dijkstra.plan_graph(0, 3, graph).path, [0, 1, 3])
-    for planner, kwargs in ((Dijkstra, {}), (AStar, {"heuristic_fn": lambda *_: 0})):
-        result = planner.plan_graph(3, 0, graph.T, **kwargs)
-        np.testing.assert_array_equal(result.path, [3, 1, 0])
-        assert planner.plan_graph(0, 3, graph.T, **kwargs).status == "no_path"
-
-
-def test_grid_object_sentinel_is_masked_before_conversion():
-    grid = np.array([[1.0, 3.0, "wall"]], dtype=object)
-    graph = grid_to_csr(grid, obstacle_value="wall")
-    np.testing.assert_array_equal(graph.toarray(), [[0, 2, 0], [2, 0, 0], [0, 0, 0]])
+@pytest.mark.parametrize(
+    "grid, sentinel, indptr, indices, data",
+    [
+        (np.array([[-1, 0, 0, 1]]), -1, [0, 0, 1, 3, 4], [2, 1, 3, 2], [0, 0, 0.5, 0.5]),
+        (np.array([[1.0, 3.0, "wall"]], dtype=object), "wall", [0, 1, 2, 2], [1, 0], [2, 2]),
+    ],
+    ids=["integer-with-zero-edges", "object-before-conversion"],
+)
+def test_grid_masks_obstacle_sentinels(grid, sentinel, indptr, indices, data):
+    original = grid.copy()
+    graph = grid_to_csr(grid, obstacle_value=sentinel)
+    # Check storage directly so a stored zero is distinguishable from a missing edge.
+    assert graph.shape == (grid.size, grid.size)
+    np.testing.assert_array_equal(graph.indptr, indptr)
+    np.testing.assert_array_equal(graph.indices, indices)
+    np.testing.assert_array_equal(graph.data, data)
+    np.testing.assert_array_equal(grid, original)
 
 
 def test_dstar_preserves_equal_key_expansion_order_and_budget():

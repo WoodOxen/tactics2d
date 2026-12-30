@@ -18,6 +18,14 @@ a regression test fails on the broken version. A missing optional dependency
 can skip its own integration check. Exercise the missing-dependency error
 explicitly when that error is part of the interface.
 
+When a test file covers one package or module, keep its spelling and word order.
+For example, tests for `graph_search.py` belong in `test_graph_search.py`.
+
+Use a short `test_` name that identifies the behavior and the condition that
+distinguishes it. Put input variants in pytest parameter IDs and explain
+non-obvious fixtures or expected values next to the assertions. If a name
+lists unrelated outcomes, check whether they need separate tests.
+
 ## What to run
 
 From the Tactics2D checkout, use explicit paths to avoid traversing data links.
@@ -31,7 +39,20 @@ From the Tactics2D checkout, use explicit paths to avoid traversing data links.
 | Full suite, including available assets | `python -m pytest tests -q -rs --durations=20` |
 | Full suite in two processes | `python .github/scripts/run_module_tests.py` |
 
-Module CI schedules each OS and Python version independently. All four macOS
+[Test Docs](../.github/workflows/test_docs.yml) builds the site and checks the
+bilingual scenario pages independently of [Test Modules](../.github/workflows/test_modules.yml).
+Both workflows run on pull requests and can be started manually.
+
+Test Modules requires an authorized test matrix. For reviewed forks, the
+[checker](../.github/scripts/check_fork_result.js) from the PR base commit
+verifies the isolated job for the same label event in place of the matrix.
+
+Full matrix jobs cache and verify the model files listed in
+[`prepare_behavior_assets.py`](../.github/scripts/prepare_behavior_assets.py).
+Run `python .github/scripts/prepare_behavior_assets.py` to check local files.
+Add `--download` to fetch them from Hugging Face before the check.
+
+The matrix schedules each OS and Python version independently. All four macOS
 versions can request runners at once. Each full job runs two pytest processes.
 The first runs the dataset parser, parser scenarios, map converter
 and map parser together. The second process discovers the rest of `tests/`,

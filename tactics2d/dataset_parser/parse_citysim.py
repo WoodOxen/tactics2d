@@ -36,7 +36,20 @@ def _collect_summary(query):
 
 
 class CitySimParser:
-    """This class implements a parser of the CitySim Dataset.
+    """Read CitySim vehicle trajectories.
+
+    Use `CitySimParser()` for raw 30 Hz recordings and `CitySimParser(fps=10)` for
+    recordings renumbered at 10 Hz. To sample raw data at 10 Hz, use
+    `CitySimParser(target_fps=10)`. This keeps frame numbers divisible by three
+    on the original timeline without filling gaps.
+
+    Local coordinates retain the recording axes. The parser converts feet to metres,
+    course from degrees to radians and speed from mph to m/s. Map mode projects
+    vehicle centre GPS coordinates using the metric OpenDRIVE geoReference, then
+    adds `offset_m`. Map yaw is `course_axis_deg - course` converted to radians,
+    counterclockwise from positive X. Calibrate the axis and translation per site.
+    Missing GPS pairs `(-1, -1)` raise an error unless `skip_missing_gps=True`,
+    which warns and skips those samples.
 
     !!! quote "Reference"
         Zheng, Ou, et al. "CitySim: A drone-based vehicle trajectory dataset for safety-oriented research and digital twins." Transportation research record 2678.4 (2024): 606-621.
@@ -208,7 +221,7 @@ class CitySimParser:
             folder: Directory containing the file.
 
         Returns:
-            Inclusive millisecond bounds, or (inf, -inf) if no samples remain.
+            Inclusive millisecond bounds, or `(inf, -inf)` if no samples remain.
 
         Raises:
             ValueError: If frame numbers or required GPS positions are invalid.
@@ -276,6 +289,9 @@ class CitySimParser:
     ) -> TrajectoryParseResult:
         """Read the selected CitySim tracks in local or calibrated map coordinates.
 
+        The parser converts frame numbers to whole milliseconds before filtering.
+        Each vehicle's dimensions come from its first selected bounding box.
+
         Args:
             file: CitySim CSV file name.
             folder: Directory containing the file.
@@ -283,11 +299,11 @@ class CitySimParser:
             ids: Vehicle IDs to keep, or all vehicles.
 
         Returns:
-            Participants keyed by integer ID and the actual millisecond bounds.
-            An empty selection returns an empty dictionary and (inf, -inf).
+            Vehicles keyed by integer `carId` and the actual millisecond bounds.
+            An empty selection returns an empty dictionary and `(inf, -inf)`.
 
         Raises:
-            ValueError: For invalid or duplicate observations or missing calibration data.
+            ValueError: For invalid observations, duplicate vehicle timestamps or missing calibration.
         """
         data = self._read_tracks(Path(folder) / file, time_range, ids)
         corners = [f"boundingBox{i}{axis} (m)" for i in range(1, 5) for axis in "XY"]

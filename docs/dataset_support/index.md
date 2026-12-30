@@ -11,13 +11,13 @@ Follow a dataset link to request the files from the provider. The [visualization
 | <span id="exid"></span>[exiD](https://levelxdata.com/exid-dataset/) | [LevelXParser](../api/dataset_parser.md#tactics2d.dataset_parser.LevelXParser) | [exiD](exid.ipynb) | [exiD 6](../assets/replay_dataset/exiD_loc_6.gif) |
 | [uniD](https://levelxdata.com/unid-dataset/) | [LevelXParser](../api/dataset_parser.md#tactics2d.dataset_parser.LevelXParser) | [uniD](unid.ipynb) | — |
 | <span id="argoverse-2"></span>[Argoverse 2](https://www.argoverse.org/av2.html) | [Argoverse2Parser](../api/dataset_parser.md#tactics2d.dataset_parser.Argoverse2Parser) | — | [AV2](../assets/replay_dataset/argoverse_sample.gif) |
-| [CitySim](https://github.com/ozheng1993/UCF-SST-CitySim-Dataset/blob/main/asset/MainPage/Data_Request_Form.pdf) | [CitySimParser](../api/dataset_parser.md#tactics2d.dataset_parser.CitySimParser) | [CitySim](citysim.ipynb) · [Catalog](citysim_catalog.ipynb) | — |
+| [CitySim](https://github.com/ozheng1993/UCF-SST-CitySim-Dataset/blob/main/asset/MainPage/Data_Request_Form.pdf) | [CitySimParser](../api/dataset_parser.md#tactics2d.dataset_parser.CitySimParser) · [CitySimCatalog](../api/dataset_parser.md#tactics2d.dataset_parser.CitySimCatalog) | [CitySim](citysim.ipynb) · [Catalog](citysim_catalog.ipynb) | — |
 | <span id="dragon-lake-parking-dlp"></span>[Dragon Lake Parking](https://sites.google.com/berkeley.edu/dlp-dataset) | [DLPParser](../api/dataset_parser.md#tactics2d.dataset_parser.DLPParser) | [DLP](dlp.ipynb) | [DLP](../assets/replay_dataset/dlp_sample.gif) |
 | [DriveInsightD](https://driveinsight.io) | [DriveInsightDParser](../api/dataset_parser.md#tactics2d.dataset_parser.DriveInsightDParser) | [DriveInsightD](driveinsightd.ipynb) | — |
 | <span id="interaction"></span>[INTERACTION](https://interaction-dataset.com/) | [InteractionParser](../api/dataset_parser.md#tactics2d.dataset_parser.InteractionParser) | — | [USA GL](../assets/replay_dataset/DR_USA_Intersection_GL.gif) · [DEU OF](../assets/replay_dataset/DR_DEU_Roundabout_OF.gif) |
 | NGSIM | [NGSIMParser](../api/dataset_parser.md#tactics2d.dataset_parser.NGSIMParser) | — | — |
 | <span id="nuplan"></span>[nuPlan](https://www.nuscenes.org/nuplan#download) | [NuPlanParser](../api/dataset_parser.md#tactics2d.dataset_parser.NuPlanParser) | [nuPlan](nuplan.ipynb) | — |
-| <span id="nuscenes"></span>[nuScenes](https://www.nuscenes.org/nuscenes) | [NuScenesParser](../api/dataset_parser.md#nuscenes) | — | — |
+| <span id="nuscenes"></span>[nuScenes](https://www.nuscenes.org/nuscenes) | [NuScenesParser](../api/dataset_parser.md#tactics2d.dataset_parser.NuScenesParser) | — | — |
 | <span id="waymo-open-dataset-v12-womd"></span>[Waymo Open Motion Dataset](https://waymo.com/open/download/) | [WOMDParser](../api/dataset_parser.md#tactics2d.dataset_parser.WOMDParser) | [WOMD](womd.ipynb) | [WOMD](../assets/replay_dataset/womd_sample.gif) |
 <!-- --8<-- [end:catalog] -->
 

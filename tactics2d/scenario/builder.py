@@ -26,12 +26,18 @@ from .selection import ParticipantFilter, check_id
 
 
 class ScenarioBuilder:
-    """Read existing participants and map without modifying them.
+    """Build independent scenarios from one parsed recording.
 
-    time_range includes both source endpoints in milliseconds. Omit it to infer
-    them from the tracks. Scenario.time_range excludes the stop, so use the first
-    and last entries of scene.frames to reuse a scene's grid bounds.
-    Keep one builder per source recording. Do not mutate inputs during export.
+    Pass the parser's `participants` and `time_range`, with `map_=None` if no map
+    is available. The builder reads the inputs without modifying them. Keep them
+    unchanged during export. Assign each recording a unique, stable `recording_id`
+    and use the same time origin across batches.
+
+    Both source endpoints are inclusive in absolute milliseconds. Omit
+    `time_range` to infer bounds from tracks and static obstacle lifetimes.
+    When rebuilding from `scene.participants`, pass `(scene.frames[0], scene.frames[-1])`
+    to preserve grid bounds even with missing observations. Passing `scene.time_range`
+    would include the exclusive stop as an extra source timestamp.
     """
 
     def __init__(
@@ -46,17 +52,17 @@ class ScenarioBuilder:
         self.recording_id = recording_id
         self.metadata = metadata or {}
         ranges = []
-        for key, p in participants.items():
+        for key, participant in participants.items():
             check_id(key)
-            frames = p.trajectory.frames
-            check_id(p.id_)
-            if p.id_ != key or any(a >= b for a, b in zip(frames, frames[1:])):
+            frames = participant.trajectory.frames
+            check_id(participant.id_)
+            if participant.id_ != key or any(a >= b for a, b in zip(frames, frames[1:])):
                 raise ValueError(f"Invalid ID or frame order for participant {key!r}")
             if frames:
-                if any(p.trajectory.get_state(t).frame != t for t in frames):
+                if any(participant.trajectory.get_state(t).frame != t for t in frames):
                     raise ValueError(f"Inconsistent state timestamps for {key!r}")
-                if isinstance(p, Obstacle) and p.static_time_range is not None:
-                    ranges.append(p.static_time_range)
+                if isinstance(participant, Obstacle) and participant.static_time_range is not None:
+                    ranges.append(participant.static_time_range)
                 else:
                     ranges.append((frames[0], frames[-1]))
         if not ranges:
@@ -101,13 +107,30 @@ class ScenarioBuilder:
         max_gap_ms=None,
         target_selector=None,
     ):
-        """Build one independent window, starting at an absolute millisecond timestamp.
+        """Return one independent scenario starting at `start_time_ms` in absolute milliseconds.
 
-        duration_s times fps must be integral. Interpolate only between observations
-        inside this window, up to max_gap_ms (default one source period, 0 disables).
-        region is a Shapely polygon or a callable on window-local participants.
-        target_selector receives the unfiltered window-local participant dictionary.
-        Missing mandatory IDs or an empty sample raise ValueError.
+        Choose `0 < fps <= 1000` Hz and a positive `duration_s` spanning whole
+        milliseconds and a whole number of sampling periods. Each grid offset rounds
+        down independently. Separate calls can overlap.
+
+        Interpolation uses only observations inside the window and recording bounds.
+        The default `max_gap_ms` is one source period rounded up to milliseconds,
+        or zero for an unknown rate. Set it to zero to disable interpolation.
+        Interpolated states omit per-frame dimensions and confidence. If speed was
+        unmeasured, `State.speed` uses the interpolated velocity components when available.
+
+        The ego, targets, group members and `participant_filter.include_ids` must
+        be present and cannot be excluded. To choose targets per window, supply
+        `target_selector(participants)` in place of fixed `target_ids`. The selector
+        receives copies of all sampled participants before filtering.
+
+        Use a Shapely polygon, multipolygon or a callable on the unfiltered participants
+        for `region`. The default map filter keeps whole features. Use
+        `MapFilter(mode="clip")` for simple contiguous cuts. Signal states stay
+        within both the window and the recording.
+
+        Invalid timing, missing required IDs, empty selections and unsupported map
+        cuts raise `ValueError`.
         """
         start = integer(start_time_ms, "start_time_ms")
         stop = start + milliseconds(duration_s)
@@ -128,7 +151,7 @@ class ScenarioBuilder:
         for ids in groups.values():
             required.update(ids)
 
-        # Callbacks and custom selectors must see every actor in an isolated window.
+        # Callbacks and custom selectors must see every participant in an isolated window.
         policy = participant_filter or ParticipantFilter()
         candidates = self.participants.items()
         defer_copy = False
@@ -142,9 +165,10 @@ class ScenarioBuilder:
                 protected = required.union(policy.include_ids)
                 excluded = set(policy.exclude_ids)
                 candidates = (
-                    (pid, actor)
-                    for pid, actor in self.participants.items()
-                    if pid in protected or (pid not in excluded and policy._matches_type(actor))
+                    (pid, participant)
+                    for pid, participant in self.participants.items()
+                    if pid in protected
+                    or (pid not in excluded and policy._matches_type(participant))
                 )
             defer_copy = (
                 region is not None
@@ -152,28 +176,28 @@ class ScenarioBuilder:
                 or policy.min_duration_s > 0
                 or policy.selection_mode == "at_frame"
             )
-        actors = {}
+        participants = {}
         provenance = {}
-        for pid, p in candidates:
+        for pid, participant in candidates:
             local, interpolated = resample(
-                p, frames, source_stop, fps, max_gap_ms, defer_copy=defer_copy
+                participant, frames, source_stop, fps, max_gap_ms, defer_copy=defer_copy
             )
             if local is not None:
-                actors[pid] = local
+                participants[pid] = local
                 if interpolated:
                     provenance[pid] = interpolated
         if target_selector is not None:
             if targets:
                 raise ValueError("Choose target_ids or target_selector")
-            targets = checked_ids(target_selector(actors), actors)
+            targets = checked_ids(target_selector(participants), participants)
             required.update(targets)
-        if missing := required.difference(actors):
+        if missing := required.difference(participants):
             raise ValueError(f"Required participants missing in window: {missing}")
         if callable(region):
-            region = region(actors)
+            region = region(participants)
         if region is not None:
             check_region(region)
-        selected = policy.select(actors, region, required, fps)
+        selected = policy.select(participants, region, required, fps)
         if not selected:
             raise ValueError(f"No participants in window [{start}, {stop})")
         if defer_copy:
@@ -232,7 +256,16 @@ class ScenarioBuilder:
         return range(start, self.last - offset + 1, step)
 
     def windows(self, *, duration_s, fps, stride_s=None, start_time_ms=None, **options):
-        """Yield full non-overlapping windows. Stride defaults to duration, both in seconds."""
+        """Yield complete, non-overlapping scenarios in time order.
+
+        Start at `start_time_ms` or the first source timestamp. The stride in seconds
+        defaults to `duration_s`. A shorter stride raises `ValueError`. Stop before
+        a window's last grid point would exceed the last source timestamp.
+
+        Both `windows` and `export` accept the selection options of `build`. They
+        consume fixed target and group iterators once per batch and reuse the source
+        map index for regional queries with the built-in map filter.
+        """
         starts = self._starts(duration_s, fps, stride_s, start_time_ms)
         batch = self._for_batch(options)
         for start in starts:
@@ -250,10 +283,15 @@ class ScenarioBuilder:
         workers=1,
         **options,
     ):
-        """Export independent samples to a new or empty folder and return the CSV manifest path.
+        """Write `tactics` or `pt` samples and return the path to `manifest.csv`.
 
-        Files are ordered by source time even with multiple workers. At most workers
-        builds run at once. Exceptions abort the batch and leave no final manifest.
+        Timing and selection follow `windows`. Choose a new or empty `output_dir`
+        and a positive worker count. With multiple workers, callbacks must be
+        thread-safe. Manifest rows always follow source time.
+
+        A nonempty directory raises `FileExistsError`. If no complete window fits,
+        export raises `ValueError`. A failed build or write aborts the batch and can
+        leave partial files. Only a successful batch publishes the final manifest.
         """
         starts = self._starts(duration_s, fps, stride_s, start_time_ms)
         if not starts:
@@ -366,9 +404,12 @@ def _manifest_reader(path):
 def validate_manifests(*paths):
     """Check one or more export manifests for overlapping windows per recording.
 
-    Return the number of windows. Raise ValueError on malformed rows, empty
-    manifests or overlap. Each physical recording needs a consistent recording_id
-    and timestamp origin across exports. This checks intervals, not sample content.
+    Use `validate_manifests(path_a, path_b)` to check intervals across batches.
+    Each physical recording needs a consistent `recording_id` and timestamp origin.
+    Adjacent intervals may share a boundary. Sample files remain unopened.
+
+    Return the number of windows. Passing no paths, an empty manifest, malformed
+    intervals or overlapping windows raises `ValueError`.
     """
     if not paths:
         raise ValueError("Provide at least one manifest")

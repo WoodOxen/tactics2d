@@ -1,7 +1,7 @@
 # Copyright (C) 2024, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""NuPlan dataset parser implementation."""
+"""Read nuPlan trajectories and maps."""
 
 import datetime
 import sqlite3
@@ -27,13 +27,9 @@ from .trajectory_parse_result import TrajectoryParseResult
 
 
 class NuPlanParser:
-    """Parser for the NuPlan dataset.
+    """Read nuPlan database logs and GeoPackage maps.
 
-    The parser converts NuPlan database logs and geopackage maps into Tactics2D
-    participants and map elements. It keeps dataset-specific details in
-    ``custom_tags`` while exposing common map semantics such as lane
-    centerlines, boundaries, successors, neighbors, drivable areas, stop
-    polygons, and traffic lights.
+    Map elements retain dataset-specific attributes in `custom_tags`.
 
     !!! quote "Reference"
         Caesar, Holger, et al. "nuplan: A closed-loop ml-based planning benchmark for autonomous vehicles." arXiv preprint arXiv:2106.11810 (2021).
@@ -66,7 +62,7 @@ class NuPlanParser:
     _DATETIME = datetime.datetime(2021, 1, 1, 0, 0, 0).timestamp() * 1000
 
     def get_location(self, file: str, folder: str) -> str:
-        """Get the NuPlan location of a single trajectory database."""
+        """Return the location recorded in a nuPlan trajectory database."""
 
         file_path = self._resolve_path(file, folder)
         with sqlite3.connect(file_path) as connection:
@@ -79,21 +75,26 @@ class NuPlanParser:
     def parse_trajectory(
         self, file: str, folder: str, time_range: Tuple[int, int] = None
     ) -> TrajectoryParseResult:
-        """Parse trajectories from a single NuPlan database file.
+        """Read trajectories from a single nuPlan database.
+
+        Participant IDs are integers assigned before time filtering, so the same
+        track keeps its ID across windows. Each participant retains its original
+        track token as a hexadecimal string in `source_id`. Unknown categories
+        become `Other` participants with the original category as `type_`.
 
         Args:
-            file: The name or path of the NuPlan sqlite database file.
-            folder: The folder containing ``file``.
-            time_range: Optional millisecond range relative to 2021-01-01
-                00:00:00. When omitted, the whole database is parsed.
+            file: Name or path of the SQLite database.
+            folder: Directory containing the database.
+            time_range: Inclusive millisecond bounds relative to 2021-01-01
+                00:00:00 local time. Omit to read the whole database.
 
         Returns:
-            ``(participants, actual_time_range)`` where participants are
-            Tactics2D participant objects and the range is in milliseconds.
+            `participants` keyed by integer ID and `time_range` in milliseconds
+            relative to the same origin as the input bounds.
         """
 
         states = {}
-        time_stamps = set()
+        timestamps_ms = set()
         file_path = self._resolve_path(file, folder)
 
         if time_range is None:
@@ -129,7 +130,7 @@ class NuPlanParser:
                 """
             )
             # Assign IDs before filtering observations so they are stable across time windows.
-            track_infos = {row["track_token"]: (id_, row) for id_, row in enumerate(cursor)}
+            tracks_by_token = {row["track_token"]: (id_, row) for id_, row in enumerate(cursor)}
 
             cursor.execute(
                 f"""
@@ -154,17 +155,17 @@ class NuPlanParser:
                 bound_args,
             )
             for row in cursor:
-                time_stamp = row["timestamp"] // 1000 - epoch_ms
-                if time_stamp < time_range[0] or time_stamp > time_range[1]:
+                timestamp_ms = row["timestamp"] // 1000 - epoch_ms
+                if timestamp_ms < time_range[0] or timestamp_ms > time_range[1]:
                     continue
 
                 track_token = row["track_token"]
-                if track_token not in track_infos:
+                if track_token not in tracks_by_token:
                     continue
 
-                time_stamps.add(time_stamp)
+                timestamps_ms.add(timestamp_ms)
                 state = State(
-                    frame=time_stamp,
+                    frame=timestamp_ms,
                     x=row["x"],
                     y=row["y"],
                     heading=row["yaw"],
@@ -178,7 +179,7 @@ class NuPlanParser:
                 states.setdefault(track_token, []).append(state)
 
         participants = {}
-        for track_token, (id_, track_info) in track_infos.items():
+        for track_token, (id_, track_info) in tracks_by_token.items():
             if track_token not in states:
                 continue
 
@@ -196,12 +197,12 @@ class NuPlanParser:
             participants[participant.id_] = participant
 
         actual_time_range = (
-            (min(time_stamps), max(time_stamps)) if time_stamps else (np.inf, -np.inf)
+            (min(timestamps_ms), max(timestamps_ms)) if timestamps_ms else (np.inf, -np.inf)
         )
         return TrajectoryParseResult(participants, actual_time_range)
 
     def parse_map(self, file: str, folder: Optional[str] = None) -> Map:
-        """Parse a NuPlan geopackage map into a Tactics2D ``Map``.
+        """Read a nuPlan GeoPackage map.
 
         Coordinates use the projected CRS specified by the map. Lanes and connectors
         reuse their boundary lines when both are available. Only polygons needed
@@ -210,11 +211,12 @@ class NuPlanParser:
         limit is represented by ``None``.
 
         Args:
-            file: The path or name of a NuPlan ``map.gpkg`` file.
+            file: The path or name of a nuPlan `map.gpkg` file.
             folder: Optional folder containing ``file``.
 
         Returns:
-            A Tactics2D map populated with common lane-level semantics.
+            A map with lane centerlines, boundaries, successor and neighbor links,
+            drivable areas, stop polygons and traffic lights.
 
         Raises:
             ValueError: A speed limit is negative or infinite, or a required lane

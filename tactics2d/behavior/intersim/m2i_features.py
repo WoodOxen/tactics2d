@@ -85,14 +85,14 @@ def _agent_vectors(
     """
 
     trajectories = np.asarray(trajectories, dtype=np.float32)
-    agent_num = trajectories.shape[0]
-    vector_count = HISTORY_FRAME_NUM - 1
-    vectors = np.zeros((agent_num * vector_count, VECTOR_DIM), dtype=np.float32)
+    num_agents = trajectories.shape[0]
+    num_vectors = HISTORY_FRAME_NUM - 1
+    vectors = np.zeros((num_agents * num_vectors, VECTOR_DIM), dtype=np.float32)
     spans: List[slice] = []
 
-    for agent_index in range(agent_num):
-        row_start = agent_index * vector_count
-        for frame in range(vector_count):
+    for agent_index in range(num_agents):
+        row_start = agent_index * num_vectors
+        for frame in range(num_vectors):
             row = vectors[row_start + frame]
             row[0:2] = trajectories[agent_index, frame, :2]
             row[2:7] = trajectories[agent_index, frame, 2:7]
@@ -102,7 +102,7 @@ def _agent_vectors(
             row[31 + frame] = 1.0
             row[50] = tracks_type[agent_index]
             row[51 + int(tracks_type[agent_index])] = 1.0
-        spans.append(slice(row_start, row_start + vector_count))
+        spans.append(slice(row_start, row_start + num_vectors))
 
     return vectors, spans
 
@@ -147,9 +147,9 @@ def _road_vectors(
         length = len(point_ids)
         type_id = int(road_types[point_ids[0]])
 
-        vector_count = (length + ROAD_STRIDE - 1) // ROAD_STRIDE
-        lane_vectors = np.zeros((vector_count, VECTOR_DIM), dtype=np.float32)
-        for vector_index in range(vector_count):
+        num_vectors = (length + ROAD_STRIDE - 1) // ROAD_STRIDE
+        lane_vectors = np.zeros((num_vectors, VECTOR_DIM), dtype=np.float32)
+        for vector_index in range(num_vectors):
             row = lane_vectors[vector_index]
             start = vector_index * ROAD_STRIDE
             for k in range(12):

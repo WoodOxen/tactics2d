@@ -70,16 +70,21 @@ def test_lane_outline_and_relationships():
     assert not lane.is_related("4")
 
 
-def test_lane_width_uses_at_least_two_samples_and_preserves_the_default():
+def test_lane_width_by_sample_count():
     left = LineString([(0, 2), (2, 2), (2, 4)])
     lane = map_element.Lane("A", left, LineString([(0, 0), (6, 0)]))
     assert lane.get_width(1) == pytest.approx((2 + np.sqrt(32)) / 2)
     assert lane.get_width(3) == pytest.approx((2 + np.sqrt(5) + np.sqrt(32)) / 3)
-    lane.right_side = LineString([(2, 0), (2, 0)])
-    assert lane.get_width(default=3.1) == 3.1
-    lane.right_side = None
+
+
+@pytest.mark.parametrize(
+    "right", [None, LineString([(2, 0), (2, 0)])], ids=["missing", "zero-length"]
+)
+def test_lane_width_fallback_for_invalid_side(right):
+    lane = map_element.Lane("A", LineString([(0, 2), (2, 2)]), right)
     assert lane.get_width() is None
     assert lane.get_width(default=0.0) == 0.0
+    assert lane.get_width(default=3.1) == 3.1
 
 
 def test_centerline_sampling_and_cache_invalidation():
@@ -134,7 +139,7 @@ def test_legacy_centerline_preserves_source_order_and_tags(source):
         (LineString(), ValueError, "nonempty"),
     ],
 )
-def test_invalid_updates_preserve_projection_on_a_centerline_only_lane(invalid, error, message):
+def test_rejected_centerline_preserves_projection(invalid, error, message):
     line = LineString([(2, 1), (1, 2), (0, 1)])
     lane = map_element.Lane("A", centerline=line)
     with pytest.raises(error, match=message):

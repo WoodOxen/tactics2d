@@ -1,24 +1,23 @@
 # Copyright (C) 2024, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Status implementation."""
+"""Scenario progress and traffic status codes."""
 
 
 from enum import IntEnum
 
 
 class ScenarioStatus(IntEnum):
-    """This class defines the high-level status of a traffic scenario.
+    """Progress and termination states for a traffic scenario.
 
-    The possible status are as follows:
-
-    1. `NORMAL`: The scenario is running normally.
-    2. `COMPLETED`: The scenario is completed.
-    3. `TIME_EXCEEDED`: The scenario is not completed within the time limit.
-    4. `OUT_BOUND`: The ego vehicle is out of the boundary of the map.
-    5. `NO_ACTION`: The ego vehicle does not take any action for a given time period.
-    6. `FAILED`: Use [TrafficStatus][tactics2d.traffic.TrafficStatus] or a custom status
-        to specify why the scenario failed.
+    | Status | Meaning |
+    |---|---|
+    | `NORMAL` | The scenario is running. |
+    | `COMPLETED` | The scenario reached its goal. |
+    | `TIME_EXCEEDED` | The time limit expired before completion. |
+    | `OUT_BOUND` | The ego vehicle left the map. |
+    | `NO_ACTION` | The ego vehicle remained idle for the specified interval. |
+    | `FAILED` | The scenario failed. See [TrafficStatus][tactics2d.traffic.TrafficStatus] or a custom status for the cause. |
     """
 
     NORMAL = 1
@@ -30,24 +29,20 @@ class ScenarioStatus(IntEnum):
 
 
 class TrafficStatus(IntEnum):
-    """This class provides a sample for describing the low-level status of a traffic scenario. The user can custom their own status class.
+    """Traffic conditions and violations for the ego vehicle.
 
-    The preliminaries of the status description are as follows:
-        - This class is used by **the ego vehicle** controlled by an driving policy-maker in the scenario.
-        - All the other agents are either controlled by humans or other policy-makers.
-
-    The possible status are as follows:
-
-    1. `NORMAL`: The ego vehicle behaves normally.
-    2. `UNKNOWN`: The traffic status of the ego vehicle is unchecked and unknown for some reasons.
-    3. `COLLISION_STATIC`: The ego vehicle collides into a static object, such as a building.
-    4. `COLLISION_DYNAMIC`: The ego vehicle collides with a movable traffic participant, such as a vehicle or pedestrian.
-    5. `OFF_ROUTE`: The ego vehicle is deviated from the arbitrary route.
-    6. `OFF_LANE`: The ego vehicle is out of the lane.
-    7. `VIOLATION_RETROGRADE`: The ego vehicle violates the traffic rule because it is on the reversed direction of the lane.
-    8. `VIOLATION_NON_DRIVABLE`: The ego vehicle violates the traffic rule because it is in a non-drivable region, such as the bicycle lane, side walk, and traffic island.
-    9. `VIOLATION_TRAFFIC_LIGHT`: The ego vehicle violates the traffic rule because it does not obey the traffic light.
-    10. `VIOLATION_TRAFFIC_SIGN`: The ego vehicle violates the traffic rule because it does not obey the traffic sign.
+    | Status | Meaning |
+    |---|---|
+    | `NORMAL` | The vehicle is operating normally. |
+    | `UNKNOWN` | The traffic status has not been determined. |
+    | `COLLISION_STATIC` | The vehicle collides with a static object. |
+    | `COLLISION_DYNAMIC` | The vehicle collides with another participant. |
+    | `OFF_ROUTE` | The vehicle has left its planned route. |
+    | `OFF_LANE` | The vehicle has left its lane. |
+    | `VIOLATION_RETROGRADE` | The vehicle travels against the lane direction. |
+    | `VIOLATION_NON_DRIVABLE` | The vehicle enters a prohibited area such as a sidewalk or traffic island. |
+    | `VIOLATION_TRAFFIC_LIGHT` | The vehicle disobeys a traffic light. |
+    | `VIOLATION_TRAFFIC_SIGN` | The vehicle disobeys a traffic sign. |
     """
 
     NORMAL = 1

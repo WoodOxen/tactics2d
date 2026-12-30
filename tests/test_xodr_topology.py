@@ -87,7 +87,7 @@ def test_lane_geometry_and_neighbors_follow_travel(tmp_path, rule, forward):
     assert not reversed_lane.left_neighbors and not reversed_lane.right_neighbors
 
 
-def test_section_links_follow_ids_and_reverse_against_reference_line(tmp_path):
+def test_section_links_follow_lane_ids_in_both_directions(tmp_path):
     first = _section(
         0, left=_lane(1, '<successor id="1"/>'), right=_lane(-1, '<successor id="-2"/>')
     )
@@ -188,7 +188,7 @@ def test_short_connector_and_non_sampled_section_boundaries(tmp_path):
     assert route.lane_ids == [entry.id_, connector.id_, exit_.id_]
 
 
-def test_mixed_plan_view_preserves_stations_when_cleaning_boundaries(tmp_path):
+def test_boundary_cleanup_preserves_curve_stations(tmp_path):
     section = _section(0, right=_lane(-1))
     parts = [
         (0, 1, "<line/>"),
@@ -279,7 +279,7 @@ def test_access_rules_apply_to_vehicle_classes(tmp_path, rule, restrictions, all
 
 
 @pytest.mark.parametrize("sign", [-1, 1])
-def test_access_changes_along_travel_and_routing_requires_the_whole_lane(tmp_path, sign):
+def test_routing_requires_access_along_the_whole_lane(tmp_path, sign):
     access = """<access sOffset="0" rule="allow">
         <restriction type="bus"/><restriction type="bicycle"/>
     </access>

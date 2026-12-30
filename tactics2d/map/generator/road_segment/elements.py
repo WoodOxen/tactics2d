@@ -109,11 +109,11 @@ def build_optional_roadline_from_points(
         A tuple ``(roadline, next_id_counter)``.
     """
     if isinstance(points, LineString):
-        point_num = len(points.coords)
+        num_points = len(points.coords)
     else:
-        point_num = len(points)
+        num_points = len(points)
 
-    if point_num < 2:
+    if num_points < 2:
         return None, id_counter
 
     roadline = build_roadline_from_points(

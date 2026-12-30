@@ -13,7 +13,6 @@ from tactics2d.behavior import LimSimBehaviorModel, LimSimConfig
 from tactics2d.behavior.limsim.action import LimSimAction
 from tactics2d.behavior.limsim.decision_state import AgentDecisionState
 from tactics2d.behavior.limsim.frenet_planner import FrenetTrajectoryPlanner
-from tactics2d.behavior.limsim.interaction import trajectory_safety_summary
 from tactics2d.behavior.limsim.lane_follower import LaneFollower, is_action_valid
 from tactics2d.behavior.limsim.reward import LimSimReward
 from tactics2d.behavior.trajectory_rollout import (
@@ -119,8 +118,7 @@ def test_limsim_rollout_runs(seeded_search):
 
 
 @pytest.mark.integration
-def test_plan_excludes_explicit_background_from_controlled_vehicles():
-    """Test that explicit background vehicles are never also controlled."""
+def test_plan_excludes_background_vehicles():
     participants = {1: _vehicle(1, [0], 1.0, 5.0), 2: _vehicle(2, [0], 1.0, 15.0)}
     model = LimSimBehaviorModel(LimSimConfig(horizon_steps=2))
     result = model.plan(
@@ -158,7 +156,7 @@ def test_background_collision_cannot_mask_an_ego_conflict(search, seeded_search)
 
 @pytest.mark.integration
 @pytest.mark.parametrize("recording_step_ms", [100, 50])
-def test_rollout_brakes_for_a_leader_only_across_short_recording_gaps(recording_step_ms):
+def test_braking_with_gaps_in_leader_observations(recording_step_ms):
     """A recent observation should affect the ego plan even on a resampled time grid."""
     config = LimSimConfig(horizon_steps=20, decision_resolution=2.0, terminal_depth=1)
 
@@ -185,8 +183,9 @@ def test_rollout_brakes_for_a_leader_only_across_short_recording_gaps(recording_
     observed = ego_position([0, 1000, 1100])
     absent = ego_position([0, 1000])
     assert observed < absent
-    assert ego_position([0, 1000, 1099, 1199]) == pytest.approx(observed)
-    assert ego_position([0, 1000, 1401]) == pytest.approx(absent)
+    # Only gaps of at most two planning steps (200 ms) permit interpolation.
+    assert ego_position([0, 1000, 1099, 1299]) == pytest.approx(observed)
+    assert ego_position([0, 1000, 1099, 1300]) == pytest.approx(absent)
 
 
 @pytest.mark.integration
@@ -258,24 +257,19 @@ def test_preparation_failure_restores_caller_trajectory():
     assert participants[1].trajectory.last_frame == 1400
 
 
-def test_obstacle_prefixes_preserve_first_collision_and_closing_penalties():
-    """Test that incremental summaries match independent prefixes through a collision."""
+def test_obstacle_penalties_stop_at_first_collision():
     rear = AgentDecisionState(1, 0.0, 0.0, 0.0, 6.0, lane_id="A")
-    front = AgentDecisionState(2, 8.0, 0.0, 0.0, 2.0, lane_id="A")
-    obstacles = [
-        [rear.with_updates(x=x, route_progress=x) for x in (0.0, 1.0, 5.0, 6.0)],
-        [front.with_updates(route_progress=8.0)] * 4,
-    ]
-    prepared = LimSimReward.prepare_obstacles(obstacles)
-    for length in range(1, 5):
-        expected = trajectory_safety_summary([track[:length] for track in obstacles])
-        assert prepared.summary(length) == expected
-    collision, distance, closing = prepared.summary(2)
-    assert collision is None
-    assert distance == pytest.approx(7.0)
-    # At 4 m/s closing speed the gaps fall 2.8 m and 3.8 m short of the safe gap.
-    assert closing == pytest.approx(4 * (2.8 + 3.8))
-    assert prepared.summary(3)[0][0] == 2
+    front = AgentDecisionState(2, 8.0, 0.0, 0.0, 2.0, lane_id="A", route_progress=8.0)
+    approaching = [rear.with_updates(x=x, route_progress=x) for x in (0.0, 1.0, 5.0, 6.0)]
+    prepared = LimSimReward.prepare_obstacles([approaching, [front] * 4])
+
+    # The closing speed is 4 m/s and the safe gap is 4.8 m plus one second at 6 m/s.
+    assert prepared.summary(1) == (None, 8.0, pytest.approx(4 * 2.8))
+    assert prepared.summary(2) == (None, 7.0, pytest.approx(4 * (2.8 + 3.8)))
+    collision, distance, closing = prepared.summary(3)
+    assert collision == (2, approaching[2], front)
+    assert distance == pytest.approx(3.0)
+    assert closing == pytest.approx(4 * (2.8 + 3.8 + 7.8))
     assert prepared.summary(3) == prepared.summary(4)
 
 
@@ -322,33 +316,25 @@ def test_replayed_trajectory_interpolates_from_takeover_state():
     assert replayed.get_state(1099).x == pytest.approx(9.9)
 
 
-def test_replayed_trajectory_preserves_predicted_heading_at_low_speed():
-    """Test that slow motion does not override a predicted heading."""
-    participant = _vehicle(1, [1000, 1100, 1200], 0.0, 0.0, heading=-1.61, speed=0.0)
-    states = dict(participant.trajectory.history_states)
+@pytest.mark.parametrize(
+    "start, samples, headings, midpoint",
+    [
+        (-1.61, [(1100, 0.0, -0.01), (1200, -0.12, -0.02)], [-1.61, -1.60], -1.61),
+        (3.13, [(1100, 0.0, 0.0)], [-3.13], np.pi),
+    ],
+    ids=["low-speed", "angle-wrap"],
+)
+def test_replay_interpolates_predicted_headings(start, samples, headings, midpoint):
+    states = {1000: State(1000, x=0, y=0, heading=start, speed=0)}
+    frames = [sample[0] for sample in samples]
     replayed = resample_replayed_trajectory(
-        1,
-        states,
-        None,
-        10,
-        [1000],
-        [1100, 1200],
-        [(1100, 0.0, -0.01), (1200, -0.12, -0.02)],
-        sample_headings=[-1.61, -1.60],
+        1, states, None, 10, [1000], [1050, *frames], samples, sample_headings=headings
     )
-    assert replayed.get_state(1100).heading == pytest.approx(-1.61)
-    assert replayed.get_state(1200).heading == pytest.approx(-1.60)
 
-
-def test_replayed_trajectory_interpolates_heading_across_angle_wrap():
-    """Test shortest-arc interpolation across the angle discontinuity."""
-    participant = _vehicle(1, [1000, 1100, 1200], 0.0, 0.0, heading=3.13, speed=0.0)
-    states = dict(participant.trajectory.history_states)
-    replayed = resample_replayed_trajectory(
-        1, states, None, 10, [1000], [1050, 1100], [(1100, 0.0, 0.0)], sample_headings=[-3.13]
-    )
-    assert abs(replayed.get_state(1050).heading) == pytest.approx(np.pi, abs=0.001)
-    assert replayed.get_state(1100).heading == pytest.approx(-3.13)
+    # At the angle wrap, either sign of pi represents the midpoint.
+    actual = replayed.get_state(1050).heading
+    assert (abs(actual) if midpoint == np.pi else actual) == pytest.approx(midpoint)
+    assert [replayed.get_state(t).heading for t in frames] == pytest.approx(headings)
 
 
 def test_limsim_matching_filters_before_route_preference():
@@ -368,7 +354,7 @@ def test_limsim_matching_filters_before_route_preference():
     assert (bus.routing_participant, bus.lane_id) == ("bus", "B")
 
 
-def test_limsim_holds_blocked_vehicle_without_taking_over_off_map_vehicle():
+def test_limsim_distinguishes_blocked_and_off_map_cars():
     map_ = _parallel_map()
     map_.lanes["A"].subtype = "bicycle_lane"
     participants = {1: _vehicle(1, [0], 1, 10), 2: _vehicle(2, [0], 50, 10)}
@@ -381,7 +367,7 @@ def test_limsim_holds_blocked_vehicle_without_taking_over_off_map_vehicle():
     assert model.predict(participants, None, 0)[1].last_state.y > 10
 
 
-def test_frenet_brakes_to_the_red_light_buffer_and_passes_on_green():
+def test_frenet_stops_on_red_and_passes_on_green():
     map_ = _parallel_map()
     states = [{"time_ms": 0, "state": "red"}, {"time_ms": 5000, "state": "green"}]
     map_.add_regulatory(
@@ -418,7 +404,7 @@ def test_frenet_stops_at_the_nearest_sign_ahead():
     assert (states[-1].y, states[-1].speed) == pytest.approx((13, 0))
 
 
-def test_frenet_keeps_a_stopped_obstacle_after_its_prediction_ends():
+def test_frenet_extends_stopped_obstacle_predictions():
     map_ = _parallel_map()
     agent = AgentDecisionState(1, 1, 1, np.pi / 2, 4, lane_id="A")
     stopped = AgentDecisionState(2, 1, 10, np.pi / 2, 0, lane_id="A")
@@ -434,7 +420,7 @@ def test_frenet_keeps_a_stopped_obstacle_after_its_prediction_ends():
     assert blocked[-1].speed == pytest.approx(0)
 
 
-def test_frenet_yields_to_cross_traffic_inside_the_conflict_window():
+def test_frenet_yields_within_the_conflict_window():
     map_ = _parallel_map()
     map_.add_lane(Lane("C", centerline=LineString([(-30, 18), (30, 18)])))
     agent = AgentDecisionState(1, 1, 0, np.pi / 2, 6, lane_id="A")
@@ -503,23 +489,29 @@ def test_limsim_uses_legal_successor_before_extending_route(plan_limsim, hint):
     assert map_.lanes["A"].successors == {"B", "C"}
 
 
-def test_limsim_stops_at_denied_successor_and_holds_on_failed_projection(plan_limsim):
+@pytest.mark.parametrize(
+    "lane_id, start_y", [("A", 10), ("B", 20)], ids=["approaching", "already-on-lane"]
+)
+def test_limsim_stops_for_a_prohibited_lane(plan_limsim, lane_id, start_y):
     map_ = Map()
     map_.add_lane(_lane("A", 0, 2, 0, 15))
     map_.add_lane(_lane("B", 0, 2, 15, 45))
     map_.lanes["A"].successors.add("B")
     map_.lanes["B"].subtype = "walkway"
-    agent = AgentDecisionState(1, 1, 10, np.pi / 2, 5, lane_id="A", route_lane_ids=("A", "B"))
+    agent = AgentDecisionState(
+        1, 1, start_y, np.pi / 2, 5, lane_id=lane_id, route_lane_ids=("A", "B")
+    )
 
     states = plan_limsim(agent, LimSimAction.KS, map_)
-    assert all(state.y + agent.length / 2 <= 15 for state in states)
-    assert states[-1].speed == pytest.approx(0.0)
-    assert states[-1].y > agent.y
-    blocked = agent.with_updates(y=20, lane_id="B")
-    assert plan_limsim(blocked, LimSimAction.KS, map_)[-1].location == blocked.location
+
+    # Stop with the front bumper at the boundary, or hold if already past it.
+    stop_y = max(start_y, 15 - agent.length / 2)
+    assert all(start_y <= state.y <= stop_y for state in states)
+    assert states[-1].location == pytest.approx((1, stop_y))
+    assert states[-1].speed == pytest.approx(0)
 
 
-def test_limsim_uses_lane_local_marking_and_nearest_legal_neighbor(plan_limsim):
+def test_limsim_lane_change_respects_local_markings(plan_limsim):
     map_ = Map()
     map_.add_lane(_lane("A", 0, 2, 0, 10))
     map_.add_lane(_lane("B", 0, 2, 10, 90))

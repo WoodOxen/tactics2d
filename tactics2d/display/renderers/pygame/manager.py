@@ -28,10 +28,9 @@ class LayoutStyle(Enum):
 class RenderManager:
     """Manage pygame rendering for one or more (sensor, renderer) pairs.
 
-    Sensors (`SensorBase`)
-    perform pure computation and produce *geometry_data* dicts.  A
-    `PygameRenderer` is created automatically for each sensor
-    and draws the *geometry_data* onto a ``pygame.Surface``.
+    Each sensor supplies geometry data to its own `PygameRenderer`. The
+    `windows_size` argument sets the size of the shared display in pixels.
+    Each sensor's `window_size` sets the size of its individual surface.
     """
 
     layout_styles = {"hierarchy", "block"}
@@ -73,43 +72,40 @@ class RenderManager:
         return pygame.display.get_driver()
 
     def _rearrange_layout(self):
-        sensor_to_display = [
-            sid
-            for sid, sensor in self._sensors.items()
-            if not self._off_screen_flags.get(sid, True)
-        ]
+        window_width, window_height = self.windows_size
+        sensor_ids = [sid for sid in self._sensors if not self._off_screen_flags.get(sid, True)]
 
         if self.layout_style == LayoutStyle.HIERARCHY:
             if not hasattr(self, "main_sensor"):
                 self.main_sensor = list(self._sensors.keys())[0]
 
-            n = 3 if len(sensor_to_display) < 4 else len(sensor_to_display) - 1
+            n = 3 if len(sensor_ids) < 4 else len(sensor_ids) - 1
             sub_cnt = 0
-            for sid in sensor_to_display:
+            for sid in sensor_ids:
                 renderer = self._renderers[sid]
                 if sid == self.main_sensor:
                     scale = min(
-                        self.windows_size[0] / renderer.window_size[0],
-                        self.windows_size[1] / renderer.window_size[1],
+                        window_width / renderer.window_size[0],
+                        window_height / renderer.window_size[1],
                     )
-                    coords = (0.5 * (self.windows_size[0] - scale * renderer.window_size[0]), 0)
+                    coords = (0.5 * (window_width - scale * renderer.window_size[0]), 0)
                 else:
-                    sub_width = self.windows_size[0] / n - 10
-                    sub_height = self.windows_size[1] / n - 10
+                    sub_width = window_width / n - 10
+                    sub_height = window_height / n - 10
                     scale = min(
                         sub_width / renderer.window_size[0], sub_height / renderer.window_size[1]
                     )
-                    coords = (sub_cnt * (sub_width + 10) + 5, self.windows_size[1] - sub_height + 5)
+                    coords = (sub_cnt * (sub_width + 10) + 5, window_height - sub_height + 5)
                     sub_cnt += 1
 
                 self._layouts[sid] = (scale, coords)
 
         elif self.layout_style == LayoutStyle.BLOCK:
-            n_sensors = len(sensor_to_display)
+            n_sensors = len(sensor_ids)
             n = int(np.ceil(np.sqrt(n_sensors)))
-            width = self.windows_size[0] / n
-            height = self.windows_size[1] / np.ceil(n_sensors / n)
-            for i, sid in enumerate(sensor_to_display):
+            width = window_width / n
+            height = window_height / np.ceil(n_sensors / n)
+            for i, sid in enumerate(sensor_ids):
                 renderer = self._renderers[sid]
                 scale = min(width / renderer.window_size[0], height / renderer.window_size[1])
                 coords = (

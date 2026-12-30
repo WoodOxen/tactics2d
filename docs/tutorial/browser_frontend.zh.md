@@ -45,12 +45,38 @@ Python 端用 `FrontendRenderer(host=..., port=...)` 连接。
 | DriveInsightD | `DriveInsightD/<id>_scenario.xosc` | 同目录可选的 `.xodr` |
 | WOMD | `WOMD/<split>/*.tfrecord*` | 分片内的场景地图 |
 
-CitySim 默认按 30 Hz 读取，从首个有效时间戳开始回放。每个目录只放同一地点、
-同一源帧率的录制。已按 10 Hz 重新编号的文件使用 `{"fps": 10}`。
-降采样和地图标定方法见 [CitySim 配置](../api/dataset_parser.zh.md)。
-
 不超过 32 MiB 的 WOMD 分片在下拉框中最多列出 50 个场景。
 较大分片默认打开首个场景。用 `--file "<分片>/<场景ID>"` 可直接选取指定场景。
+
+## CitySim 配置 {#citysim}
+
+预览从首个有效时间戳开始。每个目录只放同一地点、同一源帧率的录制。
+默认源帧率为 30 Hz。在 `citysim.json` 中设置 `{"target_fps": 10}` 可保留
+原始帧号为 3 的整数倍的观测。已按 10 Hz 重新编号的文件使用 `{"fps": 10}`。
+
+地图模式需要车心经纬度、以米为单位的 OpenDRIVE 水平投影和该地点的航向标定。
+将下面的示例配置存为 CSV 旁的 `citysim.json`。参数仅为示例，请按实测值设置。
+
+--8<-- "docs/tutorial/browser_frontend.md:citysim-map"
+
+地图航向以 X 正方向为零、逆时针为正，计算为 `course_axis_deg - course` 后转成弧度。
+`offset_m` 是投影后沿 X、Y 轴的固定平移。不同地点需分别标定。默认拒绝
+`(-1, -1)` 缺失坐标，显式设置 `"skip_missing_gps": true` 可告警并跳过。
+没有经纬度时请省略所有地图参数。
+
+### CitySim 质量筛选
+
+解压可信的 CitySim 4.0 或 5.0 资源包，使用包内工具绑定原始 CSV。
+目录会核对文件校验值，默认只读取目标车和邻车均未触发异常规则的窗口。
+5.0 的局部车道图使用以米为单位的影像坐标，Y 轴向下。
+参见[运行示例](../dataset_support/citysim_catalog.ipynb)。
+
+--8<-- "docs/tutorial/browser_frontend.md:citysim-catalog"
+
+使用自己的 CSV 和标定文件时，运行
+`python tools/citysim/build_catalog.py site/recording.csv site/citysim.json out`，
+加载窗口时传入 `source="site/recording.csv"`。筛选范围和特定版本的修图方法见
+`tools/citysim/README.md`。
 
 ## 从 Python 实时发送帧
 

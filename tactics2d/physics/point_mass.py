@@ -187,24 +187,24 @@ class PointMass(PhysicsModelBase[State]):
 
         speed_range = self.speed_range
         for dt in dts:
-            vx_next = vx + ax * dt
-            vy_next = vy + ay * dt
-            speed = math.hypot(vx_next, vy_next)
+            next_vx = vx + ax * dt
+            next_vy = vy + ay * dt
+            speed = math.hypot(next_vx, next_vy)
             if speed_range is not None:
                 speed_clipped = max(speed_range[0], min(speed, speed_range[1]))
             else:
                 speed_clipped = speed
             # Use tolerance for floating point comparison
             if abs(speed - speed_clipped) > 1e-12:
-                vx_next = speed_clipped * math.cos(heading)
-                vy_next = speed_clipped * math.sin(heading)
+                next_vx = speed_clipped * math.cos(heading)
+                next_vy = speed_clipped * math.sin(heading)
 
             # Exact displacement for the constant-acceleration ODE over dt: the trapezoidal
             # (midpoint) update equals a 4th-order Runge-Kutta step for this linear system
             # and integrates the ballistic term exactly (x += vx*dt + 0.5*ax*dt**2).
-            x += 0.5 * (vx + vx_next) * dt
-            y += 0.5 * (vy + vy_next) * dt
-            vx, vy = vx_next, vy_next
+            x += 0.5 * (vx + next_vx) * dt
+            y += 0.5 * (vy + next_vy) * dt
+            vx, vy = next_vx, next_vy
             heading = math.atan2(vy, vx)
 
         next_state = State(

@@ -41,21 +41,21 @@ def resample(actor, frames, stop, fps, max_gap_ms, *, defer_copy=False):
         interpolated = []
     if not states:
         return None, []
-    local = _sampled_actor(actor, states, fps, defer_copy=defer_copy)
+    local = _sampled_participant(actor, states, fps, defer_copy=defer_copy)
     if lifetime is not None:
         local.static_time_range = lifetime
     return local, interpolated
 
 
-def _sampled_actor(actor, states, fps, *, stable_freq=True, defer_copy=False):
-    """Build a window-local actor without copying its source trajectory."""
-    trajectory = Trajectory(actor.id_, fps=fps, stable_freq=stable_freq)
+def _sampled_participant(participant, states, fps, *, stable_freq=True, defer_copy=False):
+    """Build a window-local participant without copying its source trajectory."""
+    trajectory = Trajectory(participant.id_, fps=fps, stable_freq=stable_freq)
     trajectory.replace_states(states)
     if defer_copy:
-        local = copy(actor)
+        local = copy(participant)
         local.trajectory = trajectory
     else:
-        local = deepcopy(actor, {id(actor.trajectory): trajectory})
+        local = deepcopy(participant, {id(participant.trajectory): trajectory})
     if hasattr(local, "_pose_cache"):
         local._pose_cache = None
     return local

@@ -148,7 +148,7 @@ def segment_lengths_and_turns(points: np.ndarray) -> tuple[np.ndarray, np.ndarra
 def segment_lengths_and_curvatures(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Return segment lengths (m) and signed interior-vertex curvatures (rad/m).
 
-    For a planar road in metres, divide each unwrapped heading change by the
+    For a planar road in meters, divide each unwrapped heading change by the
     mean length of its adjacent segments, floored at 1e-9 m. Keep repeated vertices.
     """
     lengths, turns = segment_lengths_and_turns(points)
@@ -161,7 +161,7 @@ def segment_lengths_and_abs_curvatures(
     """Return lengths (m) and unsigned curvature (rad/m) for (..., N, 2) paths.
 
     The angle between adjacent segments comes directly from their cross and dot
-    products. Clamp the mean segment length to min_spacing metres. Repeated
+    products. Clamp the mean segment length to min_spacing meters. Repeated
     vertices are retained. The final axes have N-1 and N-2 entries respectively.
     """
     if not 0 < min_spacing < np.inf:
@@ -201,7 +201,7 @@ def sample_line_distances(left: LineString, right: LineString, sample_count: int
 
 
 def line_heading(line: LineString, s: float) -> float:
-    """Return the heading in radians across a 1 m window at an on-line station in metres."""
+    """Return the heading in radians across a 1 m window at an on-line station in meters."""
     ahead = line.interpolate(min(s + 0.5, line.length))
     behind = line.interpolate(max(s - 0.5, 0.0))
     return float(np.arctan2(ahead.y - behind.y, ahead.x - behind.x))
@@ -361,7 +361,7 @@ def curvature_stats(pts: np.ndarray) -> dict[str, float]:
     Returns:
         stats (dict[str, float]): Maximum absolute curvature in rad/m
             (`max_abs_curvature`) and maximum absolute curvature change per
-            metre in rad/m² (`max_abs_curvature_rate`).
+            meter in rad/m² (`max_abs_curvature_rate`).
     """
     pts = np.asarray(pts, dtype=float)
 
@@ -417,33 +417,46 @@ def has_self_intersection(pts: np.ndarray) -> bool:
 
 
 def first_self_intersection_fraction(points: np.ndarray) -> float | None:
-    """Return the arc-length fraction of the first non-adjacent crossing."""
+    """Return the fraction traveled when the path first crosses a previous segment.
+
+    The fraction measures the second visit to the crossing. Adjacent segments
+    (including the ends of a closed ring) and collinear overlaps do not count.
+    Return None if there is no crossing or a non-finite vertex makes the
+    traveled distance undefined.
+    """
     points = _as_polyline(points)
-    if len(points) < 4:
+    if not np.isfinite(points).all():
         return None
-    cumulative = arc_lengths(points)
+    # A zero-length step does not separate adjacent segments.
+    lengths = _segment_lengths(points)
+    moving = lengths > 0
+    if moving.sum() < 3:
+        return None
+    points = points[np.r_[True, moving]]
+    lengths = lengths[moving]
+    cumulative = _cumulative_lengths(lengths)
     total = float(cumulative[-1])
     if total < 1e-12:
         return None
 
-    def intersects(a, b, c, d, eps=1e-10):
-        x1, y1 = a
-        x2, y2 = b
-        x3, y3 = c
-        x4, y4 = d
-        denominator = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
-        if abs(denominator) < eps:
-            return False
-        first = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denominator
-        second = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / denominator
-        return -eps < first < 1 + eps and -eps < second < 1 + eps
-
-    for current in range(1, len(points) - 2):
-        for previous in range(current - 1):
-            if intersects(
-                points[current], points[current + 1], points[previous], points[previous + 1]
-            ):
-                return float(cumulative[current]) / total
+    steps = np.diff(points, axis=0)
+    closed = np.array_equal(points[0], points[-1])
+    eps = 1e-10
+    for current in range(2, len(steps)):
+        start = 1 if closed and current == len(steps) - 1 else 0
+        previous = slice(start, current - 1)
+        direction = steps[current]
+        denominator = _cross_2d(direction, steps[previous])
+        # Compare directions independently of segment length.
+        valid = np.abs(denominator) > eps * lengths[current] * lengths[previous]
+        offsets = points[previous][valid] - points[current]
+        # Solve for the fractions along the current and earlier segments.
+        t = _cross_2d(offsets, steps[previous][valid]) / denominator[valid]
+        u = _cross_2d(offsets, direction) / denominator[valid]
+        hits = t[(t >= -eps) & (t <= 1 + eps) & (u >= -eps) & (u <= 1 + eps)]
+        if hits.size:
+            distance = cumulative[current] + np.clip(hits.min(), 0, 1) * lengths[current]
+            return float(distance / total)
     return None
 
 
@@ -775,7 +788,7 @@ def signed_distance_to_polyline(
     Distances are negative on the polyline's left side and positive on its right.
 
     Args:
-        points: Query points with shape ``(N, 2)``. Units are metres.
+        points: Query points with shape ``(N, 2)``. Units are meters.
         polyline: Polyline with shape ``(M, 2)``, ordered along its direction.
         cyclic: Whether the polyline closes on itself, i.e. its last point joins
             its first. Defaults to False.
@@ -806,7 +819,7 @@ def signed_distance_to_polyline(
     distance = np.linalg.norm(gap, axis=-1)
     side = np.sign(_cross_2d(to_point, deltas))
 
-    # Convex joints inherit the neighbouring segment's side.
+    # Convex joints inherit the neighboring segment's side.
     padded = np.concatenate([deltas[-1:], deltas, deltas[:1]])
     convex = _cross_2d(padded[:-1], padded[1:]) > 0.0
 
@@ -824,7 +837,7 @@ def _cross_2d(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 def _resolve_side(
     side: np.ndarray, relative: np.ndarray, convex: np.ndarray, cyclic: bool
 ) -> np.ndarray:
-    """Fold the neighbouring segments' sides into one side per segment."""
+    """Fold the neighboring segments' sides into one side per segment."""
     num_segments = side.shape[-1]
     span = np.arange(num_segments)
     if cyclic:

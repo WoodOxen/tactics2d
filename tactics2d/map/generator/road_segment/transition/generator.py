@@ -452,7 +452,7 @@ class RoadTransition:
         )
 
         max_n = max(start_n, end_n)
-        boundary_num = max_n + 1
+        boundary_count = max_n + 1
 
         # ---- resample centerline to uniform step size ------------------
         total_len = polyline.arc_length(center_pts)
@@ -499,7 +499,7 @@ class RoadTransition:
         def _boundary_points(reference: np.ndarray) -> list[np.ndarray]:
             batch = build_transition_boundaries(reference, start_offsets, end_offsets)
             result = []
-            for b_idx in range(boundary_num):
+            for b_idx in range(boundary_count):
                 points = batch[b_idx]
                 if exact_start is not None:
                     _pin_tangent(
@@ -652,7 +652,7 @@ class RoadTransition:
 
         for b_idx, pts in enumerate(boundary_points):
 
-            marking_token = one_way_boundary_token(b_idx, boundary_num)
+            marking_token = one_way_boundary_token(b_idx, boundary_count)
 
             roadline = build_roadline_from_points(
                 id_=id_counter,
