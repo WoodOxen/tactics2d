@@ -12,6 +12,7 @@ from shapely.affinity import affine_transform
 from shapely.geometry import LinearRing, Point, Polygon
 
 from tactics2d.map.element import Map
+from tactics2d.participant.element import Pedestrian, Vehicle
 
 from .sensor_base import SensorBase
 
@@ -105,7 +106,12 @@ class SingleLineLidar(SensorBase):
             participants: Dictionary of all participants.
             participant_ids: List of participant IDs to consider (excluding self).
         """
-        # Collect obstacles
+        # Beam zero points forward, and positive angles turn left. A pedestrian
+        # has a circular footprint, so its nearest return lies on the near side
+        # of the disk, even when the beam misses the center.
+        theta = np.linspace(0, 2 * np.pi, self.point_density, endpoint=False)
+        directions = theta + self._heading
+        cos, sin = np.cos(directions), np.sin(directions)
         potential_obstacles = []
         for area in self.map_.areas.values():
             if area.type_ == "obstacle":
@@ -121,8 +127,28 @@ class SingleLineLidar(SensorBase):
             participant = participants[participant_id]
             if not participant.is_active(frame):
                 continue
+            if isinstance(participant, Vehicle) and participant.geometry is None:
+                # A pose-only track has no measured surface to reflect a beam.
+                continue
             shape = participant.get_pose(frame)
-            if isinstance(shape, Polygon):
+            if isinstance(participant, Pedestrian):
+                (x, y), radius = shape
+                dx, dy = x - self._position.x, y - self._position.y
+                if radius <= 0 or np.hypot(dx, dy) > self.max_perception_distance + radius:
+                    continue
+                along = dx * cos + dy * sin
+                across = dy * cos - dx * sin
+                half_chord = np.sqrt(np.maximum(radius**2 - across**2, 0))
+                distance = along - half_chord
+                # A sensor inside the disk sees the exit intersection.
+                distance = np.where(distance >= 0, distance, along + half_chord)
+                hit = (
+                    (np.abs(across) <= radius)
+                    & (distance >= 0)
+                    & (distance < self.max_perception_distance)
+                )
+                self.scan_result[hit] = np.minimum(self.scan_result[hit], distance[hit])
+            elif isinstance(shape, Polygon):
                 potential_obstacles.append(shape.exterior)
             elif isinstance(shape, LinearRing):
                 potential_obstacles.append(shape)
@@ -132,7 +158,6 @@ class SingleLineLidar(SensorBase):
 
         # Line 1: the lidar ray, ax + by + c = 0 (c = 0 because ray passes through origin)
         # Compute line parameters for each lidar beam (theta = angle)
-        theta = np.linspace(0, 2 * np.pi, self.point_density, endpoint=False)  # (point_density,)
         a = np.sin(theta).reshape(-1, 1)  # (point_density, 1)
         b = -np.cos(theta).reshape(-1, 1)
         c = 0
@@ -146,7 +171,6 @@ class SingleLineLidar(SensorBase):
             y1s.extend(list(obstacle_coords[:-1, 1]))
             y2s.extend(list(obstacle_coords[1:, 1]))
         if len(x1s) == 0:  # no obstacle around
-            self.scan_result = np.full(self.point_density, float("inf"))
             return
         x1s, x2s, y1s, y2s = (
             np.array(x1s).reshape(1, -1),
@@ -193,19 +217,17 @@ class SingleLineLidar(SensorBase):
         lidar_obs = np.min(np.sqrt(raw_x**2 + raw_y**2), axis=1)  # (point_density,)
         lidar_obs = np.clip(lidar_obs, 0, self.max_perception_distance)
         lidar_obs[lidar_obs == self.max_perception_distance] = float("inf")
-        self.scan_result = lidar_obs
+        self.scan_result = np.minimum(self.scan_result, lidar_obs)
 
     def _get_points(self) -> List[List[float]]:
-        """Convert lidar scan results to point cloud coordinates in render coordinate system.
+        """Convert LiDAR returns to points in the map coordinate system.
 
         Returns:
-            List of [x, y] point coordinates for all lidar beams.
-            Points with no detection are placed at max_perception_distance.
+            List of [x, y] coordinates in metres. Omit beams with no return.
         """
         lidar_angles = np.linspace(0, 2 * np.pi, self.point_density, endpoint=False)
 
         valid_mask = self.scan_result != float("inf")
-        valid_points = np.sum(valid_mask)
 
         valid_distances = self.scan_result[valid_mask]
         valid_angles = lidar_angles[valid_mask]
@@ -213,7 +235,6 @@ class SingleLineLidar(SensorBase):
         point_x_ego = self._position.x + valid_distances * np.cos(valid_angles + self._heading)
         point_y_ego = self._position.y + valid_distances * np.sin(valid_angles + self._heading)
 
-        # TODO: Coordinate transformation to render space may be needed; see self.transform_matrix
         points = np.stack([point_x_ego, point_y_ego], axis=1)
 
         return points.tolist()
@@ -264,7 +285,7 @@ class SingleLineLidar(SensorBase):
         # Create point cloud data in standardized format
         point_clouds = [
             {
-                "id": "lidar_0",  # Fixed ID as there's only one lidar
+                "id": f"lidar_{self.id_}",
                 "points": self._get_points(),  # Use existing method to get coordinates
                 "type": "lidar_point_cloud",
                 "color": "red",

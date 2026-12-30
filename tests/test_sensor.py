@@ -264,6 +264,30 @@ def test_camera_perception_range(distance, expected):
     assert data["metadata"]["perception_range"] == expected
 
 
+def test_lidar_measures_the_nearest_surface_after_rotation():
+    lidar = SingleLineLidar(4, Map(), perception_range=12, freq_scan=10, freq_detect=40)
+    # Looking north, the first ray passes 0.3 m from the pedestrian's center.
+    # A radius of 0.5 m places the near intersection 0.4 m before its projection.
+    pedestrian = Pedestrian(1, width=1.0)
+    pedestrian.add_state(State(0, x=1000.3, y=2005))
+    vehicle = Vehicle(2, length=4, width=2)
+    vehicle.add_state(State(0, x=1000, y=2009))
+    actors = {1: pedestrian, 2: vehicle}
+    data, _, _ = lidar.update(0, actors, [1, 2], position=Point(1000, 2000), heading=math.pi / 2)
+    assert lidar.get_observation()[0] == pytest.approx(4.6)
+    (cloud,) = data["participant_data"]["point_clouds"]
+    np.testing.assert_allclose(cloud["points"], [[1000, 2004.6]], rtol=0, atol=1e-8)
+    assert cloud["id"] == "lidar_4"
+
+
+def test_lidar_ignores_pose_only_tracks():
+    lidar = SingleLineLidar(0, Map())
+    actor = Vehicle(1)
+    actor.add_state(State(0, x=2))
+    lidar.update(0, {1: actor}, [1], position=Point(0, 0))
+    assert np.isinf(lidar.get_observation()).all()
+
+
 def test_lidar_skips_participants_without_a_state():
     """Scan only obstacles present at the requested timestamp."""
     map_ = Map()

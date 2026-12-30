@@ -5,8 +5,35 @@
 
 from shapely.geometry import LinearRing, box
 
-from tactics2d.map.element import Lane
-from tactics2d.traffic.event_detection import NoAction, OffLane
+from tactics2d.map.element import Area, Lane
+from tactics2d.participant.element import Vehicle
+from tactics2d.participant.trajectory import State
+from tactics2d.scenario import Scenario
+from tactics2d.traffic import ScenarioReplay
+from tactics2d.traffic.event_detection import NoAction, OffLane, StaticCollision
+
+
+def test_replay_current_footprint_follows_recording_and_override():
+    car = Vehicle(1, length=4, width=2)
+    for frame, x in [(0, -2), (100, -1), (200, 0)]:
+        car.add_state(State(frame, x=x, speed=10))
+    replay = ScenarioReplay(Scenario("run", {1: car}, None, (0, 300), fps=10, ego_id=1))
+    assert replay.agent.get_pose().centroid.x == -2
+    replay.update(State(100, x=4))
+    assert replay.agent.get_pose().centroid.x == 4
+    replay.update()
+    assert replay.agent.get_pose().centroid.x == 0
+    assert car.get_state(100).x == -1
+
+
+def test_static_collision_without_objects_and_after_reset():
+    detector = StaticCollision()
+    pose = box(0, 0, 4, 2)
+    assert not detector.update(pose)
+    detector.reset([Area("post", box(1, 0.5, 1.5, 1))])
+    assert detector.update(pose)
+    detector.reset()
+    assert not detector.update(pose)
 
 
 def test_no_action_reset_discards_the_previous_episode_pose():

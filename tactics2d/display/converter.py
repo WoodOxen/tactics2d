@@ -37,11 +37,13 @@ class SceneSnapshotConverter:
     """
 
     def __init__(self) -> None:
-        self._prev_participant_ids: set[int] = set()
+        self._prev_participant_ids: set[str | int | float] = set()
+        self._prev_road_ids: set[str | int] = set()
 
     def reset(self) -> None:
         """Reset incremental tracking (call on env reset)."""
         self._prev_participant_ids.clear()
+        self._prev_road_ids.clear()
 
     # ------------------------------------------------------------------
     # Public high-level converters
@@ -49,8 +51,8 @@ class SceneSnapshotConverter:
 
     def convert_from_simulator(
         self,
-        participants: dict[int, Any],
-        participant_ids: list[int],
+        participants: dict[str | int, Any],
+        participant_ids: list[str | int],
         map_: Map,
         frame: int,
         position: Point | None = None,
@@ -62,7 +64,7 @@ class SceneSnapshotConverter:
             participants: All participants dict (id → participant).
             participant_ids: Active participant ids for this frame.
             map_: The current map.
-            frame: Current frame number.
+            frame: Requested trajectory timestamp in milliseconds.
             position: Optional camera position.
             heading: Optional camera heading.
 
@@ -71,12 +73,13 @@ class SceneSnapshotConverter:
         """
         road_elements = _build_road_elements(map_)
         participant_elements, created_ids, removed_ids = self._build_participant_elements(
-            participants, participant_ids
+            participants, participant_ids, frame
         )
         cameras = _build_camera_metadata(position, heading) if position is not None else []
 
         return SceneSnapshot(
             frame=frame,
+            timestamp_ms=frame,
             road_elements=road_elements,
             participants=participant_elements,
             participant_ids_to_create=created_ids,
@@ -87,8 +90,8 @@ class SceneSnapshotConverter:
     def convert_from_camera(
         self,
         camera: BEVCamera,
-        participants: dict[int, Any],
-        participant_ids: list[int],
+        participants: dict[str | int, Any],
+        participant_ids: list[str | int],
         frame: int,
         position: Point,
         heading: float,
@@ -102,7 +105,7 @@ class SceneSnapshotConverter:
             camera: A configured BEVCamera instance.
             participants: All participants dict.
             participant_ids: Active participant ids for this frame.
-            frame: Current frame number.
+            frame: Requested trajectory timestamp in milliseconds.
             position: Camera position.
             heading: Camera heading in radians.
 
@@ -113,13 +116,14 @@ class SceneSnapshotConverter:
             frame,
             participants,
             participant_ids,
-            set(),  # prev_road_id_set (rebuilt each time)
-            set(),  # prev_participant_id_set (rebuilt each time)
+            self._prev_road_ids,
+            self._prev_participant_ids,
             position,
             heading,
         )
 
         snapshot = self._from_geometry_data(geometry_data, position, heading, frame)
+        self._prev_road_ids = prev_road_ids
         self._prev_participant_ids = prev_participant_ids
         return snapshot
 
@@ -155,7 +159,7 @@ class SceneSnapshotConverter:
                 rotation=part.get("rotation", 0.0),
                 type_=part.get("type", "vehicle"),
                 color=part.get("color"),
-                line_width=part.get("line_width", 1.0),
+                radius=part.get("radius"),
             )
 
         metadata = geometry_data.get("metadata", {})
@@ -179,7 +183,7 @@ class SceneSnapshotConverter:
                     ),
                 ),
                 yaw=float(sensor_yaw),
-                perception_range=float(perception_range) if perception_range else 80.0,
+                perception_range=perception_range if perception_range is not None else 80.0,
             )
         ]
 
@@ -201,6 +205,7 @@ class SceneSnapshotConverter:
         return SceneSnapshot(
             version="1.0",
             frame=frame,
+            timestamp_ms=frame,
             road_elements=road_elements,
             road_ids_to_remove=map_data.get("road_id_to_remove", []),
             participants=participants,
@@ -211,19 +216,15 @@ class SceneSnapshotConverter:
         )
 
     def _build_participant_elements(
-        self, participants: dict[int, Any], participant_ids: list[int]
-    ) -> tuple[dict[int, ParticipantElement], list[int], list[int]]:
-        """Convert participant objects to ParticipantElements with delta tracking."""
-        current_ids = set(participant_ids)
-        created_ids = sorted(current_ids - self._prev_participant_ids)
-        removed_ids = sorted(self._prev_participant_ids - current_ids)
-        self._prev_participant_ids = current_ids
-
-        elements: dict[int, ParticipantElement] = {}
-        for pid in participant_ids:
-            participant = participants[pid]
-            elements[pid] = _participant_to_element(participant)
-
+        self, participants: dict[str | int, Any], participant_ids: list[str | int], frame: int
+    ):
+        """Compare only successful snapshots. Integer and string IDs are distinct."""
+        elements = {
+            pid: _participant_to_element(participants[pid], frame) for pid in participant_ids
+        }
+        created_ids = [pid for pid in elements if pid not in self._prev_participant_ids]
+        removed_ids = sorted(self._prev_participant_ids - elements.keys(), key=str)
+        self._prev_participant_ids = set(elements)
         return elements, created_ids, removed_ids
 
 
@@ -232,11 +233,11 @@ class SceneSnapshotConverter:
 # ------------------------------------------------------------------
 
 
-def _build_road_elements(map_: Map) -> dict[int, RoadElement]:
+def _build_road_elements(map_: Map) -> dict[str | int, RoadElement]:
     """Convert a tactics2d Map to RoadElement dict."""
-    elements: dict[int, RoadElement] = {}
+    elements: dict[str | int, RoadElement] = {}
     for lane_id, lane in map_.lanes.items():
-        coords = list(lane.geometry.exterior.coords) if hasattr(lane.geometry, "exterior") else []
+        coords = list(lane.geometry.coords) if lane.geometry is not None else []
         elements[lane_id] = RoadElement(
             id_=lane_id,
             shape="polygon",
@@ -265,40 +266,35 @@ def _build_road_elements(map_: Map) -> dict[int, RoadElement]:
     return elements
 
 
-def _participant_to_element(participant: Any) -> ParticipantElement:
-    """Convert a Participant (Vehicle/Cyclist/Pedestrian) to ParticipantElement."""
-    from shapely.geometry import Polygon
-
-    if hasattr(participant, "get_pose"):
-        pose_poly = participant.get_pose()
-        if isinstance(pose_poly, Polygon):
-            geometry = list(pose_poly.exterior.coords)
-        else:
-            geometry = list(pose_poly.coords)
-    else:
-        geometry = []
-
-    state = participant.trajectory.last_state if hasattr(participant, "trajectory") else None
-
-    if isinstance(participant, Vehicle):
-        type_ = "vehicle"
+def _participant_to_element(participant: Any, frame: int) -> ParticipantElement:
+    """Keep the footprint in body coordinates. The renderer applies the pose once."""
+    state = participant.get_state(frame)
+    if isinstance(participant, Pedestrian):
+        type_ = "pedestrian"
     elif isinstance(participant, Cyclist):
         type_ = "cyclist"
-    elif isinstance(participant, Pedestrian):
-        type_ = "pedestrian"
-    else:
+    elif isinstance(participant, Vehicle):
         type_ = "vehicle"
+    else:
+        type_ = "other"
 
+    outline = participant.geometry
+    circle = isinstance(participant, Pedestrian) or isinstance(outline, Point)
+    radius = participant.geometry if isinstance(participant, Pedestrian) else None
+    if isinstance(outline, Point):
+        radius = 0.5
     return ParticipantElement(
         id_=participant.id_,
-        shape="polygon",
-        geometry=geometry,
-        position=(state.x, state.y) if state else (0, 0),
-        rotation=state.heading if state else 0.0,
+        shape="circle" if circle else "polygon",
+        geometry=[] if circle or outline is None else list(outline.coords),
+        position=state.location,
+        rotation=state.heading,
         type_=type_,
-        velocity=(state.vx, state.vy) if state else None,
-        length=participant.length if hasattr(participant, "length") else None,
-        width=participant.width if hasattr(participant, "width") else None,
+        color=participant.color,
+        velocity=state.velocity,
+        length=getattr(participant, "length", None),
+        width=getattr(participant, "width", None),
+        radius=radius,
     )
 
 
