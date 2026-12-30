@@ -48,15 +48,15 @@ def recording(dataset, base):
         pytest.importorskip("fastparquet")
         path = sample(base, "Argoverse/train/*/*.parquet")
         parser = Argoverse2Parser()
-        actors, times = parser.parse_trajectory(path.name, path.parent)
+        participants, time_range = parser.parse_trajectory(path.name, path.parent)
         map_ = parser.parse_map(sample(path.parent, "*.json").name, path.parent)
     elif dataset in LEVELX_RECORDINGS:
         index, expected = LEVELX_RECORDINGS[dataset]
         folder = sample(base, f"{dataset}/data/{index:02d}_tracks.csv").parent
         parser = LevelXParser(dataset)
-        actors, times = parser.parse_trajectory(index, folder, (0, 10000))
-        assert len(actors) == expected
-        assert 0 <= times[0] <= times[1] <= 10000
+        participants, time_range = parser.parse_trajectory(index, folder, (0, 10000))
+        assert len(participants) == expected
+        assert 0 <= time_range[0] <= time_range[1] <= 10000
         # Use the recording's own calibration. Some locations have no matching OSM file.
         config = parser.parse_recording(index, folder)["map_config"]
         if "osm_file" in config:
@@ -65,27 +65,29 @@ def recording(dataset, base):
     elif dataset == "NuPlan":
         # All six logs are checked by test_nuplan_parser. Use one for scene serialization.
         db = sample(base, "NuPlan/data/cache/train_boston/*.db")
-        actors, times = NuPlanParser().parse_trajectory(db.name, str(db.parent))
+        participants, time_range = NuPlanParser().parse_trajectory(db.name, str(db.parent))
     elif dataset == "WOMD":
         path = sample(base, "WOMD/motion_data_one_scenario.tfrecord")
         parser = WOMDParser()
-        actors, times = parser.parse_trajectory(file=path.name, folder=str(path.parent))
+        participants, time_range = parser.parse_trajectory(file=path.name, folder=str(path.parent))
         map_ = parser.parse_map(file=path.name, folder=str(path.parent))
     elif dataset == "CitySim":
         root = Path(os.environ.get("CITYSIM_RAW_ROOT", base / "CitySim"))
         path = sample(root, "Intersection B*/Trajectories/IntersectionB-01.csv")
-        actors, times = CitySimParser().parse_trajectory(path.name, str(path.parent))
+        participants, time_range = CitySimParser().parse_trajectory(path.name, str(path.parent))
     else:
         name = "DR_USA_Intersection_" + dataset.split("/")[1]
         path = sample(base, f"INTERACTION/recorded_trackfiles/{name}/vehicle_tracks_000.csv")
-        actors, times = InteractionParser().parse_trajectory(0, str(path.parent), (0, 10000))
-        assert 0 <= times[0] <= times[1] <= 10000
+        participants, time_range = InteractionParser().parse_trajectory(
+            0, str(path.parent), (0, 10000)
+        )
+        assert 0 <= time_range[0] <= time_range[1] <= 10000
         if name == "DR_USA_Intersection_EP0":
-            assert len(actors) == 5
+            assert len(participants) == 5
         if name == "DR_USA_Intersection_GL":
             osm = sample(base.parent, f"map/INTERACTION/{name}.osm")
             map_ = OSMParser(lanelet2=True).parse(str(osm), INTERACTION_MAP_CONFIG[name])
-    return ScenarioBuilder(actors, map_, times, recording_id=dataset)
+    return ScenarioBuilder(participants, map_, time_range, recording_id=dataset)
 
 
 @pytest.mark.parametrize(

@@ -120,7 +120,7 @@ def _write_metadata(folder, tables):
     return folder
 
 
-def _round_trip(scene, tmp_path):
+def _roundtrip(scene, tmp_path):
     path = tmp_path / "scene.tactics"
     scene.save(path)
     return Scenario.load(path)
@@ -151,19 +151,23 @@ def test_scene_selection_and_sample_chain(metadata, recordings):
 
 
 def test_native_tokens_categories_and_boxes(recordings):
-    people = recordings["scene-0001"].trajectories.participants
-    assert all(pid == actor.id_ == actor.trajectory.id_ for pid, actor in people.items())
-    assert isinstance(people["ego"], Vehicle)
-    assert people["ego"].trajectory.frames == [START_MS, START_MS + 50, START_MS + 500]
-    assert isinstance(people["bike"], Cyclist)
-    assert isinstance(people["person"], Pedestrian)
-    assert people["person"].geometry == pytest.approx(1.0)
-    assert people["bike"].geometry.bounds == (-2, -1, 2, 1)
-    assert isinstance(people["cone"], Other)
-    assert isinstance(people[BUS], Vehicle) and people[BUS].type_ == "bus"
-    assert people[BUS].category == "vehicle.bus.rigid"
-    assert (people[BUS].length, people[BUS].width, people[BUS].height) == (4, 2, 1.5)
-    car = people[CAR]
+    participants = recordings["scene-0001"].trajectories.participants
+    assert all(pid == actor.id_ == actor.trajectory.id_ for pid, actor in participants.items())
+    assert isinstance(participants["ego"], Vehicle)
+    assert participants["ego"].trajectory.frames == [START_MS, START_MS + 50, START_MS + 500]
+    assert isinstance(participants["bike"], Cyclist)
+    assert isinstance(participants["person"], Pedestrian)
+    assert participants["person"].geometry == pytest.approx(1.0)
+    assert participants["bike"].geometry.bounds == (-2, -1, 2, 1)
+    assert isinstance(participants["cone"], Other)
+    assert isinstance(participants[BUS], Vehicle) and participants[BUS].type_ == "bus"
+    assert participants[BUS].category == "vehicle.bus.rigid"
+    assert (participants[BUS].length, participants[BUS].width, participants[BUS].height) == (
+        4,
+        2,
+        1.5,
+    )
+    car = participants[CAR]
     assert isinstance(car, Vehicle) and car.type_ == "car"
     assert car.length == 4.5
     assert car.trajectory.frames == [START_MS, START_MS + 500]
@@ -176,12 +180,12 @@ def test_native_tokens_categories_and_boxes(recordings):
     assert car.get_state(START_MS + 500).length == 5
 
 
-def test_scenario_round_trip_preserves_tokens_and_measured_dimensions(recordings, tmp_path):
-    people, times = recordings["scene-0001"].trajectories
-    sample = ScenarioBuilder(people, time_range=times).build(
+def test_scenario_roundtrip_keeps_tokens_and_dimensions(recordings, tmp_path):
+    participants, time_range = recordings["scene-0001"].trajectories
+    sample = ScenarioBuilder(participants, time_range=time_range).build(
         start_time_ms=START_MS, duration_s=1, fps=2, ego_id="ego", target_ids=[CAR], max_gap_ms=0
     )
-    restored = _round_trip(sample, tmp_path)
+    restored = _roundtrip(sample, tmp_path)
     assert restored.ego.id_ == "ego" and restored.target_ids == [CAR]
     assert restored.participants[CAR].get_state(START_MS + 500).length == 5
     assert restored.participants[BUS].category == "vehicle.bus.rigid"
@@ -216,13 +220,13 @@ def test_native_window_uses_right_endpoint_and_survives_reload(recordings, tmp_p
     assert "annotations" not in record.samples[0]
     assert record.trajectories.participants["ego"].trajectory.initial_state.velocity is None
     scene.set_targets([CAR, BUS])
-    restored = _round_trip(scene, tmp_path)
+    restored = _roundtrip(scene, tmp_path)
     assert restored.ego_id == "ego" and restored.target_ids == [CAR, BUS]
     assert restored.metadata == scene.metadata
     assert restored.interpolated_frames == scene.interpolated_frames
 
 
-def test_native_window_detects_submillisecond_offsets_before_rounding(tmp_path):
+def test_native_window_detects_submillisecond_offsets(tmp_path):
     tables = _tables()
     sweep = next(row for row in tables["ego_pose"] if row["token"] == "sweep")
     sweep["timestamp"] += 10
@@ -238,7 +242,7 @@ def test_native_window_detects_submillisecond_offsets_before_rounding(tmp_path):
     assert "cone" in scene.participants
 
 
-def test_native_window_respects_separate_gap_limits_and_missing_coverage(recordings):
+def test_native_window_has_separate_ego_and_annotation_gaps(recordings):
     record = recordings["scene-0001"]
     params = dict(fps=20, frame_count=11, max_annotation_gap_us=499_999)
     scene = record.to_scenario(0, **params, max_ego_gap_us=450_000)
@@ -256,22 +260,22 @@ def test_unlabelled_split_has_only_observed_ego_poses(tmp_path):
     folder = _write_metadata(tmp_path / "v1.0-test", tables)
     result = NuScenesParser(version="v1.0-test").parse_trajectory(SCENE, folder.parent)
     assert isinstance(result, TrajectoryParseResult)
-    people, times = result
-    assert set(people) == {"ego"} and times == (START_MS, START_MS + 500)
-    assert people["ego"].get_state(START_MS).velocity is None
+    participants, time_range = result
+    assert set(participants) == {"ego"} and time_range == (START_MS, START_MS + 500)
+    assert participants["ego"].get_state(START_MS).velocity is None
 
 
-def test_inclusive_milliseconds_filter_ego_and_annotations_independently(metadata):
+def test_inclusive_window_filters_ego_and_annotations(metadata):
     parser = NuScenesParser()
     sweep = START_MS + 50
-    people, times = parser.parse_trajectory("scene-0001", metadata, (sweep, sweep))
-    assert times == (sweep, sweep) and set(people) == {"ego"}
-    assert people["ego"].get_state(sweep).timestamp_us == START_US + 50_000
-    assert people["ego"].get_state(sweep).location == (50, 3)
+    participants, time_range = parser.parse_trajectory("scene-0001", metadata, (sweep, sweep))
+    assert time_range == (sweep, sweep) and set(participants) == {"ego"}
+    assert participants["ego"].get_state(sweep).timestamp_us == START_US + 50_000
+    assert participants["ego"].get_state(sweep).location == (50, 3)
     last = START_MS + 500
-    people, times = parser.parse_trajectory(1, metadata, (sweep + 1, last))
-    assert times == (last, last) and set(people) == {"ego", CAR}
-    assert people[CAR].get_state(last).timestamp_us == START_US + 500_000
+    participants, time_range = parser.parse_trajectory(1, metadata, (sweep + 1, last))
+    assert time_range == (last, last) and set(participants) == {"ego", CAR}
+    assert participants[CAR].get_state(last).timestamp_us == START_US + 500_000
     assert parser.parse_trajectory(1, metadata, (sweep + 1, sweep + 2)) == ({}, (inf, -inf))
 
 
@@ -312,7 +316,7 @@ def _straight(x):
     ]
 
 
-def test_lane_connections_and_directed_centerlines_survive_clipping(tmp_path):
+def test_clipping_preserves_lane_direction_and_links(tmp_path):
     _write_map(
         tmp_path,
         [(0, 0), (4, 0), (4, 2), (0, 2), (8, 0), (8, 2)],
@@ -360,7 +364,7 @@ def test_distinct_areas_share_null_polygon_token_and_keep_holes(tmp_path):
     assert drive.custom_tags["source_ids"] == ["a", "b"]
     assert drive.custom_tags["polygon_token"] is None
     assert road.areas["walk"].subtype == "walkway"
-    restored = _round_trip(Scenario("map", {}, road, (0, 40), 25), tmp_path)
+    restored = _roundtrip(Scenario("map", {}, road, (0, 40), 25), tmp_path)
     assert restored.map_.areas["a"].geometry.equals(drive.geometry)
 
 

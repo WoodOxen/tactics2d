@@ -39,8 +39,10 @@ def actor(key="AV", frames=(0,), fps=10, kind=Vehicle, x=0):
     return kind(key, trajectory=trajectory, length=4, width=2)
 
 
-def _single_frame(actors, map_=None, **options):
-    return ScenarioBuilder(actors, map_).build(start_time_ms=0, duration_s=0.1, fps=10, **options)
+def _single_frame(participants, map_=None, **options):
+    return ScenarioBuilder(participants, map_).build(
+        start_time_ms=0, duration_s=0.1, fps=10, **options
+    )
 
 
 @pytest.fixture
@@ -135,10 +137,10 @@ def test_skip_tail_and_gapped_stride():
 
 
 def test_fractional_period_and_shortest_rotation():
-    times = [i * 1000 // 30 for i in range(60)]
-    p = actor(frames=times, fps=30)
+    frames = [i * 1000 // 30 for i in range(60)]
+    p = actor(frames=frames, fps=30)
     a, b = ScenarioBuilder({"AV": p}).windows(duration_s=1, fps=30)
-    assert a.frames + b.frames == times
+    assert a.frames + b.frames == frames
     p = actor(frames=[0, 100, 300])
     p.get_state(0).heading = math.radians(179)
     p.get_state(100).heading = math.radians(-179)
@@ -210,16 +212,20 @@ def test_map_only_scenario_roundtrip(tmp_path):
     assert restored.map_.areas["square"].geometry.equals(source.areas["square"].geometry)
 
 
-@pytest.mark.parametrize("source", [None, Map()])
-def test_empty_scenario_is_invalid(source):
-    with pytest.raises(ValueError, match="Empty scenario"):
-        Scenario("empty", {}, source, (0, 50), fps=20).validate()
-
-
-@pytest.mark.parametrize("participants", [None, []])
-def test_map_only_scenario_requires_participant_dictionary(participants):
-    with pytest.raises(ValueError, match="participant dictionary"):
-        Scenario("invalid", participants, road(), (0, 8000), fps=10).validate()
+@pytest.mark.parametrize(
+    "participants, source, error",
+    [
+        ({}, None, "Empty scenario"),
+        ({}, Map, "Empty scenario"),
+        (None, road, "participant dictionary"),
+        ([], road, "participant dictionary"),
+    ],
+    ids=["no-map", "empty-map", "missing-participants", "participant-list"],
+)
+def test_invalid_map_only_scenario(participants, source, error):
+    map_ = source() if source else None
+    with pytest.raises(ValueError, match=error):
+        Scenario("invalid", participants, map_, (0, 8000), fps=10).validate()
 
 
 def test_map_only_scenario_validates_annotations_and_map():
@@ -238,33 +244,41 @@ def test_builder_rejects_empty_selection_even_with_map():
         )
 
 
-def test_config_export(tmp_path, eight_second_recording):
-    config = {
-        "data_processing": {
-            "target_FPS": 10,
-            "target_frame_length": 100,
-            "scenario_time_length": 4000,
-        }
-    }
-    b = ScenarioBuilder(eight_second_recording, recording_id="test")
-    path = b.export_config(tmp_path, config, workers=2, ego_id="AV")
+@pytest.mark.parametrize(
+    "fps, duration_ms, starts, invalid_period",
+    [(10, 4000, [0, 4000], 40), (30, 1000, [0], 1000 / 30 + 0.1)],
+    ids=["integer-period", "fractional-period"],
+)
+def test_config_export_frame_grid(tmp_path, fps, duration_ms, starts, invalid_period):
+    count = fps * duration_ms // 1000
+    frames = [i * 1000 // fps for i in range(count * len(starts))]
+    builder = ScenarioBuilder({"AV": actor(frames=frames, fps=fps)}, recording_id="test")
+    settings = dict(
+        target_FPS=fps, target_frame_length=1000 / fps, scenario_time_length=duration_ms
+    )
+    config = {"data_processing": settings}
+    path = builder.export_config(tmp_path, config, workers=2, ego_id="AV")
     with path.open() as stream:
         rows = list(csv.DictReader(stream))
-    assert [row["start_ms"] for row in rows] == ["0", "4000"]
-    assert rows[0]["stop_ms_exclusive"] == rows[1]["start_ms"]
-    assert all(json.loads(row["ego"]) == "AV" for row in rows)
-    assert all(Scenario.load(tmp_path / row["file"]).num_frames == 40 for row in rows)
+    assert [row["start_ms"] for row in rows] == [str(t) for t in starts]
+    for row, start in zip(rows, starts, strict=True):
+        assert row["file"] == f"scene_{start}.tactics"
+        assert row["stop_ms_exclusive"] == str(start + duration_ms)
+        assert json.loads(row["ego"]) == "AV"
+        scene = Scenario.load(tmp_path / row["file"])
+        assert scene.num_frames == count
+        assert scene.frames == [start + t for t in frames[:count]]
     with pytest.raises(FileExistsError):
-        b.export_config(tmp_path, config)
-    config["data_processing"]["target_frame_length"] = 40
-    with pytest.raises(ValueError, match="target_frame_length"):
-        b.export_config(tmp_path, config)
+        builder.export_config(tmp_path, config)
+    settings["target_frame_length"] = invalid_period
+    with pytest.raises(ValueError, match="target_frame_length.*disagrees"):
+        builder.export_config(tmp_path, config)
 
 
 def test_window_local_filters_and_protected_annotations():
     positions = {"AV": 100, 1: 0, "1": 10, "group": 80, "far": 150}
-    people = {k: actor(k, frames=range(0, 4000, 100), x=x) for k, x in positions.items()}
-    b = ScenarioBuilder(people)
+    participants = {k: actor(k, frames=range(0, 4000, 100), x=x) for k, x in positions.items()}
+    b = ScenarioBuilder(participants)
     s = b.build(
         start_time_ms=0,
         duration_s=4,
@@ -329,7 +343,7 @@ def test_invalid_window_and_geometry():
         ScenarioBuilder({True: actor(True)})
 
 
-def test_signal_membership_and_roundtrip_data_validation(tmp_path, monkeypatch):
+def test_scenario_io_validation(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", None)
     s = _single_frame({"AV": actor()})
     with pytest.raises(ImportError, match="PyTorch"):
@@ -472,13 +486,13 @@ def test_xodr_route_after_local_export(tmp_path):
     assert planned.lane_ids == [lane.id_ for lane in route]
 
 
-def test_direct_selection_shares_actors_and_preserves_required_ids():
-    actors = {0: actor(0), 1: actor(1, kind=Pedestrian), 2: actor(2, kind=Pedestrian)}
+def test_direct_selection_keeps_required_participants():
+    participants = {0: actor(0), 1: actor(1, kind=Pedestrian), 2: actor(2, kind=Pedestrian)}
     policy = ParticipantFilter(types=("vehicle",))
-    selected = policy.select(actors, region=None, required={1}, fps=10)
+    selected = policy.select(participants, region=None, required={1}, fps=10)
     assert list(selected) == [0, 1]
-    assert selected is not actors
-    assert all(selected[key] is actors[key] for key in selected)
+    assert selected is not participants
+    assert all(selected[key] is participants[key] for key in selected)
 
 
 def test_filter_ids_are_typed():
@@ -486,10 +500,8 @@ def test_filter_ids_are_typed():
     options = dict(duration_s=0.1, fps=10, start_time_ms=0)
     s = b.build(**options, participant_filter=ParticipantFilter(exclude_ids=("1",)))
     assert list(s.participants) == [1]
-    with pytest.raises(ValueError, match="ID"):
-        b.build(**options, participant_filter=ParticipantFilter(exclude_ids=(True,)))
     with pytest.raises(ValueError, match="Required participants"):
-        b.build(**options, ego_id="AV", region=lambda actors: actors["AV"])
+        b.build(**options, ego_id="AV", region=lambda participants: participants["AV"])
 
 
 @pytest.mark.parametrize("roi", [None, box(0, -3, 22, 3)])
@@ -522,24 +534,34 @@ def test_derived_speed_is_independent_of_prior_reads():
     assert midpoint().speed == 4
 
 
-def test_array_dimensions_and_rejected_dtypes(tmp_path, scene_format):
-    s = _single_frame({"AV": actor()})
+def test_metadata_array_roundtrip(tmp_path, scene_format):
+    scene = _single_frame({"AV": actor()})
     path = tmp_path / f"sample.{scene_format}"
-    s.metadata["arrays"] = [
-        np.zeros(shape, dtype=np.float32) for shape in [(0, 3), (2, 0, 3), (), (2, 3)]
-    ]
-    s.save(path)
-    for a, b in zip(s.metadata["arrays"], Scenario.load(path).metadata["arrays"]):
-        assert a.dtype == b.dtype and np.array_equal(a, b)
-    s.metadata["invalid"] = np.array([1, 2], dtype=object)
-    with pytest.raises(ValueError, match="dtype"):
-        s.save(path)
-    assert "invalid" not in Scenario.load(path).metadata
+    arrays = [np.zeros(shape, dtype=np.float32) for shape in [(0, 3), (2, 0, 3), (), (2, 3)]]
+    scene.metadata["arrays"] = arrays
+    scene.save(path)
+    saved = path.read_bytes()
+    restored = Scenario.load(path).metadata["arrays"]
+    for original, loaded in zip(arrays, restored, strict=True):
+        assert original.dtype == loaded.dtype
+        np.testing.assert_array_equal(original, loaded)
+
+    invalid = [np.array([1, 2], dtype=object), float("inf"), np.array([np.nan])]
+    if np.dtype(np.longdouble).itemsize > 8:
+        invalid += [np.longdouble(1), np.array([1], dtype=np.longdouble)]
+    for value in invalid:
+        scene.metadata["data"] = value
+        with pytest.raises(ValueError, match="metadata.*data.*(finite|dtype)"):
+            scene.save(path)
+        assert path.read_bytes() == saved
 
 
-def test_callback_must_be_callable():
-    with pytest.raises(ValueError, match="callable"):
-        ParticipantFilter(custom_filter=42)
+@pytest.mark.parametrize(
+    "options, error", [({"custom_filter": 42}, "callable"), ({"exclude_ids": (True,)}, "ID")]
+)
+def test_invalid_participant_filter(options, error):
+    with pytest.raises(ValueError, match=error):
+        ParticipantFilter(**options)
 
 
 def test_export_tutorial_missing_yaml(tmp_path, monkeypatch, capsys):
@@ -577,8 +599,10 @@ def test_restored_template_geometry(tmp_path, scene_format, kind, template):
 
 
 def test_batch_and_single_window_options_match(tmp_path):
-    actors = {k: actor(k, frames=range(0, 400, 40), fps=25, x=x) for k, x in [(0, 0), ("0", 50)]}
-    source = ScenarioBuilder(actors, road())
+    participants = {
+        k: actor(k, frames=range(0, 400, 40), fps=25, x=x) for k, x in [(0, 0), ("0", 50)]
+    }
+    source = ScenarioBuilder(participants, road())
     options = dict(
         duration_s=0.2,
         fps=10,
@@ -606,8 +630,8 @@ def test_batch_and_single_window_options_match(tmp_path):
 
 @pytest.mark.parametrize("workers", [1, 4])
 def test_batch_freezes_role_and_filter_iterators(tmp_path, workers, scene_format):
-    actors = {k: actor(k, frames=(0, 100, 200, 300)) for k in (0, "0", "01", "skip")}
-    builder = ScenarioBuilder(actors)
+    participants = {k: actor(k, frames=(0, 100, 200, 300)) for k in (0, "0", "01", "skip")}
+    builder = ScenarioBuilder(participants)
 
     def options():
         return dict(
@@ -631,8 +655,8 @@ def test_batch_freezes_role_and_filter_iterators(tmp_path, workers, scene_format
         list(builder.windows(duration_s=0.1, fps=10, target_ids=iter([0, 0])))
 
 
-def test_callbacks_get_isolated_actors_before_filtering():
-    actors = {k: actor(k) for k in (0, "0")}
+def test_callbacks_see_unfiltered_participants():
+    participants = {k: actor(k) for k in (0, "0")}
     policy = ParticipantFilter(exclude_ids=iter(["0"]))
 
     def targets(local):
@@ -640,28 +664,28 @@ def test_callbacks_get_isolated_actors_before_filtering():
         local["0"].get_state(0).x = 100
         return [0]
 
-    scene = _single_frame(actors, target_selector=targets, participant_filter=policy)
+    scene = _single_frame(participants, target_selector=targets, participant_filter=policy)
     assert scene.target_ids == [0]
     assert list(scene.participants) == [0]
-    assert actors["0"].get_state(0).x == 0
+    assert participants["0"].get_state(0).x == 0
 
 
 @pytest.mark.parametrize(
     "mode, winner", [("any_frame", "enters"), ("all_frames", "near"), ("at_frame", "steady")]
 )
 def test_distance_ranking_uses_the_requested_frames(mode, winner):
-    actors = {}
+    participants = {}
     for pid, positions in [
         ("enters", [50, 0]),
         ("near", [1.8, 1.8]),
         ("steady", [1.5, 2]),
         ("far", [50, 50]),
     ]:
-        person = actor(pid, frames=[0, 100])
-        for state, x in zip(person.trajectory.history_states.values(), positions):
+        participant = actor(pid, frames=[0, 100])
+        for state, x in zip(participant.trajectory.history_states.values(), positions):
             state.x = x
-        actors[pid] = person
-    scene = ScenarioBuilder(actors).build(
+        participants[pid] = participant
+    scene = ScenarioBuilder(participants).build(
         start_time_ms=0,
         duration_s=0.2,
         fps=10,
@@ -674,8 +698,8 @@ def test_distance_ranking_uses_the_requested_frames(mode, winner):
 
 
 def test_spatial_filter_copies_only_retained_observations(monkeypatch):
-    actors = {k: actor(k, x=k * 100) for k in (0, 1)}
-    dropped = actors[1].get_state(0)
+    participants = {k: actor(k, x=k * 100) for k in (0, 1)}
+    dropped = participants[1].get_state(0)
 
     def fail_copy(self, memo):
         raise AssertionError("A rejected state was copied")
@@ -683,11 +707,11 @@ def test_spatial_filter_copies_only_retained_observations(monkeypatch):
     class DistantState(State):
         __deepcopy__ = fail_copy
 
-    monkeypatch.setitem(actors[1].trajectory.history_states, 0, DistantState(0, x=dropped.x))
-    scene = _single_frame(actors, region=Region.circle((0, 0), 5))
+    monkeypatch.setitem(participants[1].trajectory.history_states, 0, DistantState(0, x=dropped.x))
+    scene = _single_frame(participants, region=Region.circle((0, 0), 5))
     assert list(scene.participants) == [0]
     scene.participants[0].get_state(0).x = 21
-    assert actors[0].get_state(0).x == 0
+    assert participants[0].get_state(0).x == 0
 
 
 @pytest.mark.parametrize("kind, label", [(Vehicle, "bus"), (Cyclist, "motorcycle")])
@@ -700,18 +724,6 @@ def test_subtype_selection_survives_reload(tmp_path, kind, label):
     loaded = Scenario.load(tmp_path / "subtype.tactics")
     assert list(loaded.participants) == [1]
     assert loaded.participants[1].type_ == label
-
-
-def test_config_accepts_fractional_frame_period(tmp_path):
-    rate = 30
-    times = [i * 1000 // rate for i in range(rate)]
-    builder = ScenarioBuilder({"AV": actor(frames=times, fps=rate)})
-    config = dict(target_FPS=rate, target_frame_length=1000 / rate, scenario_time_length=1000)
-    builder.export_config(tmp_path, {"data_processing": config})
-    assert Scenario.load(tmp_path / "scene_0.tactics").frames == times
-    config["target_frame_length"] += 0.1
-    with pytest.raises(ValueError, match="disagrees"):
-        builder.export_config(tmp_path, {"data_processing": config})
 
 
 @pytest.mark.parametrize(
@@ -738,20 +750,6 @@ def test_large_diagnostics_in_manifest(tmp_path):
     with pytest.raises(ValueError, match="Overlapping"):
         validate_manifests(manifest, manifest)
     assert csv.field_size_limit() == previous
-
-
-def test_metadata_errors_preserve_existing_sample(tmp_path, scene_format):
-    scene = _single_frame({"AV": actor()})
-    path = tmp_path / f"saved.{scene_format}"
-    scene.save(path)
-    invalid = [float("inf"), np.array([np.nan])]
-    if np.dtype(np.longdouble).itemsize > 8:
-        invalid += [np.longdouble(1), np.array([1], dtype=np.longdouble)]
-    for value in invalid:
-        scene.metadata["data"] = value
-        with pytest.raises(ValueError, match="metadata.*data.*(finite|dtype)"):
-            scene.save(path)
-    assert "data" not in Scenario.load(path).metadata
 
 
 def test_visualization_preserves_polygon_holes_and_centerlines():

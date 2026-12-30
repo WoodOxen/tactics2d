@@ -20,17 +20,19 @@ from tactics2d.participant.trajectory import Trajectory
 
 
 @pytest.mark.parametrize(
-    "name, expected",
-    [("medium_car", "car"), ("vehicle", "car"), ("bus", "bus"), ("emergency", "emergency")],
+    "kind, name, expected",
+    [
+        (Vehicle, "medium_car", "car"),
+        (Vehicle, "vehicle", "car"),
+        (Vehicle, "bus", "bus"),
+        (Vehicle, "emergency", "emergency"),
+        (Pedestrian, "adult_male", None),
+    ],
 )
-def test_vehicle_access_uses_the_declared_type(name, expected):
-    vehicle = Vehicle(1, type_=name)
-    assert vehicle.type_ == name
-    assert routing_participant(vehicle) == expected
-
-
-def test_non_vehicle_observations_do_not_use_car_permissions():
-    assert routing_participant(Pedestrian(1)) is None
+def test_lane_access_by_participant_type(kind, name, expected):
+    participant = kind(1, type_=name)
+    assert participant.type_ == name
+    assert routing_participant(participant) == expected
 
 
 def test_public_module_and_configs_do_not_import_torch():
@@ -89,41 +91,27 @@ class _StubModel(BehaviorModelBase):
 
 
 @pytest.mark.integration
-def test_predict_batch_runs_sequentially_by_default():
-    """A model that asks for no parallelism predicts every frame in order."""
-    model = _StubModel()
+@pytest.mark.parametrize(
+    "workers, options, parallel",
+    [(0, {}, False), (2, {}, True), (2, {"max_workers": 1}, False), (0, {"max_workers": 2}, True)],
+    ids=["default", "parallel", "force-sequential", "force-parallel"],
+)
+def test_predict_batch_reuses_agent_ids_across_frames(workers, options, parallel):
+    # The barrier requires both predictions to run concurrently.
+    barrier = Barrier(2, timeout=5) if parallel else None
+    model = _StubModel(parallel_workers=workers, barrier=barrier)
+    frames = [20, 10]
+    result = model.predict_batch({}, None, frames, agent_ids=iter([1, 2]), **options)
 
-    frames = [30, 10, 20]
-    result = model.predict_batch({}, None, frames, agent_ids=[1, 2])
-
-    assert list(result) == frames
-    for frame in frames:
-        assert result[frame] == {1: (frame, 1), 2: (frame, 2)}
-
-
-@pytest.mark.integration
-def test_predict_batch_dispatches_across_workers():
-    """Two predictions must overlap and both must return their own frame's result."""
-    model = _StubModel(parallel_workers=2, barrier=Barrier(2, timeout=5))
-
-    result = model.predict_batch({}, None, [10, 20], agent_ids=[1])
-
-    assert result == {10: {1: (10, 1)}, 20: {1: (20, 1)}}
+    if not parallel:
+        assert list(result) == frames
+    assert result == {frame: {1: (frame, 1), 2: (frame, 2)} for frame in frames}
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("workers", [1, 2])
-def test_predict_batch_reuses_agent_id_iterator(workers):
-    results = _StubModel().predict_batch(
-        {}, None, [10, 20], agent_ids=iter([1]), max_workers=workers
-    )
-    assert results == {10: {1: (10, 1)}, 20: {1: (20, 1)}}
-
-
-@pytest.mark.integration
-def test_predict_batch_maps_a_failing_frame_to_an_empty_result(caplog):
-    """One frame raising leaves the other frames in the batch intact."""
-    model = _StubModel(fail_on=(20,))
+@pytest.mark.parametrize("workers", [0, 2], ids=["sequential", "parallel"])
+def test_predict_batch_isolates_failed_frames(caplog, workers):
+    model = _StubModel(parallel_workers=workers, fail_on=(20,))
 
     with caplog.at_level(logging.WARNING, logger="tactics2d.behavior.base"):
         result = model.predict_batch({}, None, [10, 20, 30], agent_ids=[1])
@@ -153,7 +141,7 @@ def test_rollout_declares_the_shared_arguments():
     assert call.arguments["controlled_ids"] is None
 
 
-def test_rollout_metadata_keeps_the_trajectory_and_plans_positional():
+def test_rollout_start_frame_is_keyword_only():
     trajectory = Trajectory(7)
     plans = {100: [(200, 1.0, 2.0)]}
     args = (7, [100, 200], [7], {7: trajectory}, 1, None, trajectory, plans)
@@ -161,7 +149,5 @@ def test_rollout_metadata_keeps_the_trajectory_and_plans_positional():
 
     assert result.trajectory is trajectory and result.plans is plans
     assert replace(result, completed_steps=1).start_frame == 100
-    start = inspect.signature(TrajectoryRolloutResult).parameters["start_frame"]
-    assert start.kind is inspect.Parameter.KEYWORD_ONLY
     with pytest.raises(TypeError):
         TrajectoryRolloutResult(*args, 100)

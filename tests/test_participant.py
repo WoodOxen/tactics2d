@@ -1,9 +1,9 @@
 # Copyright (C) 2024, Tactics2D Authors. Released under the GNU GPLv3.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Tests for participant."""
+"""Tests for traffic participants and their trajectories."""
 
-
+import numpy as np
 import pytest
 from shapely.geometry import LinearRing, LineString, Point
 
@@ -72,7 +72,7 @@ def test_load_template(class_, type_name: str, overwrite: bool, attributes: dict
 
 
 @pytest.mark.smoke
-def test_cyclist_measurements_and_limits_precede_template_defaults():
+def test_cyclist_overrides_and_template_reload():
     cyclist = Cyclist(
         0, "motorcycle", length=2.2, width=0.6, max_speed=12.0, max_steer=0.3, verify=True
     )
@@ -123,9 +123,9 @@ def test_vehicle_limits_follow_the_active_template():
 )
 def test_template_reload_keeps_a_supplied_physics_model(cls, template):
     supplied = cls(0, length=4, verify=True).physics_model
-    actor = cls(1, verify=True, physics_model=supplied)
-    actor.load_from_template(template)
-    assert actor.physics_model is supplied
+    participant = cls(1, verify=True, physics_model=supplied)
+    participant.load_from_template(template)
+    assert participant.physics_model is supplied
 
 
 @pytest.mark.parametrize("kind", [Vehicle, Cyclist, Pedestrian])
@@ -164,59 +164,32 @@ def test_state_setters_refresh_derived_values():
     assert state.speed == pytest.approx(2**0.5)
 
 
-def test_is_active_is_exact_not_a_range():
-    """A participant is active only where it actually has a state.
+def test_activity_requires_an_observed_frame():
+    assert Vehicle(1, trajectory=None).is_active(0) is False
+    track = Trajectory(0)
+    participant = Vehicle(0, "vehicle", trajectory=track, length=4.5, width=1.8)
+    assert participant.is_active(None) is False
+    assert participant.is_active(0) is False
 
-    Trajectories carry gaps (parsers drop invalid frames), so a timestamp that
-    merely falls between the first and the last one must not count as active.
-    """
-    trajectory = Trajectory(id_=0)
-    trajectory.add_state(State(0, 0, 0, 0))
-    trajectory.add_state(State(100, 1, 0, 0))
-    trajectory.add_state(State(300, 3, 0, 0))  # frame 200 is missing
-    participant = Vehicle(0, "vehicle", trajectory=trajectory, length=4.5, width=1.8)
-
+    observed = (0, 100, 300)
+    for frame in observed:
+        track.add_state(State(frame, frame / 100, 0, 0))
     assert participant.is_active(None) is True
-    assert participant.is_active(0) is True
-    assert participant.is_active(100) is True
-    assert participant.is_active(300) is True
+    assert all(participant.is_active(frame) is True for frame in observed)
     assert participant.is_active(200) is False
     assert participant.is_active(400) is False
 
 
-def test_is_active_on_empty_participant_is_false():
-    """An empty or trajectory-less participant is never active."""
-    empty = Vehicle(0, "vehicle", trajectory=Trajectory(id_=0))
-    assert empty.is_active(None) is False
-    assert empty.is_active(0) is False
-
-    disconnected = Vehicle(1, "vehicle", trajectory=None)
-    assert disconnected.is_active(0) is False
-
-
-def test_trajectory_edge_cases():
-    """Test edge cases in Trajectory class."""
-    import numpy as np
-
-    trajectory = Trajectory(id_=0)
-
-    # Test empty trajectory properties
+def test_empty_trajectory():
+    trajectory = Trajectory(0)
     assert trajectory.frames == []
     assert trajectory.history_states == {}
-    assert trajectory.initial_state is None
-    assert trajectory.last_state is None
-    assert trajectory.first_frame is None
-    assert trajectory.last_frame is None
-    # average_speed returns np.nan for empty trajectory
+    assert trajectory.initial_state is trajectory.last_state is None
+    assert trajectory.first_frame is trajectory.last_frame is None
     assert np.isnan(trajectory.average_speed)
-
-    # Test get_state on empty trajectory
+    assert trajectory.get_trace() == []
     with pytest.raises(KeyError):
         trajectory.get_state(0)
-
-    # Test get_trace on empty trajectory
-    assert trajectory.get_trace() == []
-
     with pytest.raises(ValueError, match="not a valid State object"):
         trajectory.add_state(None)
 
@@ -250,36 +223,36 @@ def test_participant_get_states():
         participant.get_states(frame_range=(100,))
 
 
-@pytest.mark.parametrize("kwargs", [{}, {"length": 4, "driven_mode": "AWD"}])
-def test_vehicle_requires_a_model_when_automatic_verification_is_unavailable(kwargs):
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"length": 4, "driven_mode": "AWD"}], ids=["missing-length", "awd"]
+)
+def test_vehicle_verification_requires_a_model(kwargs):
     with pytest.raises(ValueError, match="requires a physics model"):
         Vehicle(0, verify=True, **kwargs)
 
 
 @pytest.mark.parametrize(
-    "dimensions, footprint, swept",
+    "dimensions, end_y, footprint, swept",
     [
-        ({"length": 4, "width": 2}, (3, 5, 7, 7), (4, 5, 7, 7)),
-        ({"length": 3}, (3.5, 4.5, 6.5, 7.5), (3.5, 4.5, 7.5, 7.5)),
-        ({"width": 1.5}, (4.25, 5.25, 5.75, 6.75), (4.25, 5.25, 6.75, 6.75)),
+        ({"length": 4, "width": 2}, 6, (3, 5, 7, 7), (4, 5, 7, 7)),
+        ({"length": 3}, 6, (3.5, 4.5, 6.5, 7.5), (3.5, 4.5, 7.5, 7.5)),
+        ({"width": 1.5}, 6, (4.25, 5.25, 5.75, 6.75), (4.25, 5.25, 6.75, 6.75)),
+        ({}, 8, None, None),
     ],
+    ids=["rectangle", "length-only", "width-only", "centerline"],
 )
-def test_other_uses_one_known_dimension_for_a_square(dimensions, footprint, swept):
-    actor = Other(0, **dimensions)
-    actor.add_state(State(0, x=5, y=6, heading=0))
-    actor.add_state(State(100, x=6, y=6, heading=0))
-    pose, trace = actor.get_pose(0), actor.get_trace()
-    assert isinstance(pose, LinearRing) and pose.bounds == pytest.approx(footprint)
-    assert isinstance(trace, LinearRing) and trace.bounds == pytest.approx(swept)
-
-
-def test_other_without_dimensions_keeps_the_centerline():
-    actor = Other(0)
-    actor.add_state(State(0, x=5, y=6))
-    actor.add_state(State(100, x=6, y=8))
-    assert actor.geometry is None
-    assert actor.get_pose(0) == Point(5, 6)
-    assert actor.get_trace() == LineString([(5, 6), (6, 8)])
+def test_other_geometry_by_known_dimensions(dimensions, end_y, footprint, swept):
+    participant = Other(0, **dimensions)
+    participant.add_state(State(0, x=5, y=6))
+    participant.add_state(State(100, x=6, y=end_y))
+    pose, trace = participant.get_pose(0), participant.get_trace()
+    if dimensions:
+        assert isinstance(pose, LinearRing) and pose.bounds == pytest.approx(footprint)
+        assert isinstance(trace, LinearRing) and trace.bounds == pytest.approx(swept)
+    else:
+        assert participant.geometry is None
+        assert pose == Point(5, 6)
+        assert trace == LineString([(5, 6), (6, 8)])
 
 
 @pytest.mark.integration
@@ -307,8 +280,8 @@ def test_verified_updates_are_atomic(kind):
     first, last = State(0, speed=1), State(100, x=0.1, speed=1)
     track.add_state(first)
     track.add_state(last)
-    actor = kind(0, length=2, width=1, max_speed=10, verify=True, trajectory=track)
-    pose = actor.get_pose()
+    participant = kind(0, length=2, width=1, max_speed=10, verify=True, trajectory=track)
+    pose = participant.get_pose()
     replacement = Trajectory(0, fps=10)
     replacement.add_state(first)
     replacement.add_state(last)
@@ -317,19 +290,19 @@ def test_verified_updates_are_atomic(kind):
     jump = State(200, x=10.1, speed=1)
     replacement.add_state(jump)
     with pytest.raises(RuntimeError, match="Invalid state"):
-        actor.add_state(jump)
+        participant.add_state(jump)
     with pytest.raises(RuntimeError, match="Invalid trajectory"):
-        actor.bind_trajectory(replacement)
-    assert actor.trajectory is track
-    assert actor.get_states() == [first, last]
-    assert actor.get_pose() == pose
+        participant.bind_trajectory(replacement)
+    assert participant.trajectory is track
+    assert participant.get_states() == [first, last]
+    assert participant.get_pose() == pose
     assert replacement.frames == [0, 100, 200]
 
-    actor.reset(first)
-    actor.add_state(last)
-    assert actor.current_state is last
+    participant.reset(first)
+    participant.add_state(last)
+    assert participant.current_state is last
     incomplete = Trajectory(0, fps=10)
     incomplete.add_state(State(0))
     incomplete.add_state(State(100, x=0.1))
     with pytest.raises(RuntimeError, match="Invalid trajectory"):
-        actor.bind_trajectory(incomplete)
+        participant.bind_trajectory(incomplete)
