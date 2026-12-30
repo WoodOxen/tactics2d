@@ -104,10 +104,9 @@ function parseOptionalText(value) {
 class SensorView {
   constructor(sensor) {
     this.id = sensor.id;
-    this.perceptionRange = sensor.perception_range || 50;
-    this.viewportAspect = sensor.viewport_aspect || DEFAULT_VIEWPORT_ASPECT;
     this.roadObjects = new Map();
     this.participantObjects = new Map();
+    this.needsRender = false;
 
     this.element = document.createElement("section");
     this.element.className = "sensor-view";
@@ -136,10 +135,9 @@ class SensorView {
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.element);
-    this.updateView(sensor);
   }
 
-  resize() {
+  resize(draw = true) {
     const containerWidth = Math.max(1, this.element.clientWidth);
     const containerHeight = Math.max(1, this.element.clientHeight);
     const containerAspect = containerWidth / containerHeight;
@@ -156,25 +154,27 @@ class SensorView {
     this.viewport.style.height = `${height}px`;
     this.renderer.setSize(width, height, false);
     this.updateCameraBounds();
-    this.render();
+    if (draw) this.render();
+    else this.needsRender = true;
   }
 
-  disposeObject(mesh) {
+  removeObject(objects, id) {
+    const mesh = objects.get(id);
     if (!mesh) return;
+    objects.delete(id);
+    this.scene.remove(mesh);
     if (mesh.geometry) mesh.geometry.dispose();
     if (mesh.material) mesh.material.dispose();
   }
 
+  clearObjects() {
+    for (const id of this.roadObjects.keys()) this.removeObject(this.roadObjects, id);
+    for (const id of this.participantObjects.keys()) this.removeObject(this.participantObjects, id);
+  }
+
   dispose() {
     this.resizeObserver.disconnect();
-    this.roadObjects.forEach((mesh) => {
-      this.scene.remove(mesh);
-      this.disposeObject(mesh);
-    });
-    this.participantObjects.forEach((mesh) => {
-      this.scene.remove(mesh);
-      this.disposeObject(mesh);
-    });
+    this.clearObjects();
     this.renderer.dispose();
     this.element.remove();
   }
@@ -189,13 +189,21 @@ class SensorView {
     this.camera.updateProjectionMatrix();
   }
 
-  updateView(sensor) {
-    const position = sensor.position || [0, 0];
-    this.perceptionRange = sensor.perception_range || this.perceptionRange;
-    this.viewportAspect = sensor.viewport_aspect || this.viewportAspect;
-    this.camera.position.set(position[0], position[1], this.perceptionRange * 4);
-    this.camera.rotation.set(0, 0, sensor.yaw || 0);
-    this.updateCameraBounds();
+  updateView(sensor, replace) {
+    // Omitted camera fields persist across deltas, but not across snapshots.
+    const { position, rotation } = this.camera;
+    const [x, y] = sensor.position ?? (replace ? [0, 0] : [position.x, position.y]);
+    this.perceptionRange = sensor.perception_range || (replace ? 50 : this.perceptionRange);
+    position.set(x, y, this.perceptionRange * 4);
+    rotation.set(0, 0, sensor.yaw ?? (replace ? 0 : rotation.z));
+
+    const aspect = sensor.viewport_aspect || (replace ? DEFAULT_VIEWPORT_ASPECT : this.viewportAspect);
+    if (aspect === this.viewportAspect) {
+      this.updateCameraBounds();
+    } else {
+      this.viewportAspect = aspect;
+      this.resize(false);
+    }
   }
 
   createPolygon(element) {
@@ -227,22 +235,13 @@ class SensorView {
   }
 
   replaceObject(targetMap, id, mesh) {
-    const existing = targetMap.get(id);
-    if (existing) {
-      this.scene.remove(existing);
-      this.disposeObject(existing);
-    }
+    this.removeObject(targetMap, id);
     targetMap.set(id, mesh);
     this.scene.add(mesh);
   }
 
   updateRoadElements(mapData) {
-    (mapData.road_id_to_remove || []).forEach((id) => {
-      const existing = this.roadObjects.get(id);
-      if (!existing) return;
-      this.scene.remove(existing);
-      this.roadObjects.delete(id);
-    });
+    for (const id of mapData.road_id_to_remove || []) this.removeObject(this.roadObjects, id);
 
     (mapData.road_elements || []).forEach((element) => {
       let mesh = null;
@@ -253,12 +252,9 @@ class SensorView {
   }
 
   updateParticipants(participantData) {
-    (participantData.participant_id_to_remove || []).forEach((id) => {
-      const existing = this.participantObjects.get(id);
-      if (!existing) return;
-      this.scene.remove(existing);
-      this.participantObjects.delete(id);
-    });
+    for (const id of participantData.participant_id_to_remove || []) {
+      this.removeObject(this.participantObjects, id);
+    }
 
     (participantData.participants || []).forEach((participant) => {
       let mesh = this.participantObjects.get(participant.id);
@@ -280,16 +276,19 @@ class SensorView {
     });
   }
 
-  update(sensor) {
+  update(sensor, replace = false) {
+    // A recovery snapshot has no removal lists. Reuse the WebGL context.
+    if (replace) this.clearObjects();
     this.label.textContent = `${sensor.id} ${sensor.frame ?? ""}`;
     if (sensor.map_data) this.updateRoadElements(sensor.map_data);
     if (sensor.participant_data) this.updateParticipants(sensor.participant_data);
-    this.updateView(sensor);
-    this.render();
+    this.updateView(sensor, replace);
+    this.needsRender = true;
   }
 
   render() {
     this.renderer.render(this.scene, this.camera);
+    this.needsRender = false;
   }
 }
 
@@ -780,8 +779,7 @@ class RenderManager {
     this.sensors = new Map();
     this.layout = "grid";
     this.userLayout = null;
-    this.pendingFrames = new Map();
-    this.frameScheduled = false;
+    this.pendingFrame = null;
     this.renderedFrames = 0;
     this.fpsFrames = 0;
     this.lastFpsAt = performance.now();
@@ -803,13 +801,15 @@ class RenderManager {
     });
   }
 
-  setLayout(layout) {
-    this.layout = layout === "master" || layout === "hierarchical" ? "master" : "grid";
+  setLayout(layout, draw = true) {
+    const next = layout === "master" || layout === "hierarchical" ? "master" : "grid";
+    if (next === this.layout) return;
+    this.layout = next;
     this.container.classList.toggle("is-master", this.layout === "master");
     document.querySelectorAll("[data-layout]").forEach((button) => {
       button.classList.toggle("is-active", button.dataset.layout === this.layout);
     });
-    this.sensors.forEach((sensor) => sensor.resize());
+    this.sensors.forEach((sensor) => sensor.resize(draw));
   }
 
   connect() {
@@ -837,55 +837,54 @@ class RenderManager {
     if (message.type === "frame.update") this.queueFrame(message);
   }
 
-  queueFrame(message) {
-    // Concurrent publishers (multiple environments) interleave their frames;
-    // coalescing per stream keeps one publisher from starving another.
-    const streamKey = message.payload?.sensors?.[0]?.id ?? "__global__";
-    if (this.pendingFrames.has(streamKey)) this.browserDroppedFrames += 1;
-    this.pendingFrames.set(streamKey, message);
-    if (this.frameScheduled) return;
-
-    this.frameScheduled = true;
-    window.requestAnimationFrame(() => this.renderPendingFrames());
+  queueFrame({ payload, frame_id, seq }) {
+    // Each delta depends on its predecessor. Apply in wire order, coalesce only draws.
+    const scheduled = this.pendingFrame !== null;
+    this.updateFrame(payload);
+    this.pendingFrame = { frame_id, seq, socket: this.socket };
+    if (!scheduled) window.requestAnimationFrame(() => this.renderPendingFrames());
   }
 
   renderPendingFrames() {
-    this.frameScheduled = false;
-    const pending = this.pendingFrames;
-    this.pendingFrames = new Map();
-
-    pending.forEach((message) => {
-      this.updateFrame(message.payload, message.frame_id, message.seq);
-      this.recordRenderedFrame(message.frame_id);
+    const { frame_id, seq, socket } = this.pendingFrame;
+    this.pendingFrame = null;
+    this.sensors.forEach((view) => {
+      if (view.needsRender) view.render();
     });
+    this.recordRenderedFrame(frame_id);
+
+    // The global sequence covers all updates drawn together, across publishers.
+    if (socket === this.socket && socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: "render.ack", frame_id, seq }));
+    }
   }
 
-  updateFrame(payload, frameId, seq) {
+  updateFrame(payload) {
+    const sensors = payload.sensors || [];
+    if (sensors.some((sensor) => this.sensors.get(sensor.id)?.needsRender)) {
+      this.browserDroppedFrames += 1;
+    }
     // Frame payloads carry a default layout; an explicit user/API choice wins over it.
-    if (payload.layout && !this.userLayout) this.setLayout(payload.layout);
+    if (payload.layout && !this.userLayout) this.setLayout(payload.layout, false);
     (payload.sensor_id_to_remove || []).forEach((sensorId) => this.removeSensor(sensorId));
 
     const activeSensorIds = new Set();
-    (payload.sensors || []).forEach((sensor) => {
+    sensors.forEach((sensor) => {
       activeSensorIds.add(sensor.id);
       let sensorView = this.sensors.get(sensor.id);
+      const replace = !sensorView || payload.replace_state;
       if (!sensorView) {
         sensorView = new SensorView(sensor);
         this.sensors.set(sensor.id, sensorView);
         this.container.appendChild(sensorView.element);
-        sensorView.resize();
       }
-      sensorView.update(sensor);
+      sensorView.update(sensor, replace);
     });
 
-    if (payload.remove_missing_sensors !== false) {
+    if (payload.replace_state || payload.remove_missing_sensors !== false) {
       Array.from(this.sensors.keys()).forEach((sensorId) => {
         if (!activeSensorIds.has(sensorId)) this.removeSensor(sensorId);
       });
-    }
-
-    if (this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify({ type: "render.ack", frame_id: frameId, seq }));
     }
   }
 

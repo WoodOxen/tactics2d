@@ -244,7 +244,12 @@ such as Matplotlib. See [Recording output](#recording-output).
 `max_fps` limits publishing to 1–100 Hz. By default, `FrontendRenderer` waits
 for a browser acknowledgement or timeout and can drop frames while busy.
 Set `wait_ack=False` to publish without waiting, or `drop_if_busy=False` to
-disable the server's busy check. The browser can still skip intermediate frames.
+disable the server's busy check. The browser applies updates in order and can
+draw several updates in one refresh. If the server skips delivery, it keeps
+applying changes and sends a complete snapshot when the browser acknowledges
+the previous frame or the next frame is sent. This also covers the final frame.
+When replaying a recording with `send_frame(**row["payload"])`, a snapshot
+marked `replace_state=True` replaces all sensor streams, including their map objects.
 
 ## Unified Display Backend
 

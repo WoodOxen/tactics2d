@@ -68,10 +68,169 @@ def test_frontend_frame_drop_when_browser_is_busy(client):
 
         assert websocket.receive_json()["frame_id"] == 10
         websocket.send_json({"type": "render.ack", "frame_id": 10})
+        assert websocket.receive_json()["frame_id"] == 11
+        health = client.get("/health").json()
+        assert health["last_frame_id"] == 11
+        assert health["render_busy"] is True
+        websocket.send_json({"type": "render.ack", "frame_id": 11})
 
     health = client.get("/health").json()
-    assert health["last_ack"] == 10
+    assert health["last_ack"] == 11
     assert health["render_busy"] is False
+
+
+def test_dropped_deltas_reach_live_and_reconnecting_clients(tmp_path):
+    """Only the dropped frame moves the camera from road A to B and removes actor 0."""
+    messages = []
+
+    async def receive(text):
+        messages.append(json.loads(text))
+
+    first = {
+        "id": "camera",
+        "map_data": {"road_elements": [{"id": "A"}]},
+        "participant_data": {"participants": [{"id": 0}, {"id": "0"}]},
+    }
+    change = {
+        "id": "camera",
+        "map_data": {"road_id_to_remove": ["A"], "road_elements": [{"id": "B"}]},
+        "participant_data": {"participant_id_to_remove": [0]},
+    }
+    recording = tmp_path / "frames.jsonl"
+
+    async def exercise():
+        manager = server_module.ConnectionManager()
+        manager._clients = [SimpleNamespace(send_text=receive)]
+        manager.start_recording(recording)
+        await manager.publish_frame({"sensors": [first, {"id": "other"}]}, frame_id=0)
+        result = await manager.publish_frame(
+            {"sensors": [change], "remove_missing_sensors": False}, frame_id=40, drop_if_busy=True
+        )
+        assert result["status"] == "dropped"
+        assert len(messages) == 1
+        manager.record_ack(0, messages[0]["seq"])
+        # A concurrent publisher sends the next frame, with no camera delta.
+        payload = {"sensors": [{"id": "other"}], "remove_missing_sensors": False}
+        await manager.publish_frame(payload, frame_id=80, drop_if_busy=True)
+        manager.stop_recording()
+        return manager
+
+    manager = asyncio.run(exercise())
+    assert len(messages) == 2
+    latest = messages[-1]
+    assert latest["frame_id"] == 80
+    assert latest["payload"]["replace_state"] is True
+    assert latest == manager._last_snapshot_message
+    sensors = {sensor["id"]: sensor for sensor in latest["payload"]["sensors"]}
+    assert set(sensors) == {"camera", "other"}
+    assert sensors["camera"]["map_data"]["road_elements"] == [{"id": "B"}]
+    assert sensors["camera"]["participant_data"]["participants"] == [{"id": "0"}]
+    records = [json.loads(line) for line in recording.read_text().splitlines()]
+    assert [row["frame_id"] for row in records] == [0, 40, 80]
+    assert records[1]["payload"]["sensors"] == [change]
+    assert records[2]["payload"]["sensors"] == [{"id": "other"}]
+
+
+def test_last_dropped_frame_seeds_reconnect_and_recording(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("TACTICS2D_RECORD_DIR", str(tmp_path))
+    with client.websocket_connect("/ws") as websocket:
+        assert websocket.receive_json()["type"] == "client.count"
+        initial = {"frame": 0, "layout": "master", "sensors": [{"id": "a"}, {"id": "b"}]}
+        client.post("/api/frame", json=initial)
+        first = websocket.receive_json()
+        change = {
+            "frame": 1,
+            "sensor_id_to_remove": ["b"],
+            "remove_missing_sensors": False,
+            "drop_if_busy": True,
+        }
+        assert client.post("/api/frame", json=change).json()["status"] == "dropped"
+        client.post("/api/record/start", json={"name": "seed"})
+        websocket.send_json({"type": "render.ack", "frame_id": 0, "seq": first["seq"]})
+        latest = websocket.receive_json()
+        assert client.post("/api/record/stop").json()["frames"] == 1
+
+    assert latest["frame_id"] == 1
+    assert latest["payload"]["layout"] == "master"
+    assert latest["payload"]["replace_state"] is True
+    assert [s["id"] for s in latest["payload"]["sensors"]] == ["a"]
+    seed = json.loads((tmp_path / "seed.jsonl").read_text())
+    assert seed["frame_id"] == 1
+    assert seed["payload"] == latest["payload"]
+    with client.websocket_connect("/ws") as websocket:
+        assert websocket.receive_json()["type"] == "client.count"
+        assert websocket.receive_json() == latest
+
+    # A recorded snapshot must also replace stale objects in a reused sensor.
+    stale = {"id": "a", "map_data": {"road_elements": [{"id": "old"}]}}
+    client.post("/api/frame", json={"frame": 2, "sensors": [stale]})
+    renderer = frontend.FrontendRenderer()
+    renderer._post = lambda path, payload: client.post(path, json=payload).json()
+    assert renderer.send_frame(**seed["payload"])["status"] == "ok"
+    with client.websocket_connect("/ws") as websocket:
+        assert websocket.receive_json()["type"] == "client.count"
+        assert websocket.receive_json()["payload"] == seed["payload"]
+
+
+def test_render_ack_covers_coalesced_frames():
+    async def exercise():
+        manager = server_module.ConnectionManager()
+        manager._clients = [object()]
+        waits = [asyncio.create_task(manager.wait_for_ack(seq, 0.1)) for seq in (1, 2)]
+        await asyncio.sleep(0)
+        manager.record_ack(20, 2)
+        manager.record_ack(10, 1)
+        assert manager.last_ack == 20
+        assert await asyncio.gather(*waits) == [True, True]
+        assert not await manager.wait_for_ack(3, 0)
+        assert not manager._ack_events
+
+    asyncio.run(exercise())
+
+
+def test_reconnect_before_ack_consumes_the_pending_snapshot_once(client):
+    with client.websocket_connect("/ws") as websocket:
+        assert websocket.receive_json()["type"] == "client.count"
+        client.post("/api/frame", json={"frame": 0, "sensors": [{"id": "a"}]})
+        assert websocket.receive_json()["frame_id"] == 0
+        last = {"frame": 1, "sensors": [{"id": "b"}], "drop_if_busy": True}
+        assert client.post("/api/frame", json=last).json()["status"] == "dropped"
+
+    with client.websocket_connect("/ws") as websocket:
+        assert websocket.receive_json()["type"] == "client.count"
+        snapshot = websocket.receive_json()
+        assert snapshot["frame_id"] == 1
+        assert client.get("/health").json()["last_frame_id"] == 1
+        websocket.send_json({"type": "render.ack", "frame_id": 1, "seq": snapshot["seq"]})
+        client.post("/api/frame", json={"frame": 2, "sensors": [{"id": "b"}]})
+        assert websocket.receive_json()["frame_id"] == 2
+
+
+def test_slow_browser_does_not_reorder_deltas_for_other_clients():
+    async def exercise():
+        blocked = asyncio.Event()
+        release = asyncio.Event()
+        received = []
+
+        async def slow(text):
+            if json.loads(text)["seq"] == 1:
+                blocked.set()
+                await release.wait()
+
+        async def fast(text):
+            received.append(json.loads(text)["seq"])
+
+        manager = server_module.ConnectionManager()
+        manager._clients = [SimpleNamespace(send_text=slow), SimpleNamespace(send_text=fast)]
+        first = asyncio.create_task(manager.publish_frame({}, frame_id=0))
+        await blocked.wait()
+        second = asyncio.create_task(manager.publish_frame({}, frame_id=1))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(first, second)
+        assert received == [1, 2]
+
+    asyncio.run(exercise())
 
 
 def test_concurrent_streams_ack_by_sequence_and_merge_snapshots(client):
@@ -101,6 +260,11 @@ def test_concurrent_streams_ack_by_sequence_and_merge_snapshots(client):
         assert response.json()["status"] == "dropped"
 
         websocket.send_json({"type": "render.ack", "frame_id": 0, "seq": message_b["seq"]})
+        replacement = websocket.receive_json()
+        assert replacement["frame_id"] == 1
+        assert replacement["payload"]["replace_state"] is True
+        assert client.get("/health").json()["render_busy"] is True
+        websocket.send_json({"type": "render.ack", "frame_id": 1, "seq": replacement["seq"]})
         for _ in range(100):
             if not client.get("/health").json()["render_busy"]:
                 break
