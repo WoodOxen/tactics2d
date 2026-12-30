@@ -16,11 +16,16 @@ from shapely.affinity import affine_transform, rotate
 from shapely.geometry import LineString, Polygon
 from shapely.validation import make_valid
 
-from tactics2d.geometry import circle, polyline
+from tactics2d.geometry import polyline
 from tactics2d.interpolator import ParamPoly3, Spiral
 from tactics2d.map.element import Area, Junction, Lane, Map, RoadLine
 
 from .xodr_topology import link_road_lanes, link_roads
+
+
+def _station_count(length_m: float) -> int:
+    """Include both reference stations with at most 0.1 m between them."""
+    return max(2, int(np.ceil(length_m / 0.1)) + 1)
 
 
 def _eval_cubic_poly(records: list, s_arr, s_key: str = "s") -> np.ndarray:
@@ -262,7 +267,7 @@ class XODRParser:
         if L <= 0.0:
             return np.array([[x0, y0]]), np.zeros(1)
 
-        n = max(2, int(L / 0.1) + 1)
+        n = _station_count(L)
         s_arr = np.linspace(0.0, L, n)
         cos_hdg, sin_hdg = np.cos(hdg), np.sin(hdg)
         pts = np.column_stack((x0 + s_arr * cos_hdg, y0 + s_arr * sin_hdg))
@@ -290,9 +295,7 @@ class XODRParser:
             return np.array([[x0, y0]]), np.array([k0])
 
         gamma = (k1 - k0) / L
-        pts = Spiral.get_curve(
-            L, [x0, y0], hdg, k0, gamma, n_interpolation=max(2, int(np.ceil(L / 0.1)) + 1)
-        )
+        pts = Spiral.get_curve(L, [x0, y0], hdg, k0, gamma, n_interpolation=_station_count(L))
         return pts, np.linspace(k0, k1, len(pts))
 
     def _sample_arc(self, node: ET.Element) -> tuple[np.ndarray, np.ndarray]:
@@ -315,25 +318,9 @@ class XODRParser:
         if abs(k) < 1e-9:
             return self._sample_line(node)
 
-        r = abs(1.0 / k)
-        center, radius = circle.Circle.get_circle(
-            tangent_point=np.array([x0, y0]),
-            tangent_heading=hdg,
-            radius=r,
-            side="L" if k > 0 else "R",
-        )
-        arc_angle = L / radius
-        start_angle = hdg - np.pi / 2.0 * np.sign(k)
-        clockwise = k < 0
-
-        pts = circle.Circle.get_arc(
-            center_point=center,
-            radius=radius,
-            delta_angle=arc_angle,
-            start_angle=start_angle,
-            clockwise=clockwise,
-            step_size=0.1,
-        )
+        # A constant-curvature spiral includes the terminal station used
+        # by _load_road. A half-open arc would assign it to an earlier point.
+        pts = Spiral.get_curve(L, [x0, y0], hdg, k, gamma=0, n_interpolation=_station_count(L))
         return pts, np.full(len(pts), k)
 
     def _sample_poly3(self, node: ET.Element) -> tuple[np.ndarray, np.ndarray]:
@@ -356,7 +343,7 @@ class XODRParser:
         p = node.find("poly3")
         a, b, c, d = (float(p.attrib[k]) for k in ("a", "b", "c", "d"))
 
-        n = max(2, int(L / 0.1) + 1)
+        n = _station_count(L)
         u = np.linspace(0.0, L, n)
         v = a + b * u + c * u**2 + d * u**3
 
@@ -412,7 +399,7 @@ class XODRParser:
             c["cV"],
             c["dV"],
             p_range,
-            n_interpolation=max(2, int(np.ceil(L / 0.1)) + 1),
+            n_interpolation=_station_count(L),
         )
 
         p_max = L if p_range == "arcLength" else 1.0

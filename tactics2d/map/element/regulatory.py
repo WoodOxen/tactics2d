@@ -56,9 +56,9 @@ class Regulatory:
     def __init__(
         self,
         id_: str,
-        relations: dict = dict(),
-        ways: dict = dict(),
-        nodes: dict = dict(),
+        relations: Optional[dict] = None,
+        ways: Optional[dict] = None,
+        nodes: Optional[dict] = None,
         type_: str = "regulatory_element",
         subtype: str = None,
         position: str = None,
@@ -87,9 +87,9 @@ class Regulatory:
             raise ValueError("The subtype of Regulatory %s is not defined!" % id_)
 
         self.id_ = id_
-        self.relations = relations
-        self.ways = ways
-        self.nodes = nodes
+        self.relations = {} if relations is None else relations
+        self.ways = {} if ways is None else ways
+        self.nodes = {} if nodes is None else nodes
         self.type_ = type_
         self.subtype = subtype
         self.position = position

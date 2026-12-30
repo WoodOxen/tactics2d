@@ -17,6 +17,28 @@ pytestmark = pytest.mark.map_element
 
 
 @pytest.mark.parametrize(
+    "make_element, side",
+    [(map_element.Lane, "left"), (lambda key: map_element.Area(key, box(0, 0, 2, 1)), "outer")],
+)
+def test_default_map_references_belong_to_one_element(make_element, side):
+    first, second = make_element(1), make_element(2)
+    first.line_ids[side].append(3)
+    first.regulatory_ids.add(4)
+    assert second.line_ids[side] == []
+    assert second.regulatory_ids == set()
+
+
+def test_default_regulatory_members_do_not_leak_between_signs():
+    first, second = (map_element.Regulatory(i, subtype="stop_sign") for i in (1, 2))
+    first.ways[3] = "refers"
+    first.nodes[4] = "refers"
+    first.relations[5] = "refers"
+    assert first.applies_to_lane(3)
+    assert not second.applies_to_lane(3)
+    assert second.nodes == second.relations == {}
+
+
+@pytest.mark.parametrize(
     "speed,unit,expected",
     [
         (None, "km/h", None),
@@ -147,6 +169,19 @@ def test_rejected_centerline_preserves_projection(invalid, error, message):
     assert lane.geometry is None
     assert lane.centerline() is lane.centerline(None) is line
     assert lane.project_point((1, 2)).s == pytest.approx(line.length / 2)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_lane_projection_uses_travel_direction_and_finite_endpoints(reverse):
+    points = [(0, 0), (10, 0)]
+    lane = map_element.Lane("A", centerline=LineString(points[::-1] if reverse else points))
+    # The query is 3 m past the eastern endpoint and 4 m north of it.
+    result = lane.project_point((13, 4))
+    assert result.s == pytest.approx(0 if reverse else 10)
+    assert result.point.coords[0] == pytest.approx((10, 0))
+    assert result.distance == pytest.approx(5)
+    assert result.d == pytest.approx(-5 if reverse else 5)
+    assert np.cos(result.heading) == pytest.approx(-1 if reverse else 1)
 
 
 def test_junction():

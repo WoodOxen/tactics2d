@@ -97,8 +97,8 @@ class Lane:
         left_side: LineString = None,
         right_side: LineString = None,
         geometry: LinearRing = None,
-        line_ids: set = dict(left=[], right=[]),
-        regulatory_ids: set = set(),
+        line_ids: Optional[dict] = None,
+        regulatory_ids: Optional[set] = None,
         type_: str = "lanelet",
         subtype: str = None,
         color: Any = None,
@@ -118,7 +118,7 @@ class Lane:
             left_side (LineString, optional): The left side of the lane. Defaults to None.
             right_side (LineString, optional): The right side of the lane. Defaults to None.
             geometry (LinearRing, optional): The geometry of the lane. This parameter only takes effect when the `left_side` or `right_side` is None. Defaults to None.
-            line_ids (set, optional): The ids of the lines that make up the lane.
+            line_ids (dict, optional): Road line IDs on the left and right in travel direction.
             regulatory_ids (set, optional): The ids of the regulations that apply to the lane.
             type_ (str, optional): The type of the lane.
             subtype (str, optional): The subtype of the lane. Defaults to None.
@@ -136,8 +136,8 @@ class Lane:
         self.id_ = id_
         self.left_side = left_side
         self.right_side = right_side
-        self.line_ids = line_ids
-        self.regulatory_ids = regulatory_ids
+        self.line_ids = {"left": [], "right": []} if line_ids is None else line_ids
+        self.regulatory_ids = set() if regulatory_ids is None else regulatory_ids
         self.type_ = type_
         self.subtype = subtype
         self.color = color
@@ -290,8 +290,10 @@ class Lane:
         """Project a point onto the lane centerline.
 
         Returns:
-            LaneProjection: ``s`` is the distance along the centerline, ``d`` is
-            the signed lateral offset, and ``distance`` is ``abs(d)``.
+            LaneProjection: ``s`` is distance along the centerline in metres.
+            ``heading`` is its travel tangent in radians. ``d`` is the signed
+            distance in metres, positive to the left. At a clamped endpoint
+            its magnitude includes any longitudinal overshoot.
         """
 
         centerline = self.centerline()
@@ -371,6 +373,17 @@ class Lane:
                 self.left_neighbors.update(id_)
             elif relationship == LaneRelationship.RIGHT_NEIGHBOR:
                 self.right_neighbors.update(id_)
+
+
+def _lane_id_key(lane_id):
+    """Keep numeric IDs in numeric order and distinct from textual IDs."""
+    return isinstance(lane_id, str), lane_id
+
+
+def _lane_level(lane):
+    """Normalize elevation tags from numeric and string map formats."""
+    tags = lane.custom_tags or {}
+    return str(tags.get("layer", 0)), str(tags.get("level", 0))
 
 
 def link_lanes(predecessor: Lane, successor: Lane) -> None:

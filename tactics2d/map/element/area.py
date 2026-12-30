@@ -3,7 +3,7 @@
 
 """Area implementation."""
 
-from typing import Any, Tuple
+from typing import Any, Optional, Tuple
 
 from shapely.geometry import Polygon
 
@@ -51,8 +51,8 @@ class Area:
         self,
         id_: str,
         geometry: Polygon,
-        line_ids: dict = dict(inner=[], outer=[]),
-        regulatory_ids: set = set(),
+        line_ids: Optional[dict] = None,
+        regulatory_ids: Optional[set] = None,
         type_: str = "multipolygon",
         subtype: str = None,
         color: Any = None,
@@ -82,8 +82,8 @@ class Area:
         """
         self.id_ = id_
         self.geometry = geometry
-        self.line_ids = line_ids
-        self.regulatory_ids = regulatory_ids
+        self.line_ids = {"inner": [], "outer": []} if line_ids is None else line_ids
+        self.regulatory_ids = set() if regulatory_ids is None else regulatory_ids
         self.type_ = type_
         self.subtype = subtype
         self.color = color

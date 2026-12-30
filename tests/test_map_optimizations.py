@@ -201,6 +201,25 @@ def test_batch_preserves_query_order_when_lane_geometry_returns():
 
 
 @pytest.mark.map_element
+def test_nearest_lane_search_does_not_stop_at_a_bounding_box():
+    road = Map()
+    road.add_lane(Lane("bend", centerline=LineString([(-50, 0), (-50, 50), (50, 50)])))
+    road.add_lane(Lane("straight", centerline=LineString([(-10, 21), (10, 21)])))
+    assert road.find_nearest_lane((0, 0), strict_radius=True) is None
+    assert road.find_nearest_lane((0, 0)) == "straight"
+    assert road.find_nearest_lane((0, 0), ["bend"]) == "bend"
+
+
+@pytest.mark.map_element
+def test_zero_radius_matches_an_exact_pose_on_the_centerline():
+    road = Map()
+    road.add_lane(Lane(0, centerline=LineString([(0, 0), (10, 0)])))
+    assert road.query_point((5, 0), buffer=0) == [0]
+    assert road.find_lane_at_pose(5, 0, 0, radius=0) == (0, 5)
+    assert road.find_lane_at_pose(5, 0, np.pi, radius=0) is None
+
+
+@pytest.mark.map_element
 def test_lane_matching_includes_centerlines_without_an_outline():
     map_ = Map()
     map_.add_node(Node("n", 10, 0))

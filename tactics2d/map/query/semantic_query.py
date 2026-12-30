@@ -13,6 +13,7 @@ from shapely.geometry import GeometryCollection, LineString, MultiPoint, Point, 
 
 from tactics2d.geometry import frenet, polyline
 from tactics2d.map.element import Map, Regulatory
+from tactics2d.map.element.lane import _lane_id_key
 
 _MOTOR_LANES = {
     "lane",
@@ -239,8 +240,11 @@ class SemanticMapQuery:
     ) -> frenet.ReferencePath | None:
         """Concatenate lane centerlines, optionally enforcing access and continuity.
 
-        With a participant, an inaccessible starting lane returns None. An
+        With a participant, an inaccessible starting lane returns None and an
         explicit route stops before the first missing or forbidden transition.
+        Without a participant, an explicit sequence joins all known lanes in
+        the given order, even across gaps. Automatic lookahead breaks ties by
+        lane ID, with integers before strings.
         """
         if not self.can_pass(lane_id, participant):
             return None
@@ -249,7 +253,7 @@ class SemanticMapQuery:
             lane_ids = [lane_id]
             while len(lane_ids) < max(1, lookahead_lanes):
                 successors = self.get_passable_successors(lane_ids[-1], participant)
-                next_lane_id = min(successors, default=None)
+                next_lane_id = min(successors, key=_lane_id_key, default=None)
                 if next_lane_id is None or next_lane_id in lane_ids:
                     break
                 lane_ids.append(next_lane_id)
@@ -623,7 +627,8 @@ class SemanticMapQuery:
             line_coords = list(line.coords)
             if not coords:
                 coords.extend(line_coords)
-            elif np.allclose(coords[-1], line_coords[0]):
+            # A joint's tolerance is in metres, independent of the map origin.
+            elif np.allclose(coords[-1], line_coords[0], rtol=0.0, atol=1e-8):
                 coords.extend(line_coords[1:])
             else:
                 coords.extend(line_coords)

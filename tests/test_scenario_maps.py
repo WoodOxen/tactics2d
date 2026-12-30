@@ -98,10 +98,10 @@ def test_centerline_only_roundtrip(tmp_path, roi):
     assert local.boundary == pytest.approx((0, 50, 0, 0))
 
 
-def _lanelet_map(left, right):
+def _lanelet_map(left, right, lane_id=33):
     road = Map()
     lane = Lane(
-        33,
+        lane_id,
         LineString(left),
         LineString(right),
         line_ids={"left": [11], "right": [12]},
@@ -112,6 +112,16 @@ def _lanelet_map(left, right):
     road.add_roadline(RoadLine(12, lane.right_side))
     road.add_lane(lane)
     return road
+
+
+@pytest.mark.filterwarnings("error::UserWarning")
+def test_lanelet_repair_does_not_warn_about_replacing_its_own_lane():
+    lane_id = "north\nbound"
+    road = _lanelet_map([(0, 2), (-5, 2), (0, 2), (9, 2)], [(0, 0), (9, 0)], lane_id)
+    fixed, (change,) = repair_lanelet_map(road)
+    assert change["lane_id"] == lane_id
+    with pytest.warns(UserWarning):
+        fixed.add_lane(fixed.lanes[lane_id])
 
 
 def test_lanelet_backtrack_preserves_marks_and_extent():

@@ -188,6 +188,18 @@ def test_short_connector_and_non_sampled_section_boundaries(tmp_path):
     assert route.lane_ids == [entry.id_, connector.id_, exit_.id_]
 
 
+@pytest.mark.parametrize("curvature", [0.1, -0.1])
+@pytest.mark.parametrize("length", [0.08, 1.05])
+def test_arc_reaches_its_signed_terminal_station(tmp_path, curvature, length):
+    section = _section(0, right=_lane(-1))
+    road = _road(1, section, length=length).replace("<line/>", f'<arc curvature="{curvature}"/>')
+    _, lanes = _network(tmp_path, road)
+    # The left side of lane -1 follows the reference arc, whose initial tangent points east.
+    angle = curvature * length
+    expected = sin(angle) / curvature, (1 - cos(angle)) / curvature
+    assert lanes["1", 0, -1].left_side.coords[-1] == pytest.approx(expected, abs=1e-10)
+
+
 def test_boundary_cleanup_preserves_curve_stations(tmp_path):
     section = _section(0, right=_lane(-1))
     parts = [

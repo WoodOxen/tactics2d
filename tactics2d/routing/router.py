@@ -40,8 +40,9 @@ class Router:
             ``(map_, from_lane, to_lane, relation)``.
         cost_kwargs: Keyword arguments forwarded to the selected built-in cost
             preset.
-        heuristic_builder: Optional A* heuristic builder. When omitted, a
-            center-point Euclidean heuristic is used.
+        heuristic_builder: Optional A* heuristic builder. Defaults to the
+            lane-center distance scaled by a lower bound on cost per metre.
+            Custom heuristics must be consistent with the chosen edge costs.
         participant: Restrict routing to lanes accessible to ``car``, ``bus``,
             ``emergency``, ``bicycle`` or ``pedestrian``. With a participant,
             each endpoint must be within 20 metres of an accessible lane.
@@ -194,10 +195,7 @@ class Router:
                 prev_idx = path_indices[path_pos - 1]
                 curr_idx = path_indices[path_pos]
                 relation_type = edge_relations.get((prev_idx, curr_idx), "successor")
-                for neighbor_idx, weight, relation in routing_graph.adjacency[prev_idx]:
-                    if neighbor_idx == curr_idx and relation == relation_type:
-                        segment_cost = weight
-                        break
+                segment_cost = float(routing_graph.csr_graph[prev_idx, curr_idx])
 
             route.segments.append(
                 RouteSegment(
@@ -214,22 +212,26 @@ class Router:
         if self.heuristic_builder is not None:
             return self.heuristic_builder(map_, routing_graph)
 
-        center_cache = {}
+        centers = np.empty((len(routing_graph.lane_ids), 2))
         for lane_id, idx in routing_graph.lane_id_to_index.items():
             centerline = map_.lanes[lane_id].centerline()
-            centerline = (
-                np.asarray(centerline.coords, dtype=float) if centerline is not None else None
-            )
-            if centerline is None or len(centerline) == 0:
-                center_cache[idx] = None
-            else:
-                center_cache[idx] = np.mean(centerline, axis=0)
+            if centerline is None or centerline.is_empty:
+                return lambda *_: 0.0
+            centers[idx] = np.mean(np.asarray(centerline.coords)[:, :2], axis=0)
+
+        # Edge costs can be in seconds or charge only the destination lane.
+        # Scaling by the smallest cost per metre bounds the estimate on every
+        # edge and, by the triangle inequality, along any route.
+        edges = routing_graph.csr_graph.tocoo(copy=False)
+        distances = np.linalg.norm(centers[edges.row] - centers[edges.col], axis=1)
+        moving = distances > 0
+        if not moving.any() or not np.isfinite(centers).all():
+            return lambda *_: 0.0
+        cost_per_m = np.min(edges.data[moving] / distances[moving])
+        if not np.isfinite(cost_per_m) or cost_per_m <= 0:
+            return lambda *_: 0.0
 
         def heuristic(src_idx: int, dst_idx: int) -> float:
-            src_center = center_cache.get(src_idx)
-            dst_center = center_cache.get(dst_idx)
-            if src_center is None or dst_center is None:
-                return 0.0
-            return float(np.linalg.norm(src_center - dst_center))
+            return float(cost_per_m * np.linalg.norm(centers[src_idx] - centers[dst_idx]))
 
         return heuristic

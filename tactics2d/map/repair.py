@@ -3,7 +3,6 @@
 
 """Recover unambiguous Lanelet2 outlines and preserve unresolved right-of-way rules."""
 
-import warnings
 from copy import deepcopy
 from itertools import chain
 
@@ -74,11 +73,7 @@ def _repair_lane(road, lane, outline, namespace):
         area_ids=area_ids,
         extra_area_m2=sum(p.area for p in extras),
     )
-    lane.left_side, lane.right_side, lane.geometry = candidates[0]
-    # Re-register the replacement so even a previously indexed map queries the new ring.
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message=r"Lane .* already exists! Replacing the lane")
-        road.add_lane(lane)
+    road._replace_lane_geometry(lane.id_, *candidates[0])
     return change
 
 
