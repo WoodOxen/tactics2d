@@ -58,6 +58,24 @@ def bulk_recording():
         gc.set_threshold(*original)
 
 
+@pytest.fixture
+def roundtrip_map():
+    """Save and reload a parsed map in a one-frame scenario with an ego vehicle."""
+    from tactics2d.participant.trajectory import State
+    from tactics2d.scenario import Scenario, ScenarioBuilder
+
+    def _roundtrip_map(map_, path):
+        vehicle = Vehicle("AV", length=4, width=2)
+        vehicle.add_state(State(frame=0, x=5, y=0, heading=0))
+        scene = ScenarioBuilder({"AV": vehicle}, map_).build(
+            start_time_ms=0, duration_s=0.1, fps=10, ego_id="AV"
+        )
+        scene.save(path)
+        return Scenario.load(path).map_
+
+    return _roundtrip_map
+
+
 @pytest.fixture(scope="session")
 def dlp_recording(trajectory_root, sample_path, tmp_path_factory):
     """Share the recording index across full and windowed reads."""

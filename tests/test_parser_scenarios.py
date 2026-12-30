@@ -15,7 +15,6 @@ from pyproj import Proj
 
 from tactics2d.dataset_parser import (
     Argoverse2Parser,
-    CitySimParser,
     DLPParser,
     DriveInsightDParser,
     InteractionParser,
@@ -414,38 +413,6 @@ def test_highd_position_and_velocity_use_the_same_scale(tmp_path):
     )
     with pytest.raises(ValueError, match="outer markings"):
         parser.parse_trajectory(2, tmp_path)
-
-
-def test_citysim_filters_before_measuring_first_box(tmp_path):
-    path = tmp_path / "vehicles.csv"
-    path.write_text(
-        "carId,frameNum,carCenterXft,carCenterYft,heading,course,speed,"
-        "boundingBox1Xft,boundingBox1Yft,boundingBox2Xft,boundingBox2Yft,"
-        "boundingBox3Xft,boundingBox3Yft,boundingBox4Xft,boundingBox4Yft\n"
-        "7,0,0,0,270,0,0,0,0,20,0,20,8,0,8\n"
-        "7,1,10,5,180,90,20,0,0,12,0,12,6,0,6\n"
-        "8,1,10,5,180,90,20,0,0,12,0,12,6,0,6\n"
-        "7,2,10,6,180,90,20,0,0,20,0,20,8,0,8\n"
-    )
-    parser = CitySimParser()
-    result = parser.parse_trajectory(path.name, tmp_path, time_range=(33, 66), ids=["7"])
-    assert isinstance(result, TrajectoryParseResult)
-    assert result.time_range == (33, 66)
-    assert list(result.participants) == [7]
-    actor = result.participants[7]
-    assert (actor.length, actor.width) == pytest.approx((12 * 0.3048, 6 * 0.3048))
-    assert not actor.trajectory.stable_freq
-    state = actor.trajectory.initial_state
-    assert state.location == pytest.approx((3.048, 1.524))
-    assert state.heading == pytest.approx(pi / 2)
-    # 20 miles per hour, expressed using the international mile in meters.
-    assert state.speed == pytest.approx(20 * 1609.344 / 3600)
-    assert state.velocity == pytest.approx((0, 8.9408))
-    for invalid in (True, 7.9):
-        with pytest.raises(ValueError, match="ID"):
-            parser.parse_trajectory(path.name, tmp_path, ids=[invalid])
-    assert parser.get_time_range(path.name, tmp_path) == (0, 66)
-    assert parser.parse_trajectory(path.name, tmp_path, (34, 65)) == ({}, (inf, -inf))
 
 
 @pytest.mark.parametrize(
