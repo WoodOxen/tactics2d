@@ -6,6 +6,7 @@
 import csv
 import json
 import math
+import re
 from pathlib import Path
 
 import polars as pl
@@ -117,6 +118,21 @@ def test_no_samples_on_grid(tmp_path):
     assert isinstance(result, TrajectoryParseResult)
     assert result.participants == {}
     assert result.time_range == parser.get_time_range(file, tmp_path) == (math.inf, -math.inf)
+
+
+@pytest.mark.parametrize("guide", ["browser_frontend.md", "browser_frontend.zh.md"])
+def test_preview_with_documented_downsampling_config(tmp_path, guide):
+    from tactics2d.display.renderers.web.preview import load_dataset_preview_scene
+
+    tutorial = Path(__file__).resolve().parents[1] / "docs" / "tutorial" / guide
+    markdown = tutorial.read_text(encoding="utf-8")
+    (example,) = re.findall(r'`(\{[^{}`]*"target_fps"[^{}`]*\})`', markdown)
+    (tmp_path / "citysim.json").write_text(example, encoding="utf-8")
+    file = recording(tmp_path, range(1, 10))
+
+    scene = load_dataset_preview_scene("CitySim", tmp_path, file, frames=3)
+
+    assert scene.frame_ids == [100, 200, 300]
 
 
 def test_preview_rejects_empty_grid(tmp_path):

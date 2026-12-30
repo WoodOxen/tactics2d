@@ -65,9 +65,10 @@ to select a scenario directly.
 ## CitySim configuration {#citysim}
 
 The preview starts at the first valid timestamp. Keep one site and source clock
-per directory. The default source rate is 30 Hz. Set `{"target_fps": 10}` in
-`citysim.json` to sample every third raw frame. Use `{"fps": 10}` for files
-already renumbered at 10 Hz.
+per directory. Without `citysim.json`, the preview assumes a 30 Hz recording.
+If you add this file beside the CSV, specify the source rate in `fps`.
+Use `{"fps": 30, "target_fps": 10}` to keep raw frames divisible by three,
+or `{"fps": 10}` for files already renumbered at 10 Hz.
 
 Map mode requires vehicle center longitude and latitude, a metric horizontal
 OpenDRIVE projection and a site calibration. Save the following example as

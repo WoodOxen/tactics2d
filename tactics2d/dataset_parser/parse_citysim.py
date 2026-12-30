@@ -108,8 +108,9 @@ class CitySimParser:
         """Read constructor options from a JSON file beside a recording.
 
         Args:
-            path: Path to a CitySim JSON configuration. The optional xodr_file
-                must be a file name in the same directory.
+            path: Path to a JSON configuration. The source rate `fps` is required
+                even for raw 30 Hz recordings. The optional `xodr_file` must be
+                a file name in the same directory.
         Raises:
             ValueError: For an invalid configuration or map name.
             OSError: If the configuration cannot be read.
