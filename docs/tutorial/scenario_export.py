@@ -59,6 +59,17 @@ def export_windows(builder, output, *, config=None, format="tactics", workers=1)
     return builder.export_config(output, config, **options)
 
 
+def screen_windows(builder, output):
+    from tactics2d.scenario import QualityRules, ScenarioCatalog
+
+    rules = QualityRules(scope="ego", min_observed_coverage=0.9, min_continuous_frames=20)
+    manifest = builder.export(output, ego_id="AV", quality_rules=rules, duration_s=4, fps=10)
+    catalog = ScenarioCatalog(manifest)
+    for batch in catalog.iter_batches(16, workers=2):
+        for scene in batch:
+            yield scene.id_, scene.quality()
+
+
 def read_first(manifest):
     import csv
 

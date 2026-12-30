@@ -20,7 +20,7 @@ from tactics2d.dataset_parser import (
 from tactics2d.map.extraction import MapFilter
 from tactics2d.map.map_config import INTERACTION_MAP_CONFIG
 from tactics2d.map.parser import OSMParser
-from tactics2d.scenario import Region, Scenario, ScenarioBuilder
+from tactics2d.scenario import QualityRules, Region, Scenario, ScenarioBuilder
 
 pytestmark = [pytest.mark.integration, pytest.mark.private_data, pytest.mark.dataset_parser]
 
@@ -104,6 +104,23 @@ def test_real_recording_windows(dataset, tmp_path, trajectory_root):
         warnings = scene.save(path)
         restored = Scenario.load(path)
         assert restored.metadata["recording_id"] == dataset
+        rules = QualityRules(
+            scope="all",
+            min_coverage=0.5,
+            min_observed_coverage=0.25,
+            min_continuous_frames=4,
+            max_speed_mps=80,
+            max_accel_mps2=20,
+            proximity_m=15,
+            min_proximity_frames=3,
+            min_lane_fraction=0.5,
+        )
+        report = rules.evaluate(restored)
+        assert report == rules.evaluate(scene)
+        assert len(report.tracks) == scene.num_participants
+        assert all(0 <= track.observed_coverage <= track.coverage <= 1 for track in report.tracks)
+        if scene.map_ is None:
+            assert all(track.lane_fraction is None for track in report.tracks)
         assert restored.frames == scene.frames and len(scene.frames) == 40
         assert restored.participants.keys() == scene.participants.keys()
         assert restored.external_links == scene.external_links

@@ -16,6 +16,7 @@ EXAMPLES = {
     "parse-a-recording": "parse_av2",
     "choose-participants-and-map-coverage": "select_vehicles",
     "export-windows": "export_windows",
+    "screen-windows": "screen_windows",
     "read-one-file": "read_first",
     "annotate": "annotate",
     "replay-the-first-window": "replay",

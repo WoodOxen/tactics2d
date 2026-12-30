@@ -16,6 +16,7 @@ from tactics2d.participant.element import Obstacle, ParticipantBase
 from tactics2d.participant.trajectory import State, frame_grid
 
 from . import io
+from .quality import ScenarioQuality, summarize
 from .selection import ParticipantID, check_id
 
 
@@ -181,19 +182,22 @@ class Scenario:
                         warnings.append(f"{pid!r} leaves the local map bounds")
         return warnings
 
-    def save(self, path):
+    def save(self, path, *, compression_level=None):
         """Write a validated sample atomically and return validation warnings.
 
         Both formats use the `tactics2d.scenario/1` schema. Choose `.tactics` for
         gzip-compressed JSON with WKB geometry or `.pt` for PyTorch. Custom map
         elements, arbitrary Python objects and model runtime state need separate adapters.
 
+        For `.tactics`, `compression_level` sets the gzip level from 0 to 9 (default 9).
+        Passing a level for `.pt` or an invalid level raises `ValueError`.
+
         Metadata preserves NumPy array shapes, including empty axes. Supported types
         include booleans, integers, Unicode and 16-, 32- or 64-bit floats. Object arrays,
         extended-precision floats and non-finite numbers raise `ValueError` with
         the field name.
         """
-        return io.save(self, path)
+        return io.save(self, path, compression_level=compression_level)
 
     @classmethod
     def load(cls, path):
@@ -203,9 +207,28 @@ class Scenario:
         `map_boundary` field stores `(min_x, max_x, min_y, max_y)` in meters.
         For older samples without this field, the map derives bounds from geometry.
         """
-        scene = cls(**io.load(path))
-        scene.validate()
+        scene, _ = cls._load_checked(path)
         return scene
+
+    @classmethod
+    def _load_checked(cls, path):
+        scene = cls(**io.load(path))
+        return scene, scene.validate()
+
+    def quality(self) -> ScenarioQuality:
+        """Validate and count grid coverage, actor observations, gaps and map diagnostics."""
+        self.validate()
+        return summarize(self)
+
+    def inspect_html(self, path):
+        """Write a self-contained .html playback and quality report. Return its Path.
+
+        The report embeds participant positions, IDs, lane outlines and diagnostics.
+        No server or external resource is needed. Invalid samples raise ValueError.
+        """
+        from .inspection import write_inspection
+
+        return write_inspection(self, path)
 
     def visualize(self, ax=None, *, labels=False):
         """Draw trajectories in meters, optionally labeling IDs and groups. Return the axes."""

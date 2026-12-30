@@ -51,6 +51,15 @@
 [配置采样频率和时长](../api/scenario.zh.md#tactics2d.scenario.ScenarioBuilder.export_config)。
 只有整批成功才会生成 `manifest.csv`。导出失败时请先检查残留文件，再用空目录重试。
 
+## 筛选窗口并分批读取 {#screen-windows}
+
+将 AV2 场景构建器和新的输出目录传给 `screen_windows`，单独导出一批样本。
+示例要求主车在至少 90% 的采样时刻有原始观测，并且轨迹至少连续 20 帧。
+请按任务调整[筛选条件](../api/scenario.zh.md#tactics2d.scenario.QualityRules)，
+在 `screening.jsonl` 中查看各窗口被拒绝的原因。
+[场景目录](../api/scenario.zh.md#tactics2d.scenario.ScenarioCatalog)按时间顺序读取通过筛选的窗口，
+还可以用 `pack()` 将选中的样本打包。
+
 ## 读取单个样本 {#read-one-file}
 
 <span id="_4"></span>
@@ -76,6 +85,11 @@
 可能用它为最后一帧插值和估算速度。将生成的场景交给 `replay`，即可离线回放。
 
 ## 后续操作 {#next-steps}
+
+用 [inspect_html](../api/scenario.zh.md#tactics2d.scenario.Scenario.inspect_html) 离线查看样本。
+生成的报告含有轨迹数据。[highD 性能测试脚本](benchmark_scenario.py)读取 `trajectory_sample`
+和 `map` 的共同上级目录。[SUMO 示例](replay_scenario.py)需要另行安装 TraCI，并明确指定车辆与匹配路网的对应关系。
+请使用采样间隔固定、以整数毫秒计时的完整单车道轨迹。
 
 接下来可以[在浏览器中回放](browser_frontend.zh.md#replay-a-native-scenario)、
 [使用 ScenarioEnv 跟踪主车](../api/envs.zh.md#tactics2d.envs.ScenarioEnv)，或了解[行为模型](../api/behavior.zh.md)。

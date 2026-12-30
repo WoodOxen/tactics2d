@@ -135,8 +135,9 @@ def _shares_divider(lane, relation, peer):
         return True
 
     # SUMO declares neighbors by index. Its independently offset boundaries can
-    # differ by a coordinate rounding unit (one centimetre). Flat ends exclude
-    # point contacts and gaps along the direction of travel.
+    # differ by a coordinate rounding unit (one centimetre) or cross at a curve
+    # vertex without sharing a segment. Flat ends exclude point-only endpoint
+    # contacts and gaps along the direction of travel.
     tags, other_tags = lane.custom_tags or {}, peer.custom_tags or {}
     if (
         "sumo_edge_id" in tags
@@ -144,7 +145,7 @@ def _shares_divider(lane, relation, peer):
         and abs(tags["sumo_lane_index"] - other_tags["sumo_lane_index"]) == 1
     ):
         divider = peer.right_side if relation == "left_neighbors" else peer.left_side
-        if divider is not None and side.disjoint(divider):
+        if divider is not None:
             return (
                 side.intersection(divider.buffer(0.01, cap_style="flat")).length > 0
                 and divider.intersection(side.buffer(0.01, cap_style="flat")).length > 0

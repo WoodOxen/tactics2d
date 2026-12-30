@@ -5,11 +5,12 @@
 
 import csv
 import json
-from collections import defaultdict, deque
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from collections import defaultdict
+from contextlib import contextmanager, nullcontext
 from copy import copy, deepcopy
+from dataclasses import asdict
 from fractions import Fraction
+from functools import partial
 from math import isclose
 from pathlib import Path
 from threading import Lock
@@ -20,9 +21,31 @@ from tactics2d.participant.element import Obstacle
 from tactics2d.participant.trajectory import frame_grid
 from tactics2d.participant.trajectory.sampling import integer
 
+from .batch import ordered_map
+from .io import _compression_level, _save_validated
+from .quality import summarize
 from .sampling import milliseconds, resample
 from .scenario import Scenario, checked_ids
+from .screening import QualityRules
 from .selection import ParticipantFilter, check_id
+
+
+def _manifest_row(scene, name, size, diagnostics):
+    return {
+        "file": name,
+        "id": scene.id_,
+        "recording_id": scene.metadata["recording_id"],
+        "start_ms": scene.time_range[0],
+        "stop_ms_exclusive": scene.time_range[1],
+        "fps": scene.fps,
+        "frames": scene.num_frames,
+        "participants": scene.num_participants,
+        "ego": json.dumps(scene.ego_id, default=int),
+        "targets": json.dumps(scene.target_ids, default=int),
+        "warnings": json.dumps(diagnostics, ensure_ascii=False),
+        **asdict(summarize(scene)),
+        "sample_bytes": size,
+    }
 
 
 class ScenarioBuilder:
@@ -255,6 +278,35 @@ class ScenarioBuilder:
         offset = frame_grid(0, width, fps)[-1]
         return range(start, self.last - offset + 1, step)
 
+    def _jobs(self, starts, width):
+        # Sweep source lifetimes once. Restore input order for selectors and tie breaks.
+        lifetimes = []
+        for order, (pid, actor) in enumerate(self.participants.items()):
+            if not actor.trajectory.frames:
+                continue
+            if isinstance(actor, Obstacle) and actor.static_time_range is not None:
+                first, last = actor.static_time_range
+            else:
+                first, last = actor.trajectory.first_frame, actor.trajectory.last_frame
+            lifetimes.append((first, order, last, pid))
+        lifetimes.sort()
+        active = {}
+        i = 0
+        for start in starts:
+            while i < len(lifetimes) and lifetimes[i][0] < start + width:
+                _, order, last, pid = lifetimes[i]
+                active[order] = (last, pid)
+                i += 1
+            active = {k: pair for k, pair in active.items() if pair[0] >= start}
+            yield start, [active[k][1] for k in sorted(active)]
+
+    def _window(self, job, options):
+        start, ids = job
+        window = copy(self)
+        window.participants = {pid: self.participants[pid] for pid in ids}
+        scene = window.build(start_time_ms=start, **options)
+        return scene, scene.validate()
+
     def windows(self, *, duration_s, fps, stride_s=None, start_time_ms=None, **options):
         """Yield complete, non-overlapping scenarios in time order.
 
@@ -267,9 +319,35 @@ class ScenarioBuilder:
         map index for regional queries with the built-in map filter.
         """
         starts = self._starts(duration_s, fps, stride_s, start_time_ms)
-        batch = self._for_batch(options)
-        for start in starts:
-            yield batch.build(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
+        batch = self._for_batch(options, validate=False)
+        settings = dict(duration_s=duration_s, fps=fps, **options)
+        for job in self._jobs(starts, milliseconds(duration_s)):
+            scene, _ = batch._window(job, settings)
+            yield scene
+
+    def _write_window(self, job, *, root, file_format, quality_rules, compression_level, options):
+        start = job[0]
+        scene, diagnostics = self._window(job, options)
+        audit = None
+        if quality_rules is not None:
+            result = quality_rules._evaluate(scene)
+            audit = json.dumps(
+                dict(
+                    id=scene.id_,
+                    time_range_ms=scene.time_range,
+                    accepted=result.accepted,
+                    rules=asdict(quality_rules),
+                    **asdict(result),
+                ),
+                ensure_ascii=False,
+                default=int,
+                allow_nan=False,
+            )
+            if not result.accepted:
+                return None, audit
+        name = f"scene_{start}.{file_format}"
+        _save_validated(scene, root / name, compression_level)
+        return _manifest_row(scene, name, (root / name).stat().st_size, diagnostics), audit
 
     def export(
         self,
@@ -281,77 +359,83 @@ class ScenarioBuilder:
         start_time_ms=None,
         format="tactics",
         workers=1,
+        limit=None,
+        quality_rules: QualityRules | None = None,
+        backend="thread",
+        compression_level=None,
         **options,
     ):
         """Write `tactics` or `pt` samples and return the path to `manifest.csv`.
 
         Timing and selection follow `windows`. Choose a new or empty `output_dir`
-        and a positive worker count. With multiple workers, callbacks must be
-        thread-safe. Manifest rows always follow source time.
+        and a positive worker count. One worker runs inline. With multiple
+        workers, use thread-safe callbacks for the default `backend="thread"`.
+        For `backend="process"`, use an importable main module and picklable
+        inputs and callbacks. Each spawned worker receives a copy of the recording.
+        Manifest rows always follow source time and include quality counts and bytes.
+
+        A positive integer `limit` counts candidate windows before screening.
+        Pass `quality_rules` to log every decision in `screening.jsonl` and save
+        only accepted samples. Rejections leave the time grid unchanged. If all
+        candidates fail, retain the audit and raise `ValueError` without publishing
+        a manifest. For `tactics` only, `compression_level` sets gzip level 0–9
+        (default 9).
 
         A nonempty directory raises `FileExistsError`. If no complete window fits,
         export raises `ValueError`. A failed build or write aborts the batch and can
         leave partial files. Only a successful batch publishes the final manifest.
         """
         starts = self._starts(duration_s, fps, stride_s, start_time_ms)
+        if limit is not None:
+            if integer(limit, "limit") <= 0:
+                raise ValueError("limit must be positive")
+            starts = starts[:limit]
         if not starts:
             raise ValueError("No complete windows")
         if format not in {"tactics", "pt"} or integer(workers, "workers") <= 0:
             raise ValueError("Expected format tactics or pt and a positive worker count")
+        if quality_rules is not None and not isinstance(quality_rules, QualityRules):
+            raise ValueError("Expected QualityRules or None")
+        _compression_level(format, compression_level)
         root = Path(output_dir)
         root.mkdir(parents=True, exist_ok=True)
         if any(root.iterdir()):
             raise FileExistsError(f"Use an empty export directory: {root}")
 
-        # Scenario.save validates each window and returns diagnostics for the manifest.
-        batch = self._for_batch(options, validate=False)
-
-        def write(start):
-            scene = batch.build(start_time_ms=start, duration_s=duration_s, fps=fps, **options)
-            name = f"scene_{start}.{format}"
-            diagnostics = scene.save(root / name)
-            return (
-                name,
-                scene.id_,
-                self.recording_id,
-                *scene.time_range,
-                scene.fps,
-                scene.num_frames,
-                scene.num_participants,
-                json.dumps(scene.ego_id, default=int),
-                json.dumps(scene.target_ids, default=int),
-                json.dumps(diagnostics, ensure_ascii=False),
-            )
-
-        pending = deque()
+        jobs = self._jobs(starts, milliseconds(duration_s))
+        write = partial(
+            self._for_batch(options, validate=False)._write_window,
+            root=root,
+            file_format=format,
+            compression_level=compression_level,
+            quality_rules=quality_rules,
+            options=dict(duration_s=duration_s, fps=fps, **options),
+        )
         manifest = root / "manifest.csv"
         tmp = root / "manifest.csv.partial"
+        log = root / "screening.jsonl.partial"
         with (
+            (
+                log.open("x", encoding="utf-8") if quality_rules is not None else nullcontext()
+            ) as audit,
             tmp.open("x", newline="", encoding="utf-8") as stream,
-            ThreadPoolExecutor(workers) as pool,
+            ordered_map(write, jobs, workers, backend) as rows,
         ):
-            writer = csv.writer(stream)
-            writer.writerow(
-                [
-                    "file",
-                    "id",
-                    "recording_id",
-                    "start_ms",
-                    "stop_ms_exclusive",
-                    "fps",
-                    "frames",
-                    "participants",
-                    "ego",
-                    "targets",
-                    "warnings",
-                ]
-            )
-            for start in starts:
-                pending.append(pool.submit(write, start))
-                if len(pending) >= workers:
-                    writer.writerow(pending.popleft().result())
-            for future in pending:
-                writer.writerow(future.result())
+            writer = None
+            for row, decision in rows:
+                if decision is not None:
+                    audit.write(decision + "\n")
+                if row is None:
+                    continue
+                if writer is None:
+                    writer = csv.DictWriter(stream, fieldnames=list(row))
+                    writer.writeheader()
+                writer.writerow(row)
+        if quality_rules is not None:
+            log.rename(root / "screening.jsonl")
+        if writer is None:
+            tmp.unlink()
+            raise ValueError("All windows rejected. See screening.jsonl")
         tmp.rename(manifest)
         return manifest
 

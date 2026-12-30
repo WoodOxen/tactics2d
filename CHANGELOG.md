@@ -7,6 +7,7 @@
 ### Added
 
 - Build standalone traffic clips with `ScenarioBuilder`, `Map.extract()` and `Trajectory.resample()`. Export non-overlapping windows to `.tactics` or `.pt` and audit batch manifests. A `Scenario` can also contain just a map.
+- Screen tracks with `QualityRules`, inspect coverage offline and audit rejected windows. Export scenarios in parallel, benchmark storage and load or package verified batches with `ScenarioCatalog`.
 - Use saved scenarios for prediction, closed-loop rollout, replay or ego tracking in `ScenarioEnv`. Stream or record synchronized browser views with `FrontendRenderer.iter_scenario_frames()`.
 - LevelX trajectories retain source labels and measured dimensions. `LevelXParser.parse_recording()` reads recording metadata and map calibration. highD positions, headings, velocities and accelerations use the map axes. Measured states retain `source_vy` and `source_ay`.
 - Read CitySim on the original 30 Hz clock or a renumbered 10 Hz clock. Preview calibrated GPS tracks on OpenDRIVE maps and load quality-screened windows with `CitySimCatalog`. Optional tools reproduce versioned map repairs and check passenger connections with SUMO.

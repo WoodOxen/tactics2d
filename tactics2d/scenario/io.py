@@ -68,6 +68,11 @@ def _check_array_dtype(dtype):
 
 
 def _encode(x):
+    # Most state fields are already plain scalars.
+    if x is None or type(x) in (int, str, float, bool):
+        if isinstance(x, float) and not isfinite(x):
+            raise ValueError(f"Expected a finite value, got {x}")
+        return x
     if isinstance(x, np.generic):
         scalar = x.item()
         if isinstance(scalar, np.generic):
@@ -100,10 +105,6 @@ def _encode(x):
             if x.left_side is not None and x.right_side is not None:
                 attrs.pop("geometry")
         return {"feature": type(x).__name__, "attributes": _encode(attrs)}
-    if type(x) is float and not isfinite(x):
-        raise ValueError(f"Expected a finite value, got {x}")
-    if x is None or type(x) in (int, str, float, bool):
-        return x
     raise TypeError(f"Unsupported scenario value: {type(x).__name__}")
 
 
@@ -255,10 +256,29 @@ def _torch():
     return torch
 
 
-def save(scenario, path):
+def _compression_level(file_format, level):
+    if level is None:
+        return 9
+    if (
+        file_format != "tactics"
+        or isinstance(level, bool)
+        or not isinstance(level, int)
+        or not 0 <= level <= 9
+    ):
+        raise ValueError("compression_level requires .tactics and an integer from 0 to 9")
+    return level
+
+
+def save(scenario, path, *, compression_level=None):
     """Atomically save a validated scenario as a single .tactics or .pt file."""
     diagnostics = scenario.validate()
-    path = Path(path)
+    _save_validated(scenario, Path(path), compression_level)
+    return diagnostics
+
+
+def _save_validated(scenario, path, compression_level):
+    """Write a freshly validated sample without repeating the map and trajectory checks."""
+    level = _compression_level(path.suffix[1:], compression_level)
     fields = {
         key: getattr(scenario, key)
         for key in (
@@ -285,7 +305,9 @@ def save(scenario, path):
     try:
         with handle:
             if path.suffix == ".tactics":
-                with gzip.GzipFile(filename="", fileobj=handle, mode="wb", mtime=0) as f:
+                with gzip.GzipFile(
+                    filename="", fileobj=handle, mode="wb", mtime=0, compresslevel=level
+                ) as f:
                     f.write(
                         json.dumps(
                             record, ensure_ascii=False, allow_nan=False, separators=(",", ":")
@@ -296,7 +318,6 @@ def save(scenario, path):
             else:
                 raise ValueError("Use .tactics or .pt")
         os.replace(handle.name, path)
-        return diagnostics
     finally:
         Path(handle.name).unlink(missing_ok=True)
 

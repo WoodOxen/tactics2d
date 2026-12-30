@@ -58,6 +58,15 @@ profile JSON with `--config` to [configure the timing](../api/scenario.md#tactic
 A successful batch publishes `manifest.csv`. After a failure, check for partial files
 and retry in an empty directory.
 
+## Screen windows and read batches {#screen-windows}
+
+For a separate export, pass the AV2 builder and a new output directory to
+`screen_windows`. The example requires observed ego states on at least 90% of
+the grid and 20 consecutive frames. Choose [thresholds](../api/scenario.md#tactics2d.scenario.QualityRules)
+for your task. Inspect `screening.jsonl` for rejected windows. The
+[catalog](../api/scenario.md#tactics2d.scenario.ScenarioCatalog) reads accepted
+windows in order and can package a subset with `pack()`.
+
 ## Read one file {#read-one-file}
 
 Read the first path from the manifest to preserve source order even with multiple workers.
@@ -83,6 +92,12 @@ can interpolate the final frame and estimate velocity. Pass the resulting scene 
 `replay` for offline playback.
 
 ## Next steps {#next-steps}
+
+Use [inspect_html](../api/scenario.md#tactics2d.scenario.Scenario.inspect_html) to review
+a sample offline. The report embeds trajectory data. The [highD benchmark](benchmark_scenario.py)
+takes the parent of `trajectory_sample` and `map`. The optional [SUMO example](replay_scenario.py)
+requires TraCI and explicit bindings to a matching network. Use complete single-lane
+tracks with a constant integer step in milliseconds.
 
 Continue with [browser replay](browser_frontend.md#replay-a-native-scenario),
 [ego tracking with ScenarioEnv](../api/envs.md#tactics2d.envs.ScenarioEnv) or
