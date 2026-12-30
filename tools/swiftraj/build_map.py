@@ -59,23 +59,36 @@ def _references(data, dt):
         yield lane, LineString(points)
 
 
+def _max_residual_m(pairs, matrix):
+    """Check all correspondences without allocating a second recording-sized array."""
+    max_error_m = 0.0
+    for start in range(0, len(pairs), 50_000):
+        batch = pairs[start : start + 50_000]
+        residual = batch[:, :2] @ matrix[:2]
+        residual += matrix[2]
+        residual -= batch[:, 2:]
+        max_error_m = np.maximum(max_error_m, np.hypot(*residual.T).max())
+    return float(max_error_m)
+
+
 def _calibrate(data):
-    # Fit on alternating observations, then check all pairs, including held-out points.
     pairs = data.select("pixel_x", "pixel_y", "ground_x", "ground_y").to_numpy()
     if len(pairs) < 6 or not np.isfinite(pairs).all():
         raise ValueError("Missing or invalid pixel/ground correspondences")
-    # A single straight track can dominate the sample even on a two-dimensional road.
-    for sample in (pairs[::2][:50000], pairs):
-        design = np.column_stack([sample[:, :2], np.ones(len(sample))])
+    # A narrow track can give a full-rank fit that extrapolates poorly across the road.
+    # Retry with all pairs if the sample fails either the rank or the residual check.
+    for sample in (pairs[::2][:50_000], pairs):
+        design = np.ones((len(sample), 3))
+        design[:, :2] = sample[:, :2]
         matrix, _, rank, _ = np.linalg.lstsq(design, sample[:, 2:], rcond=None)
-        if rank == 3 and np.linalg.matrix_rank(matrix[:2]) == 2:
-            break
-    else:
-        raise ValueError("Degenerate pixel/ground calibration")
-    error = np.linalg.norm(pairs[:, :2] @ matrix[:2] + matrix[2] - pairs[:, 2:], axis=1)
-    if error.max() > 0.05:
-        raise ValueError(f"Pixel/ground residual exceeds 5 cm: {error.max()} m")
-    return matrix, float(error.max())
+        if rank < 3 or np.linalg.matrix_rank(matrix[:2]) < 2:
+            continue
+        error_m = _max_residual_m(pairs, matrix)
+        if error_m <= 0.05:
+            return matrix, error_m
+        if sample is pairs:
+            raise ValueError(f"Pixel/ground residual exceeds 5 cm: {error_m} m")
+    raise ValueError("Degenerate pixel/ground calibration")
 
 
 def build(source: Path, *, allow_partial=False):

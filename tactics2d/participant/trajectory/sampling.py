@@ -39,6 +39,11 @@ def frame_grid(start: int, stop: int, fps: float) -> list[int]:
         ValueError: If the interval does not contain a positive whole number
             of periods, the rate is invalid, or the bounds are not integers.
     """
+    return _window_grid(start, stop, fps)[0]
+
+
+def _window_grid(start, stop, fps, clock=None):
+    """Keep the source (fps, origin_ms) when the window starts on its grid."""
     start = integer(start, "start")
     stop = integer(stop, "stop")
     span = stop - start
@@ -48,10 +53,21 @@ def frame_grid(start: int, stop: int, fps: float) -> list[int]:
     # representation. Require the exact grid rate to round to that same float.
     if not 0 < rate <= 1000 or count <= 0 or 1000 * count / span != float(rate):
         raise ValueError("Choose 0 < fps <= 1000 and a duration containing whole sample periods")
+    source_fps, origin_ms = clock or (None, None)
     if span % count == 0:
-        return _aligned_grid(start, stop, span // count, start)
-    # Round each offset from the same origin to avoid drift at rates such as 30 Hz.
-    return [start + i * span // count for i in range(count)]
+        return _aligned_grid(start, stop, span // count, start), start
+    if (
+        origin_ms is not None
+        and source_fps is not None
+        and float(Fraction(str(source_fps))) == float(rate)
+    ):
+        origin_ms = integer(origin_ms, "grid_origin_ms")
+        # Invert floor(i * period) exactly. A 30 Hz window at 33 ms must
+        # contain 100 ms. Starting the rounding again would yield 99 ms.
+        index = -((origin_ms - start) * count // span)
+        if origin_ms + index * span // count == start:
+            return [origin_ms + i * span // count for i in range(index, index + count)], origin_ms
+    return [start + i * span // count for i in range(count)], start
 
 
 def _between(a, b, t):

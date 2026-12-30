@@ -10,7 +10,7 @@
 - Use saved scenarios for prediction, closed-loop rollout, replay or ego tracking in `ScenarioEnv`. Stream or record synchronized browser views with `FrontendRenderer.iter_scenario_frames()`.
 - LevelX trajectories retain source labels and measured dimensions. `LevelXParser.parse_recording()` reads recording metadata and map calibration. highD positions, headings, velocities and accelerations use the map axes. Measured states retain `source_vy` and `source_ay`.
 - Read CitySim on the original 30 Hz clock or a renumbered 10 Hz clock. Preview calibrated GPS tracks on OpenDRIVE maps and load quality-screened windows with `CitySimCatalog`. Optional tools reproduce versioned map repairs and check passenger connections with SUMO.
-- Load SWIFTraj vehicle tracks with optional causal filtering and build local reference maps.
+- Load SWIFTraj vehicle tracks and build local reference maps. Measured positions are now the default. Use `SWIFTrajParser(smooth=True)` for causal filtering.
 - Read nuScenes with `NuScenesParser` and `NuScenesMapParser`. Offline scenario export preserves microsecond observations, instance IDs and gaps.
 - Import directed lane links, turns and access rules from SUMO and OpenDRIVE. Supply travel-oriented centerlines with `Lane(centerline=...)` or `lane.set_centerline()` and infer missing Lanelet2 links with `Map.build_lane_topology()`. Repair recoverable boundaries on an export copy with `repair_lanelet_map()`.
 - Restrict routes by lane access with `Router(participant=...)` or enable `respect_lane_access=True` in InterSim and LimSim. `Router.plan_many()` reuses one graph and returns routes in request order.
@@ -35,8 +35,12 @@
 
 ### Fixed
 
+- CitySim and SWIFTraj preserve frame timestamps when same-rate windows start between whole seconds. Scenario files retain the recording clock for fractional periods.
+- SWIFTraj preserves vehicle types and integer IDs, reads mixed numeric CSV columns and retries map calibration with all observations. Velocity is unknown at each track or segment start.
+- Bus and other vehicle labels no longer select road layers when drawing participants.
 - Cruise control preserves braking across steps and projects measured acceleration onto the heading. IDM increases the desired gap when closing on a slower vehicle. Both point-mass integrators apply vector limits, and single-track speed checks work with partial limits.
 - Dubins and Reeds-Shepp samples reach the final pose with matching headings and bounded spacing. Corrected the bearing of Dubins left-right-left turns and preserved short OpenDRIVE arcs.
+- Dubins returns zero length for identical poses and preserves short forward moves. OpenDRIVE export keeps the full reference line length and joins fitted segments at shared endpoints.
 - Map joins and circle centers retain local precision at large coordinates. Lane topology respects levels and crossing rules. A* estimates use the same units as route costs, and route segments report the selected edge cost.
 - Search preserves fractional grid extents, wrapped headings, one-sided PRM neighbors and RRT* descendant costs. Hybrid A* follows circular turns. D* reports an exhausted budget when a cheaper route is still possible. Sampling trees reject out-of-bounds endpoints.
 - Snapshot conversion uses the requested frame and applies each vehicle transform once. JSON round trips preserve distinct integer and text IDs.

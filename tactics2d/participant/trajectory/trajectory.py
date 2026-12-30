@@ -10,7 +10,7 @@ from typing import Any, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from .sampling import frame_grid, integer, sample_states
+from .sampling import _window_grid, integer, sample_states
 from .state import State
 
 
@@ -31,17 +31,29 @@ class Trajectory:
             Returns NaN if no speed was observed.
     """
 
-    def __init__(self, id_: Any, fps: float = None, stable_freq: bool = True):
+    def __init__(
+        self,
+        id_: Any,
+        fps: float = None,
+        stable_freq: bool = True,
+        *,
+        grid_origin_ms: int | None = None,
+    ):
         """Initialize the trajectory.
 
         Args:
             id_ (Any): The unique identifier of the trajectory.
             fps (float, optional): The frequency of the trajectory.
             stable_freq (bool, optional): The flag indicating whether the trajectory has a stable frequency.
+            grid_origin_ms: Time of frame zero in milliseconds for an indexed
+                recording. Leave unset for observations without a known grid.
         """
         self.id_ = id_
         self.fps = fps
         self.stable_freq = stable_freq
+        self.grid_origin_ms = (
+            None if grid_origin_ms is None else integer(grid_origin_ms, "grid_origin_ms")
+        )
 
         self._history_states = {}
         self._frames = []
@@ -191,7 +203,8 @@ class Trajectory:
 
         Args:
             time_range: Absolute (start, stop) timestamps in milliseconds. The grid
-                starts at start and rounds cumulative offsets down to milliseconds.
+                starts at start. Same-rate windows on an indexed recording
+                round offsets from its original clock, preserving exact timestamps.
             fps: Output grid rate in Hz. The window must span whole periods.
             max_gap_ms: Largest gap in milliseconds across which to interpolate.
                 Defaults to one source period rounded up. Zero disables interpolation,
@@ -208,11 +221,13 @@ class Trajectory:
                 non-negative integer.
         """
         start, stop = time_range
-        frames = frame_grid(start, stop, fps)
+        frames, origin = _window_grid(start, stop, fps, (self.fps, self.grid_origin_ms))
         if max_gap_ms is not None and integer(max_gap_ms, "max_gap_ms") < 0:
             raise ValueError("max_gap_ms cannot be negative")
         states, _ = sample_states(self, frames, stop, max_gap_ms)
-        result = Trajectory(self.id_, fps=1000 * len(frames) / (stop - start))
+        result = Trajectory(
+            self.id_, fps=1000 * len(frames) / (stop - start), grid_origin_ms=origin
+        )
         result.replace_states(states)
         return result
 

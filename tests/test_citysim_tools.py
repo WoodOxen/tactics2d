@@ -11,6 +11,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import numpy as np
 import pytest
 from defusedxml.common import DTDForbidden
 
@@ -69,6 +70,29 @@ def test_slivers_refuse_invalid_geometry_without_mutating(problem):
     assert ET.tostring(road) == original
 
 
+def test_map_recipe_preserves_curve_endpoints_and_tangents():
+    road = ET.fromstring('<road length="10"><planView/></road>')
+    start, end = np.array([0.0, 0.0]), np.array([10.0, 2.0])
+    tangent = np.array([1.0, 0.0])
+    repair_map.write_curve(road, repair_map.through([start, end], tangent, tangent))
+    segments = road.findall("planView/geometry")
+    assert len(segments) > 1
+    point = start
+    direction = tangent
+    for g in segments:
+        assert [float(g.get(k)) for k in ("x", "y")] == pytest.approx(point, abs=1e-8)
+        h = float(g.get("hdg"))
+        u = np.array([np.cos(h), np.sin(h)])
+        assert u == pytest.approx(direction, abs=1e-8)
+        coefficients = np.array([[float(g[0].get(k + axis)) for axis in "UV"] for k in "abcd"])
+        world = coefficients @ np.array([u, [-u[1], u[0]]])
+        point = point + world.sum(axis=0)
+        deriv = np.arange(4) @ world
+        direction = deriv / np.linalg.norm(deriv)
+    assert point == pytest.approx(end, abs=1e-8)
+    assert direction == pytest.approx(tangent, abs=1e-8)
+
+
 def test_geometry_guard_survives_optimized_python():
     code = """
 from xml.etree.ElementTree import fromstring
@@ -102,11 +126,24 @@ def _pinned_map(tmp_path, monkeypatch, site, xml):
     return source
 
 
+def _assert_repair_rejected(source, *, match=None, error=ValueError):
+    original = source.read_bytes()
+    output = source.parent / "out"
+    with pytest.raises(error, match=match):
+        repair_map.repair(source, output)
+    assert source.read_bytes() == original
+    assert not output.exists()
+
+
+def test_map_recipe_refuses_unknown_input(tmp_path):
+    source = tmp_path / "Intersection_A.xodr"
+    source.write_bytes(b"<OpenDRIVE/>")
+    _assert_repair_rejected(source, match="verified V4")
+
+
 def test_map_rejects_dtd_even_with_matching_digest(tmp_path, monkeypatch):
     source = _pinned_map(tmp_path, monkeypatch, "Test", "<!DOCTYPE OpenDRIVE><OpenDRIVE/>")
-    with pytest.raises(DTDForbidden):
-        repair_map.repair(source, tmp_path / "out")
-    assert not (tmp_path / "out").exists()
+    _assert_repair_rejected(source, error=DTDForbidden)
 
 
 def test_map_preserves_last_connection(tmp_path, monkeypatch):
@@ -117,9 +154,13 @@ def test_map_preserves_last_connection(tmp_path, monkeypatch):
         '<OpenDRIVE><road id="741" junction="4"/>'
         '<junction id="4"><connection connectingRoad="741"/></junction></OpenDRIVE>',
     )
-    with pytest.raises(ValueError, match="741.*junction 4"):
-        repair_map.repair(source, tmp_path / "out")
-    assert not (tmp_path / "out").exists()
+    _assert_repair_rejected(source, match="741.*junction 4")
+
+
+def test_map_reports_missing_element_before_serializing():
+    road = ET.Element("road", id="78")
+    with pytest.raises(ValueError, match="road 78"):
+        repair_map._serialize_edits("<OpenDRIVE/>", {road: None})
 
 
 def test_shared_junction_is_updated_once_and_preserves_projection():
@@ -158,9 +199,37 @@ def test_map_refuses_to_retire_active_lane(tmp_path, monkeypatch, content):
         "Intersection_B",
         f'<OpenDRIVE>{roads}<road id="83"><lane id="-6">{content}</lane></road></OpenDRIVE>',
     )
-    with pytest.raises(ValueError, match="83.*lane -6"):
-        repair_map.repair(source, tmp_path / "out")
-    assert not (tmp_path / "out").exists()
+    _assert_repair_rejected(source, match="83.*lane -6")
+
+
+@pytest.mark.parametrize(
+    "attributes, expected",
+    [
+        ({}, True),
+        ({"allow": "all"}, True),
+        ({"disallow": "all"}, False),
+        ({"allow": "truck bus"}, False),
+        ({"disallow": "passenger"}, False),
+    ],
+)
+def test_sumo_passenger_access(attributes, expected):
+    assert check_sumo.allowed(ET.Element("lane", attributes)) is expected
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        ({}, "PASS"),
+        ({"arrival": "-1"}, "review"),
+        ({"vaporized": "true"}, "review"),
+        ({"departLane": "a_1"}, "review"),
+        ({"arrivalLane": "b_0"}, "review"),
+    ],
+)
+def test_sumo_trip_must_finish_on_requested_lanes(change, expected):
+    trip = dict(arrival="8", departLane="a_0", arrivalLane="b_1") | change
+    row = check_sumo._result_row("site", ("a", "0", "b", "1", "s"), trip)
+    assert row[-1] == expected
 
 
 @pytest.fixture

@@ -26,5 +26,5 @@ Follow a dataset link to request the files from the provider. The [visualization
 
 - **nuPlan** uses SQLite logs and GeoPackage maps.
 - **nuScenes** uses JSON metadata and v1.3 vector maps in `maps/expansion`. Camera images and point clouds are optional.
-- **SWIFTraj** uses a CSV or Parquet file with matching JSON metadata, or a single-recording ZIP. Assemble split volumes first. See [SWIFTrajParser](../api/dataset_parser.md#tactics2d.dataset_parser.SWIFTrajParser) for the reference map command.
+- **SWIFTraj** uses a CSV or Parquet file with matching JSON metadata, or a single-recording ZIP. Assemble split volumes first. The parser keeps measured positions by default. Use `SWIFTrajParser(smooth=True)` for causal filtering. See [SWIFTrajParser](../api/dataset_parser.md#tactics2d.dataset_parser.SWIFTrajParser) for the reference map command.
 - **WOMD** uses scenario protos. Keep the official TFRecord shard names. The [routing tutorial](../tutorial/routing.ipynb) uses the lane graph from a scenario.

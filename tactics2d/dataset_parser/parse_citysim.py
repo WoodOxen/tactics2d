@@ -22,6 +22,13 @@ from .trajectory_assembly import assemble_trajectories, observation_range
 from .trajectory_parse_result import TrajectoryParseResult
 
 
+def _validated_car_ids(df, path):
+    values = df["carId"].to_numpy()
+    if not np.isfinite(values).all() or (values % 1 != 0).any():
+        raise ValueError(f"Invalid CitySim carId in {path}")
+    return values
+
+
 def _gps_flags():
     lon, lat = pl.col("carCenterLon"), pl.col("carCenterLat")
     missing = ((lon == -1) & (lat == -1)).fill_null(False)
@@ -252,9 +259,7 @@ class CitySimParser:
         columns.extend(f"boundingBox{i}{axis}ft" for i in range(1, 5) for axis in "XY")
         df = self._read_grid(path, columns, time_range=time_range, ids=ids)
         keys = ["carId", "frameNum (ms)"]
-        values = df["carId"].to_numpy()
-        if not np.isfinite(values).all() or (values % 1 != 0).any():
-            raise ValueError(f"Invalid CitySim carId in {path}")
+        _validated_car_ids(df, path)
         df = df.sort(keys)
         duplicates = df.select(keys).is_duplicated()
         if duplicates.any():
@@ -327,7 +332,9 @@ class CitySimParser:
         if rows.is_empty():
             return TrajectoryParseResult({})
 
-        trajectories = assemble_trajectories(rows, fps=float(self.target_fps), stable_freq=False)
+        trajectories = assemble_trajectories(
+            rows, fps=float(self.target_fps), stable_freq=False, grid_origin_ms=0
+        )
         # Size comes from the first observed box in the requested interval.
         first = rows.unique("track_id", keep="first", maintain_order=True)
         boxes = first.select(corners).to_numpy().reshape(-1, 4, 2)
