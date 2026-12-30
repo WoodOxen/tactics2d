@@ -25,9 +25,8 @@ OPTIONS = [
 
 def allowed(node):
     classes = {"all", "passenger"}
-    return bool(
-        classes.intersection(node.get("allow", "all").split())
-    ) and not classes.intersection(node.get("disallow", "").split())
+    permitted = classes.intersection(node.get("allow", "all").split())
+    return bool(permitted) and classes.isdisjoint(node.get("disallow", "").split())
 
 
 def _executable(name, sumo_bin):
@@ -71,6 +70,21 @@ def _run(executable, arguments, log, timeout):
             ) from exc
 
 
+def _result_row(site, pair, trip):
+    """Keep the requested lane pair even for a missing or unfinished trip."""
+    origin, from_lane, destination, to_lane, _ = pair
+    departure = trip.get("departLane")
+    arrival = trip.get("arrivalLane")
+    duration_s = float(trip.get("duration", "-1"))
+    passed = (
+        float(trip.get("arrival", "-1")) > 0
+        and not trip.get("vaporized")
+        and departure == f"{origin}_{from_lane}"
+        and arrival == f"{destination}_{to_lane}"
+    )
+    return (site, *pair, duration_s, departure, arrival, "PASS" if passed else "review")
+
+
 def check(f, output, *, sumo_bin=None, timeout=300):
     """Return passed and total passenger connections for an OpenDRIVE file.
 
@@ -87,33 +101,23 @@ def check(f, output, *, sumo_bin=None, timeout=300):
     stem = output / f.name
     site = f.stem
     net = stem.with_suffix(".net.xml")
-    log = output / (site + ".convert.log")
     _run(
         netconvert,
         ["--opendrive-files", f.absolute(), *OPTIONS, "-o", net.absolute()],
-        log,
+        stem.with_suffix(".convert.log"),
         timeout,
     )
     root = SafeET.parse(net, forbid_dtd=True)
     lanes = {
-        (e.get("id"), l.get("index")): l
-        for e in root.findall("edge")
-        if not e.get("id").startswith(":")
-        for l in e.findall("lane")
-        if allowed(l)
+        (edge.get("id"), lane.get("index"))
+        for edge in root.findall("edge")
+        if not edge.get("id").startswith(":")
+        for lane in edge.findall("lane")
+        if allowed(lane)
     }
     routes = ET.Element("routes")
-    ET.SubElement(
-        routes,
-        "vType",
-        id="test",
-        vClass="passenger",
-        sigma="0",
-        lcStrategic="0",
-        lcSpeedGain="0",
-        lcKeepRight="0",
-        lcCooperative="0",
-    )
+    lane_changes = dict(lcStrategic="0", lcSpeedGain="0", lcKeepRight="0", lcCooperative="0")
+    ET.SubElement(routes, "vType", id="test", vClass="passenger", sigma="0", **lane_changes)
     pairs = []
     for c in root.findall("connection"):
         a, b = c.get("from"), c.get("to")
@@ -121,37 +125,29 @@ def check(f, output, *, sumo_bin=None, timeout=300):
         if (a, i) not in lanes or (b, j) not in lanes or not allowed(c):
             continue
         n = len(pairs)
-        v = ET.SubElement(
-            routes,
-            "vehicle",
-            id=str(n),
-            type="test",
-            depart=str(n * 8),
-            departLane=i,
-            arrivalLane=j,
-            departPos="base",
-        )
-        ET.SubElement(v, "route", edges=a + " " + b)
+        trip = dict(depart=str(n * 8), departLane=i, arrivalLane=j, departPos="base")
+        vehicle = ET.SubElement(routes, "vehicle", id=str(n), type="test", **trip)
+        ET.SubElement(vehicle, "route", edges=a + " " + b)
         pairs.append((a, i, b, j, c.get("dir")))
     if not pairs:
         raise ValueError(f"No passenger connections in {f}")
-    p = stem.with_suffix(".rou.xml")
-    ET.ElementTree(routes).write(p)
-    trip = stem.with_suffix(".trips.xml")
+    route_file = stem.with_suffix(".rou.xml")
+    trip_file = stem.with_suffix(".trips.xml")
+    ET.ElementTree(routes).write(route_file)
     _run(
         sumo,
         [
             "-n",
             net.absolute(),
             "-r",
-            p.absolute(),
+            route_file.absolute(),
             "--end",
             str(len(pairs) * 8 + 900),
             "--time-to-teleport",
             "-1",
             "--no-step-log",
             "--tripinfo-output",
-            trip.absolute(),
+            trip_file.absolute(),
             "--tripinfo-output.write-unfinished",
             "--seed",
             "2026",
@@ -159,32 +155,9 @@ def check(f, output, *, sumo_bin=None, timeout=300):
         stem.with_suffix(".run.log"),
         timeout,
     )
-    results = SafeET.parse(trip, forbid_dtd=True)
-    res = {int(r.get("id")): r for r in results.findall("tripinfo")}
-    rows = []
-    for n, (a, i, b, j, d) in enumerate(pairs):
-        x = res.get(n, ET.Element("missing"))
-        dur = float(x.get("duration", "-1"))
-        ok = (
-            float(x.get("arrival", "-1")) > 0
-            and not x.get("vaporized")
-            and x.get("departLane") == a + "_" + i
-            and x.get("arrivalLane") == b + "_" + j
-        )
-        rows.append(
-            [
-                site,
-                a,
-                i,
-                b,
-                j,
-                d,
-                dur,
-                x.get("departLane"),
-                x.get("arrivalLane"),
-                "PASS" if ok else "review",
-            ]
-        )
+    results = SafeET.parse(trip_file, forbid_dtd=True)
+    trips = {int(r.get("id")): r.attrib for r in results.findall("tripinfo")}
+    rows = [_result_row(site, pair, trips.get(n, {})) for n, pair in enumerate(pairs)]
 
     with (output / "routes.csv").open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream)

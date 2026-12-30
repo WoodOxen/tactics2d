@@ -11,12 +11,17 @@ from pathlib import Path
 from .parse_citysim import CitySimParser
 
 
-def _check(path, expected):
+def _file_sha256(path):
+    """Stream a recording or catalog asset without buffering the whole file."""
     sha = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(2**21), b""):
             sha.update(block)
-    if sha.hexdigest() != expected:
+    return sha.hexdigest()
+
+
+def _check(path, expected):
+    if _file_sha256(path) != expected:
         raise ValueError(f"CitySim checksum mismatch for {path}")
     return path
 
