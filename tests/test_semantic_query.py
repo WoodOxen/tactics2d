@@ -3,6 +3,8 @@
 
 """Tests for the planner-facing semantic map queries."""
 
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 from shapely.geometry import LineString, Point, Polygon, box
@@ -506,6 +508,9 @@ def test_parallel_lanes_conflict_on_overlap():
     assert query.get_conflict_points("E", "Z") == []
     assert query.has_conflict("E", "Z") is True
     assert query.has_conflict("E", "far") is False
+    # The lane surfaces overlap, but there is no centerline crossing to report.
+    conflicts = query.get_junction_conflicts("E")
+    assert [(c.conflict_lane_id, c.points) for c in conflicts] == [("Z", ())]
 
 
 @pytest.mark.parametrize(
@@ -556,7 +561,12 @@ def test_conflict_points_by_intersection(coords, x_ranges):
 def test_junction_conflict_candidates():
     query = SemanticMapQuery(_cross_map())
 
-    conflicts = query.get_junction_conflicts("E")
+    # Reuse the same intersection for both the heading test and the returned points.
+    with patch.object(
+        LineString, "intersection", autospec=True, side_effect=LineString.intersection
+    ) as intersection:
+        conflicts = query.get_junction_conflicts("E")
+        intersection.assert_called_once()
 
     assert [(conflict.lane_id, conflict.conflict_lane_id) for conflict in conflicts] == [("E", "N")]
     assert [point.coords[0] for point in conflicts[0].points] == [(50.0, 0.0)]

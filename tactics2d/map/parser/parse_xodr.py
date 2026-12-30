@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import xml.etree.ElementTree as ET
+from itertools import count
 from typing import NamedTuple
 
 import numpy as np
@@ -232,6 +233,68 @@ class XODRParser:
     ```
     """
 
+    def load_header(self, node: ET.Element) -> tuple:
+        """Parse the ``<header>`` element of an OpenDRIVE file.
+
+        Args:
+            node (ET.Element): The ``<header>`` XML element.
+
+        Returns:
+            tuple:
+                info (dict): Header attributes including name, version, date,
+                    and geographic bounding box.
+                projector (CRS or None): A pyproj CRS object parsed from the
+                    ``<geoReference>`` child element, or None if absent.
+        """
+        attrs = (
+            "revMajor",
+            "revMinor",
+            "name",
+            "version",
+            "date",
+            "north",
+            "south",
+            "east",
+            "west",
+            "vendor",
+        )
+        info = {a: node.get(a) for a in attrs}
+
+        projector = None
+        geo = node.find("geoReference")
+        if geo is not None and geo.text:
+            try:
+                projector = CRS.from_proj4(geo.text)
+            except Exception:
+                logging.warning("Could not parse geoReference CRS.")
+
+        return info, projector
+
+    def parse(self, file_path: str) -> Map:
+        """Parse an OpenDRIVE file and return a Tactics2D Map object.
+
+        Args:
+            file_path (str): Absolute or relative path to the .xodr file.
+
+        Returns:
+            Map: A Tactics2D Map populated with lanes, roadlines, junctions,
+                and area objects parsed from the OpenDRIVE file.
+        """
+        xml_root = ET.parse(file_path).getroot()
+
+        header_info: dict = {}
+        header_node = xml_root.find("header")
+        if header_node is not None:
+            header_info, _ = self.load_header(header_node)
+
+        map_ = Map(header_info.get("name") or None)
+        _MapBuilder()._populate(xml_root, map_)
+        return map_
+
+
+class _MapBuilder:
+    """Allocate element IDs within one OpenDRIVE document, including its junctions."""
+
     _ROADMARK_SUBTYPE: dict = {
         "botts dots": "",
         "broken broken": "dashed_dashed",
@@ -243,12 +306,7 @@ class XODRParser:
     }
 
     def __init__(self) -> None:
-        self._id_counter = 0
-
-    def _next_id(self) -> int:
-        uid = self._id_counter
-        self._id_counter += 1
-        return uid
+        self._ids = count()
 
     def _sample_line(self, node: ET.Element) -> tuple[np.ndarray, np.ndarray]:
         """Sample a straight-line geometry at 0.1 m intervals.
@@ -445,43 +503,6 @@ class XODRParser:
             return pts[:-1], kappas[:-1]
         return pts, kappas
 
-    def load_header(self, node: ET.Element) -> tuple:
-        """Parse the ``<header>`` element of an OpenDRIVE file.
-
-        Args:
-            node (ET.Element): The ``<header>`` XML element.
-
-        Returns:
-            tuple:
-                info (dict): Header attributes including name, version, date,
-                    and geographic bounding box.
-                projector (CRS or None): A pyproj CRS object parsed from the
-                    ``<geoReference>`` child element, or None if absent.
-        """
-        attrs = (
-            "revMajor",
-            "revMinor",
-            "name",
-            "version",
-            "date",
-            "north",
-            "south",
-            "east",
-            "west",
-            "vendor",
-        )
-        info = {a: node.get(a) for a in attrs}
-
-        projector = None
-        geo = node.find("geoReference")
-        if geo is not None and geo.text:
-            try:
-                projector = CRS.from_proj4(geo.text)
-            except Exception:
-                logging.warning("Could not parse geoReference CRS.")
-
-        return info, projector
-
     def _make_roadline(
         self, geometry: np.ndarray | LineString, rm_node: ET.Element | None
     ) -> RoadLine:
@@ -532,7 +553,7 @@ class XODRParser:
         geom = geometry if isinstance(geometry, LineString) else LineString(geometry)
 
         return RoadLine(
-            id_=self._next_id(),
+            id_=next(self._ids),
             geometry=geom,
             type_=line_type,
             subtype=subtype,
@@ -623,7 +644,7 @@ class XODRParser:
 
         speed = node.find("speed")
         return Lane(
-            id_=self._next_id(),
+            id_=next(self._ids),
             left_side=left.geometry if forward else left.geometry.reverse(),
             right_side=right.geometry if forward else right.geometry.reverse(),
             centerline=LineString(centers if forward else centers[::-1]),
@@ -719,7 +740,7 @@ class XODRParser:
                     shape = make_valid(raw) if not raw.is_valid else raw
                     if shape.geom_type == "MultiPolygon":
                         shape = max(shape.geoms, key=lambda g: g.area)
-                    return Area(id_=self._next_id(), geometry=shape, subtype=obj_type)
+                    return Area(id_=next(self._ids), geometry=shape, subtype=obj_type)
 
             elif local_corners:
                 poly_pts = [[float(c.attrib["u"]), float(c.attrib["v"])] for c in local_corners]
@@ -750,7 +771,7 @@ class XODRParser:
         shape = rotate(shape, heading, use_radians=True, origin=(0, 0))
         shape = affine_transform(shape, [1, 0, 0, 1, x_origin, y_origin])
 
-        return Area(id_=self._next_id(), geometry=shape, subtype=obj_type)
+        return Area(id_=next(self._ids), geometry=shape, subtype=obj_type)
 
     def _load_road(self, road_node: ET.Element) -> tuple[list[Lane], list[RoadLine], list[Area]]:
         """Parse a <road> element.
@@ -885,12 +906,12 @@ class XODRParser:
             Junction: A Junction populated with all ``<connection>`` child elements.
         """
         junction = Junction(
-            id_=self._next_id(), custom_tags={"xodr_junction_id": junction_node.get("id")}
+            id_=next(self._ids), custom_tags={"xodr_junction_id": junction_node.get("id")}
         )
 
         for conn_node in junction_node.findall("connection"):
             connection = Junction(
-                id_=self._next_id(),
+                id_=next(self._ids),
                 incoming_road=conn_node.attrib["incomingRoad"],
                 connecting_road=conn_node.get("connectingRoad", conn_node.get("linkedRoad")),
                 contact_point=conn_node.attrib["contactPoint"],
@@ -901,25 +922,7 @@ class XODRParser:
 
         return junction
 
-    def parse(self, file_path: str) -> Map:
-        """Parse an OpenDRIVE file and return a Tactics2D Map object.
-
-        Args:
-            file_path (str): Absolute or relative path to the .xodr file.
-
-        Returns:
-            Map: A Tactics2D Map populated with lanes, roadlines, junctions,
-                and area objects parsed from the OpenDRIVE file.
-        """
-        xml_root = ET.parse(file_path).getroot()
-
-        header_info: dict = {}
-        header_node = xml_root.find("header")
-        if header_node is not None:
-            header_info, _ = self.load_header(header_node)
-
-        map_ = Map(header_info.get("name") or None)
-
+    def _populate(self, xml_root: ET.Element, map_: Map) -> None:
         roads = xml_root.findall("road")
         with map_.batch_load():
             for road_node in roads:
@@ -935,5 +938,3 @@ class XODRParser:
                 map_.add_junction(self._load_junction(junction_node))
 
         link_roads(roads, map_.junctions.values(), map_.lanes.values())
-        self._id_counter = 0
-        return map_
