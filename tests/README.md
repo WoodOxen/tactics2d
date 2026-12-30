@@ -36,7 +36,18 @@ From the Tactics2D checkout, use explicit paths to avoid traversing data links.
 | Full suite, including available assets | `python -m pytest tests -q -rs --durations=20` |
 | Full suite in two processes | `python .github/scripts/run_module_tests.py` |
 
-Module CI schedules each OS and Python version independently. All four macOS
+[Test Modules](../.github/workflows/test_modules.yml) runs the
+[documentation checks](../.github/workflows/test_docs.yml) after authorization.
+The PR check requires both the docs and the test matrix to pass. For reviewed forks,
+the [checker](../.github/scripts/check_fork_result.js) from the PR base commit
+verifies the isolated job for the same label event in place of the matrix.
+
+Full matrix jobs cache and verify the model files listed in
+[`prepare_behavior_assets.py`](../.github/scripts/prepare_behavior_assets.py).
+Run `python .github/scripts/prepare_behavior_assets.py` to check local files.
+Add `--download` to fetch them from Hugging Face before the check.
+
+The matrix schedules each OS and Python version independently. All four macOS
 versions can request runners at once. Each full job runs two pytest processes.
 The first runs the dataset parser, parser scenarios, map converter
 and map parser together. The second process discovers the rest of `tests/`,
