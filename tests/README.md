@@ -36,10 +36,12 @@ From the Tactics2D checkout, use explicit paths to avoid traversing data links.
 | Full suite, including available assets | `python -m pytest tests -q -rs --durations=20` |
 | Full suite in two processes | `python .github/scripts/run_module_tests.py` |
 
-[Test Modules](../.github/workflows/test_modules.yml) runs the
-[documentation checks](../.github/workflows/test_docs.yml) after authorization.
-The PR check requires both the docs and the test matrix to pass. For reviewed forks,
-the [checker](../.github/scripts/check_fork_result.js) from the PR base commit
+[Test Docs](../.github/workflows/test_docs.yml) builds the site and checks the
+bilingual scenario pages independently of [Test Modules](../.github/workflows/test_modules.yml).
+Both workflows run on pull requests and can be started manually.
+
+Test Modules requires an authorized test matrix. For reviewed forks, the
+[checker](../.github/scripts/check_fork_result.js) from the PR base commit
 verifies the isolated job for the same label event in place of the matrix.
 
 Full matrix jobs cache and verify the model files listed in

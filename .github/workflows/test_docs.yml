@@ -1,13 +1,19 @@
-name: Test Documentation
+name: Test Docs
 
 on:
-  workflow_call:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: test-docs-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Test Docs (${{ github.event_name }})
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

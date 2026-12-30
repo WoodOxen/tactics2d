@@ -68,12 +68,6 @@ jobs:
             }
             core.setOutput('suite', 'full');
 
-  documentation:
-    needs: authorize-test-modules
-    permissions:
-      contents: read
-    uses: ./.github/workflows/test_docs.yml
-
   test-modules:
     name: test-modules (${{ matrix.os }}, ${{ matrix.python-version }})
     needs: authorize-test-modules
@@ -158,26 +152,21 @@ jobs:
     name: >-
       ${{ needs.authorize-test-modules.result == 'skipped' && 'Unrelated label' ||
       format('Test Modules ({0})', github.event_name) }}
-    needs: [authorize-test-modules, documentation, test-modules]
+    needs: [authorize-test-modules, test-modules]
     if: always() && needs.authorize-test-modules.result != 'skipped'
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
     steps:
-      - name: Require authorization, documentation and the applicable test matrix
+      - name: Require authorization and the applicable test matrix
         env:
           AUTHORIZATION: ${{ needs.authorize-test-modules.result }}
-          DOCUMENTATION: ${{ needs.documentation.result }}
           TEST_SUITE: ${{ needs.authorize-test-modules.outputs.suite }}
           MATRIX_RESULT: ${{ needs.test-modules.result }}
         run: |
           if [[ "$AUTHORIZATION" != success ]]; then
             echo "::error::The test matrix was not authorized for this run."
-            exit 1
-          fi
-          if [[ "$DOCUMENTATION" != success ]]; then
-            echo "::error::Documentation result: $DOCUMENTATION"
             exit 1
           fi
           if [[ "$TEST_SUITE" != fork && "$MATRIX_RESULT" != success ]]; then
