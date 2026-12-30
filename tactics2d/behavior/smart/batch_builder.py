@@ -132,15 +132,16 @@ class SmartBatchBuilder:
         step = self.config.step_ms
         newest = int(frame)
         count = self.config.history_steps
-        if observed_frames is None:
-            return [newest - step * (count - 1 - index) for index in range(count)]
-        observed = sorted({int(frame_) for frame_ in observed_frames if int(frame_) <= newest})
-        if len(observed) < count:
-            return [
-                newest - step * (count - len(observed) - 1 - index)
-                for index in range(count - len(observed))
-            ] + observed
-        return observed[-count:]
+        observed = (
+            []
+            if observed_frames is None
+            else sorted({int(frame_) for frame_ in observed_frames if int(frame_) <= newest})
+        )
+        if not observed:
+            observed = [newest]
+        # Pad before the oldest observation so the history never repeats or runs backwards.
+        missing = count - len(observed)
+        return [observed[0] - step * offset for offset in range(missing, 0, -1)] + observed[-count:]
 
     def select_agent_ids(
         self, participants: Dict[object, object], frame: int, center_id: Optional[object] = None

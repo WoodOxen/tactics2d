@@ -14,6 +14,7 @@ import torch
 from tactics2d.geometry import spatial
 from tactics2d.participant.element import Vehicle
 
+from ..rollout_metrics import pose_available
 from . import m2i_features as features
 from .config import InterSimConfig
 from .relation_model import RelationVectorNet
@@ -235,7 +236,7 @@ def _rule_decision(reactor_id, influencer_id, poses, current):
 
     reactor_pose = poses[reactor_id][current]
     influencer_pose = poses[influencer_id][current]
-    if reactor_pose[0] == -1 or influencer_pose[0] == -1:
+    if not pose_available(reactor_pose) or not pose_available(influencer_pose):
         return True, None
     yaw = float(reactor_pose[3])
     yaw_diff = abs(spatial.normalize_angle(yaw - float(influencer_pose[3])))
@@ -255,7 +256,7 @@ def _relation_mapping(
         out = np.zeros((11, 7), dtype=np.float32)
         for j in range(11):
             index = current + j
-            if index >= config.scenario_steps or poses[agent_id][index, 0] == -1:
+            if index >= config.scenario_steps or not pose_available(poses[agent_id][index]):
                 continue
             out[j, 0] = poses[agent_id][index, 0]
             out[j, 1] = poses[agent_id][index, 1]

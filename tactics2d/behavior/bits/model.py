@@ -260,8 +260,10 @@ class BitsBehaviorModel(BehaviorModelBase):
         self, ego_id: object, frame: int, batch: BitsBatch, prediction: BitsPrediction
     ) -> Trajectory:
         best_index = int(np.argmax(prediction.scores))
-        trajectory = Trajectory(id_=ego_id, fps=round(1.0 / self.config.dt, 3), stable_freq=True)
+        step_ms = self.config.step_ms
+        trajectory = Trajectory(id_=ego_id, fps=1000.0 / step_ms, stable_freq=True)
         previous = np.asarray(batch.centroid, dtype=float)
+        previous_frame = frame
         for step in range(self.config.future_steps):
             if not bool(prediction.availabilities[best_index, step]):
                 continue
@@ -269,9 +271,11 @@ class BitsBehaviorModel(BehaviorModelBase):
             local_yaw = float(prediction.yaws[best_index, step, 0])
             world_position = spatial.transform_point(local_position, batch.world_from_agent)
             world_yaw = spatial.normalize_angle(batch.yaw + local_yaw)
-            velocity = (world_position - previous) / self.config.dt
+            # Missing predictions leave a longer interval between measured positions.
+            state_frame = frame + step_ms * (step + 1)
+            velocity = (world_position - previous) / ((state_frame - previous_frame) / 1000)
             previous = world_position
-            state_frame = frame + self.config.step_ms * (step + 1)
+            previous_frame = state_frame
             trajectory.add_state(
                 State(
                     frame=state_frame,

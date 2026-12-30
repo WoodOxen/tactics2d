@@ -85,7 +85,9 @@ class JointDecisionState:
 def states_to_trajectory(agent_id, states, start_frame: int, dt: float):
     """Convert predicted decision states to a native trajectory."""
 
-    frames = [int(round(start_frame + (index + 1) * dt * 1000)) for index in range(len(states))]
+    # Replay advances by a fixed number of milliseconds, even for rates such as 30 Hz.
+    step_ms = int(round(dt * 1000))
+    frames = [start_frame + (index + 1) * step_ms for index in range(len(states))]
     positions = np.asarray([(state.x, state.y) for state in states], dtype=float)
     headings = np.asarray([spatial.normalize_angle(state.heading) for state in states])
     return trajectory_from_poses(
@@ -94,5 +96,5 @@ def states_to_trajectory(agent_id, states, start_frame: int, dt: float):
         headings,
         frames,
         speeds=[state.speed for state in states],
-        step_ms=int(round(dt * 1000)),
+        step_ms=step_ms,
     )

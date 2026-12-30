@@ -17,6 +17,7 @@ from tactics2d.routing.graph_builder import geometric_successor_links
 
 from ..joint_replay import JointReplayState
 from ..results import BehaviorRolloutResult, rollout_result
+from ..rollout_metrics import pose_available
 from ..selection import validate_controlled_ids
 from ..trajectory_processing import resample_participants
 from . import relation_decider
@@ -36,7 +37,7 @@ class InterSimRolloutResult(BehaviorRolloutResult):
     offroad_scenarios: int = 0
     end_index: int = 0
     relevant_ids: List[object] = field(default_factory=list)
-    # Final per-index poses (x, y, z, yaw; -1 marks invalid) per agent.
+    # Final per-index poses (x, y, z, yaw; all -1 for a missing row) per agent.
     poses: Dict[object, np.ndarray] = field(default_factory=dict)
 
 
@@ -70,7 +71,7 @@ def _build_replay_snapshot(
             agent_id,
             state.poses[agent_id][current],
             state.frame(current),
-            state.speed_at(agent_id, current, range(5, 0, -1), state.config.dt),
+            state.speed_at(agent_id, current, range(5, 0, -1), state.step_ms / 1000),
             _recent_intent_speed(state, agent_id, current),
             goals.get(agent_id),
         )
@@ -106,7 +107,7 @@ def _find_relevant_agent_ids(
     dims = [(max(1.0, state.dims[k][0]), max(1.0, state.dims[k][1])) for k in ids]
     lengths, widths = zip(*dims)
     radii = 0.5 * 0.7 * np.hypot(lengths, widths)
-    visible = poses[:, :, 0] != -1
+    visible = pose_available(poses)
     queue = [index[key] for key in result]
     seen = np.zeros(len(ids), dtype=bool)
     seen[queue] = True
@@ -150,7 +151,7 @@ def _ego_collision_kind_at(state: ReplayState, ego_id, index: int) -> Optional[i
         )
 
     ego_pose = state.poses[ego_id][index]
-    if ego_pose[0] == -1:
+    if not pose_available(ego_pose):
         return None
     ego = body(ego_id, ego_pose)
     # The released test is asymmetric: the later participant checks the earlier one.
@@ -160,7 +161,7 @@ def _ego_collision_kind_at(state: ReplayState, ego_id, index: int) -> Optional[i
             before_ego = False
             continue
         pose = poses[index]
-        if pose[0] == -1:
+        if not pose_available(pose):
             continue
         other = body(agent_id, pose)
         checking, target = (ego, other) if before_ego else (other, ego)
@@ -186,9 +187,11 @@ def _recent_intent_speed(state: ReplayState, agent_id, current: int) -> float:
             break
         pose_i = poses[agent_id][index]
         pose_j = poses[agent_id][index + 1]
-        if pose_i[0] == -1 or pose_j[0] == -1:
+        if not pose_available(pose_i) or not pose_available(pose_j):
             continue
-        speed = float(np.hypot(pose_j[0] - pose_i[0], pose_j[1] - pose_i[1])) / config.dt
+        speed = float(np.hypot(pose_j[0] - pose_i[0], pose_j[1] - pose_i[1])) / (
+            state.step_ms / 1000
+        )
         best = max(best, speed)
     return best
 
@@ -207,7 +210,7 @@ def _wrap_at(
 
     length, width = state.dims[agent_id]
     heading = spatial.normalize_angle(float(pose[3]))
-    trajectory = Trajectory(id_=agent_id, fps=round(1.0 / state.config.dt, 3), stable_freq=True)
+    trajectory = Trajectory(id_=agent_id, fps=1000.0 / state.step_ms, stable_freq=True)
     trajectory.add_state(
         State(
             frame=int(frame_ms),
@@ -230,7 +233,7 @@ def _wrap_at(
         if index >= state.config.scenario_steps:
             break
         route_pose = state.poses[agent_id][index]
-        if route_pose[0] == -1:
+        if not pose_available(route_pose):
             continue
         route_poses.append(route_pose[[0, 1, 3]].copy())
     if route_poses:
