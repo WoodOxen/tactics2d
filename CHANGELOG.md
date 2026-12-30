@@ -32,6 +32,7 @@
 
 ### Fixed
 
+- `first_self_intersection_fraction()` now checks the final segment and reports the crossing position along the path, including when a segment crosses multiple earlier segments.
 - Scenario export and reload preserve sparse timing, fractional sampling periods, typed IDs, participant dimensions, map bounds and signal intervals. Resampling keeps derived speeds distinct from measurements.
 - Local map extraction preserves valid turn restrictions, access rules, stop positions and signal references, and drops links or SUMO turns whose required lanes or boundaries were clipped away.
 - Restored Argoverse 2 lane links and directional markings (#209) and Lanelet2 speed limits and mandatory flags. OpenDRIVE now reports invalid boundaries with a lane-specific `ValueError` and respects signed spiral curvature.
