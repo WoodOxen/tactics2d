@@ -19,6 +19,7 @@ from .trajectory_parse_result import TrajectoryParseResult
 LEVELX_DATASETS = ("highD", "inD", "rounD", "exiD", "uniD")
 
 if TYPE_CHECKING:
+    from .citysim_catalog import CitySimCatalog
     from .parse_argoverse2 import Argoverse2Parser
     from .parse_citysim import CitySimParser
     from .parse_dlp import DLPParser
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
 
 _LAZY = {
     "Argoverse2Parser": ".parse_argoverse2",
+    "CitySimCatalog": ".citysim_catalog",
     "CitySimParser": ".parse_citysim",
     "DLPParser": ".parse_dlp",
     "DriveInsightDParser": ".parse_driveinsightd",

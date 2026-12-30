@@ -382,7 +382,7 @@ def test_citysim_filters_before_measuring_first_box(tmp_path):
     state = actor.trajectory.initial_state
     assert state.location == pytest.approx((3.048, 1.524))
     assert state.heading == pytest.approx(pi / 2)
-    assert state.speed == pytest.approx(20 * 0.447)
+    assert state.speed == pytest.approx(8.9408)  # 20 mph in m/s
     assert parser.get_time_range(path.name, tmp_path) == (0, 66)
     assert parser.parse_trajectory(path.name, tmp_path, (34, 65)) == ({}, (inf, -inf))
 

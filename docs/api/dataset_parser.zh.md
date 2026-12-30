@@ -6,6 +6,10 @@
 [nuScenes](../tutorial/scenario_export.zh.md#nuscenes){#nuscenes} ·
 [LevelX 地图](#tactics2d.dataset_parser.LevelXParser.parse_recording){#levelx}
 
+[CitySimParser](#tactics2d.dataset_parser.CitySimParser) ·
+[CitySimCatalog](#tactics2d.dataset_parser.CitySimCatalog) ·
+[CitySim 配置](../tutorial/browser_frontend.zh.md#citysim)
+
 [支持的数据集](../dataset_support/index.zh.md) ·
 [可视化轨迹与地图](../tutorial/dataset_visualization.ipynb) ·
 [将参与者轨迹与车道匹配](routing.zh.md#recorded-routes)
